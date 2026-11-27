@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,8 +75,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +95,7 @@ import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
+import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
@@ -129,6 +133,7 @@ fun ChatsTabScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
+            val activeAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
             // Top Brand Header
             Row(
                 modifier = Modifier
@@ -137,11 +142,28 @@ fun ChatsTabScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "UChat",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painter = painterResource(id = activeAppIcon.previewRes),
+                        contentDescription = "UChat ${activeAppIcon.displayName} logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .testTag("chats_header_app_logo")
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "UChat",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = { viewModel.openSelfChat() },

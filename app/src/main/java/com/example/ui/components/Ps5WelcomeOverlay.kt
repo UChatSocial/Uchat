@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ui.theme.AppIconManager
+import com.example.ui.theme.UChatAppIcon
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -92,7 +96,12 @@ fun Ps5WelcomeOverlay(
     onFinished: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val accentPrimary = MaterialTheme.colorScheme.primary
+    val activeAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
+    val accentPrimary = if (activeAppIcon == UChatAppIcon.DEFAULT) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        activeAppIcon.highlightColor
+    }
     val cleanName = remember(displayName, username) {
         displayName.trim().ifBlank { username.trim().ifBlank { "UChat User" } }
     }
@@ -440,11 +449,22 @@ fun Ps5WelcomeOverlay(
                         shape = CircleShape
                     )
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                    contentDescription = "UChat Logo",
-                    modifier = Modifier.size(106.dp)
-                )
+                if (activeAppIcon == UChatAppIcon.DEFAULT) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = "UChat Logo",
+                        modifier = Modifier.size(106.dp)
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(id = activeAppIcon.previewRes),
+                        contentDescription = "UChat ${activeAppIcon.displayName} Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
+                }
             }
 
             Spacer(Modifier.height(34.dp))

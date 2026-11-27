@@ -331,6 +331,7 @@
       try {
         const msg = JSON.parse(evt.data);
         if (msg.event === "broadcast" || msg.event === "postgres_changes") {
+          pullPhoneHistorySync();
           refreshConversations();
           if (activeConversationId) refreshMessages(activeConversationId);
         }
@@ -356,6 +357,7 @@
           handleSessionRevoked();
           return;
         }
+        pullPhoneHistorySync();
         refreshConversations();
         if (activeConversationId) refreshMessages(activeConversationId);
       } catch (_) {}
@@ -525,6 +527,64 @@
     refreshMessages(convId);
   }
 
+  async function pullPhoneHistorySync() {
+    if (!activeSession) return;
+    try {
+      const batches = await rpc("uchat_pull_history_sync_batches", {}, true);
+      if (!Array.isArray(batches) || batches.length === 0) return;
+
+      const syncedConvs = [];
+      const syncedMsgs = [];
+      const ackIds = [];
+
+      batches.forEach((b) => {
+        if (b?.id) ackIds.push(b.id);
+        const convs = Array.isArray(b?.payload?.conversations) ? b.payload.conversations : [];
+        const msgs = Array.isArray(b?.payload?.messages) ? b.payload.messages : [];
+        syncedConvs.push(...convs);
+        syncedMsgs.push(...msgs);
+      });
+
+      if (syncedConvs.length) {
+        await cachePutAll("conversations", syncedConvs);
+        const convMap = new Map();
+        conversations.forEach((c) => convMap.set(c.id, c));
+        syncedConvs.forEach((c) => {
+          if (!convMap.has(c.id)) convMap.set(c.id, c);
+        });
+        conversations = Array.from(convMap.values()).sort(
+          (a, b) => new Date(b.last_message_at) - new Date(a.last_message_at)
+        );
+        renderConversations();
+      }
+
+      if (syncedMsgs.length) {
+        await cachePutAll("messages", syncedMsgs);
+        const byConv = new Map();
+        syncedMsgs.forEach((m) => {
+          if (!m?.conversation_id) return;
+          if (!byConv.has(m.conversation_id)) byConv.set(m.conversation_id, []);
+          byConv.get(m.conversation_id).push(m);
+        });
+        byConv.forEach((incoming, convId) => {
+          const existing = messagesByConv.get(convId) || [];
+          const mergedMap = new Map();
+          existing.forEach((m) => mergedMap.set(m.id, m));
+          incoming.forEach((m) => mergedMap.set(m.id, m));
+          const merged = Array.from(mergedMap.values()).sort(
+            (a, b) => new Date(a.created_at) - new Date(b.created_at)
+          );
+          messagesByConv.set(convId, merged);
+        });
+        if (activeConversationId) renderMessages(activeConversationId);
+      }
+
+      if (ackIds.length) {
+        await rpc("uchat_ack_history_sync_batches", { p_batch_ids: ackIds }, true);
+      }
+    } catch (_) {}
+  }
+
   async function enterWorkspace() {
     showScreen("workspace");
     const displayName = activeSession.display_name || activeSession.username || "UChat User";
@@ -537,6 +597,7 @@
       conversations = cachedConvs.sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at));
       renderConversations();
     }
+    await pullPhoneHistorySync();
     await refreshConversations();
     connectRealtime();
   }

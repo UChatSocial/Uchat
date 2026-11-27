@@ -37,5 +37,16 @@ val UChatAccentPresets = listOf(
     AccentPreset("Solar Amber", "#FFB300", Color(0xFFFFB300), Color(0xFFEF6C00), Color(0xFF3A2A08))
 )
 
+val UChatIconAccentPresets = listOf(
+    AccentPreset("Aqua Sapphire", "#38E5DC", Color(0xFF38E5DC), Color(0xFF1E5799), Color(0xFF0D2F40)),
+    AccentPreset("Blush Violet", "#C75CFF", Color(0xFFC75CFF), Color(0xFF8C1EFF), Color(0xFF2D1247)),
+    AccentPreset("Arctic Noir", "#7AA7FF", Color(0xFF7AA7FF), Color(0xFF4267B2), Color(0xFF16243D)),
+    AccentPreset("Mint Burgundy", "#8CE07F", Color(0xFF8CE07F), Color(0xFF8E304B), Color(0xFF381624)),
+    AccentPreset("Peach Teal", "#FF9A5A", Color(0xFFFF9A5A), Color(0xFF0D6B6D), Color(0xFF0D3335)),
+    AccentPreset("Lemon Fuchsia", "#F5389B", Color(0xFFF5389B), Color(0xFFF5D547), Color(0xFF3E122C))
+)
+
 fun accentPresetForHex(hex: String): AccentPreset =
-    UChatAccentPresets.firstOrNull { it.hex.equals(hex, ignoreCase = true) } ?: UChatAccentPresets.first()
+    (UChatAccentPresets + UChatIconAccentPresets)
+        .firstOrNull { it.hex.equals(hex, ignoreCase = true) }
+        ?: UChatAccentPresets.first()

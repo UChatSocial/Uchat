@@ -892,4 +892,183 @@ grant execute on function public.uchat_web_claim_qr(text, text) to anon, authent
 grant execute on function public.uchat_list_linked_devices() to anon, authenticated;
 grant execute on function public.uchat_revoke_linked_device(uuid) to anon, authenticated;
 grant execute on function public.uchat_revoke_all_web_devices() to anon, authenticated;
+
+-- ============================================================================
+-- UChat Web — Ephemeral Phone-to-Web History Sync (WhatsApp Web Style)
+-- Temporary session-bound chunks auto-delete immediately after web claims them
+-- or expire after 10 minutes — zero permanent server storage.
+-- ============================================================================
+
+create table if not exists public.history_sync_batches (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  target_session_id uuid not null references public.user_sessions(id) on delete cascade,
+  batch_index int not null default 0,
+  total_batches int not null default 1,
+  payload jsonb not null,
+  expires_at timestamptz not null default (now() + interval '10 minutes'),
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_history_sync_target on public.history_sync_batches (user_id, target_session_id, batch_index);
+create index if not exists idx_history_sync_expires on public.history_sync_batches (expires_at);
+
+alter table public.history_sync_batches enable row level security;
+
+create or replace function public.uchat_push_history_sync_batch(
+  p_target_session_id uuid,
+  p_batch_index int,
+  p_total_batches int,
+  p_payload jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_batch_id uuid;
+  v_existing_count int := 0;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in first.';
+  end if;
+  if p_payload is null then
+    raise exception 'Sync payload cannot be empty.';
+  end if;
+
+  delete from public.history_sync_batches where expires_at <= now();
+
+  if not exists (
+    select 1 from public.user_sessions
+    where id = p_target_session_id
+      and user_id = v_uid
+      and device_type = 'web'
+      and expires_at > now()
+  ) then
+    raise exception 'Target web session is no longer active.';
+  end if;
+
+  select count(*) into v_existing_count
+  from public.history_sync_batches
+  where user_id = v_uid and target_session_id = p_target_session_id;
+
+  if v_existing_count >= 30 then
+    delete from public.history_sync_batches
+    where id in (
+      select id from public.history_sync_batches
+      where user_id = v_uid and target_session_id = p_target_session_id
+      order by created_at asc
+      limit 1
+    );
+  end if;
+
+  insert into public.history_sync_batches (
+    user_id, target_session_id, batch_index, total_batches, payload, expires_at, created_at
+  ) values (
+    v_uid,
+    p_target_session_id,
+    greatest(0, coalesce(p_batch_index, 0)),
+    greatest(1, coalesce(p_total_batches, 1)),
+    p_payload,
+    now() + interval '10 minutes',
+    now()
+  )
+  returning id into v_batch_id;
+
+  return v_batch_id;
+end;
+$fn$;
+
+create or replace function public.uchat_pull_history_sync_batches()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_token text := nullif((nullif(current_setting('request.headers', true), '')::jsonb) ->> 'x-uchat-token', '');
+  v_session_id uuid;
+  v_result jsonb;
+begin
+  if v_uid is null or v_token is null then
+    raise exception 'Please sign in first.';
+  end if;
+
+  delete from public.history_sync_batches where expires_at <= now();
+
+  select s.id into v_session_id
+  from public.user_sessions s
+  where s.token_hash = encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex')
+    and s.user_id = v_uid
+    and s.expires_at > now()
+  limit 1;
+
+  if v_session_id is null then
+    return '[]'::jsonb;
+  end if;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', b.id,
+        'batch_index', b.batch_index,
+        'total_batches', b.total_batches,
+        'payload', b.payload,
+        'created_at', b.created_at
+      )
+      order by b.batch_index asc, b.created_at asc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.history_sync_batches b
+  where b.user_id = v_uid
+    and b.target_session_id = v_session_id
+    and b.expires_at > now();
+
+  return v_result;
+end;
+$fn$;
+
+create or replace function public.uchat_ack_history_sync_batches(p_batch_ids uuid[])
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_token text := nullif((nullif(current_setting('request.headers', true), '')::jsonb) ->> 'x-uchat-token', '');
+  v_session_id uuid;
+  v_deleted int := 0;
+begin
+  if v_uid is null or v_token is null or p_batch_ids is null then
+    return 0;
+  end if;
+
+  select s.id into v_session_id
+  from public.user_sessions s
+  where s.token_hash = encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex')
+    and s.user_id = v_uid
+    and s.expires_at > now()
+  limit 1;
+
+  if v_session_id is null then
+    return 0;
+  end if;
+
+  delete from public.history_sync_batches
+  where user_id = v_uid
+    and target_session_id = v_session_id
+    and id = any(p_batch_ids);
+
+  get diagnostics v_deleted = row_count;
+  return v_deleted;
+end;
+$fn$;
+
+grant execute on function public.uchat_push_history_sync_batch(uuid, int, int, jsonb) to anon, authenticated;
+grant execute on function public.uchat_pull_history_sync_batches() to anon, authenticated;
+grant execute on function public.uchat_ack_history_sync_batches(uuid[]) to anon, authenticated;
 notify pgrst, 'reload schema';

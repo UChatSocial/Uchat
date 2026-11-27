@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +61,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -125,6 +127,7 @@ fun LinkedDevicesSheet(
     val context = LocalContext.current
     val devices by viewModel.linkedDevicesState.collectAsStateWithLifecycle()
     val loading by viewModel.linkedDevicesLoading.collectAsStateWithLifecycle()
+    val historySync by viewModel.historySyncState.collectAsStateWithLifecycle()
 
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualCodeDialog by remember { mutableStateOf(false) }
@@ -263,7 +266,7 @@ fun LinkedDevicesSheet(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Open UChat Web on your computer and scan the QR code or enter the 8-character pairing code.",
+                            text = "Open web-uchat.pages.dev on your computer and scan the QR code or enter the 8-character pairing code.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.78f),
                             textAlign = TextAlign.Center
@@ -331,10 +334,60 @@ fun LinkedDevicesSheet(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Each linked browser uses a separate revocable token. Logging out a computer never signs out your phone.",
+                        text = "Phone sends recent local chat history automatically on link, then deletes temporary chunks immediately after your browser saves them.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Live Phone -> Web History Sync Progress Banner
+            if (historySync.inProgress || !historySync.statusText.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .testTag("linked_devices_sync_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.Sync,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = historySync.statusText.orEmpty(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            if (historySync.inProgress) {
+                                if (historySync.totalBatches > 0) {
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            (historySync.sentBatches.toFloat() / historySync.totalBatches.toFloat()).coerceIn(0f, 1f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -402,6 +455,8 @@ fun LinkedDevicesSheet(
                 items(devices, key = { it.id }) { device ->
                     LinkedDeviceRow(
                         device = device,
+                        syncing = historySync.inProgress && historySync.deviceName == device.deviceName,
+                        onSyncHistory = { viewModel.syncHistoryToDevice(device) },
                         onRevoke = { viewModel.revokeLinkedDevice(device) }
                     )
                 }
@@ -600,6 +655,8 @@ fun LinkedDevicesSheet(
 @Composable
 private fun LinkedDeviceRow(
     device: LinkedDevice,
+    syncing: Boolean,
+    onSyncHistory: () -> Unit,
     onRevoke: () -> Unit
 ) {
     val isWeb = device.deviceType.equals("web", ignoreCase = true)
@@ -665,6 +722,19 @@ private fun LinkedDeviceRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (!device.isCurrent && isWeb) {
+                IconButton(
+                    onClick = onSyncHistory,
+                    enabled = !syncing,
+                    modifier = Modifier.testTag("sync_device_${device.id}")
+                ) {
+                    Icon(
+                        Icons.Filled.Sync,
+                        contentDescription = "Sync local chat history to ${device.deviceName}",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             if (!device.isCurrent) {
                 IconButton(

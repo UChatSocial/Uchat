@@ -108,6 +108,7 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsTabScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
+import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.UChatTheme
 import com.example.viewmodel.UChatViewModel
@@ -137,6 +138,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
+        AppIconManager.initialize(this)
         NotificationHelper.ensureChannels(this)
         captureNotificationIntent(intent)
         setContent {
@@ -285,7 +287,7 @@ private fun AuthenticatedUChatApp(
                     chatRepo = ChatRepository(supabase, localCache, localDatabase, localMediaStore),
                     channelRepo = ChannelRepository(supabase, localCache),
                     callRepo = CallRepository(supabase, localCache),
-                    linkedDeviceRepo = LinkedDeviceRepository(supabase),
+                    linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase),
                     localCache = localCache,
                     updateChecker = updateChecker
                 )

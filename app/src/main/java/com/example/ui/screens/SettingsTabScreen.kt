@@ -84,8 +84,10 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.media.CallAudioController
 import com.example.media.MediaUtils
+import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.AppUpdateSection
 import com.example.ui.components.UserAvatar
+import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.UChatAccentPresets
 import com.example.viewmodel.UChatViewModel
@@ -107,6 +109,8 @@ fun SettingsTabScreen(
     val configuredUpdateRepo by viewModel.configuredUpdateRepo.collectAsStateWithLifecycle()
     val storageSummary by viewModel.storageSummary.collectAsStateWithLifecycle()
     val linkedDevices by viewModel.linkedDevicesState.collectAsStateWithLifecycle()
+    val currentAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
+    val syncIconAccent by AppIconManager.syncAccentWithIcon.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -322,6 +326,29 @@ fun SettingsTabScreen(
         item {
             SectionTitle(Icons.Filled.Palette, "Appearance")
             SettingsCard {
+                AppIconPickerSection(
+                    selectedIcon = currentAppIcon,
+                    syncAccentWithIcon = syncIconAccent,
+                    onSelectIcon = { chosen ->
+                        if (chosen != currentAppIcon) {
+                            AppIconManager.selectIcon(context, chosen)
+                            if (syncIconAccent) {
+                                viewModel.updateSettings(settings.copy(accentHex = chosen.accentHex))
+                            }
+                            viewModel.showStatus("App logo changed to ${chosen.displayName}")
+                        } else if (syncIconAccent && !settings.accentHex.equals(chosen.accentHex, ignoreCase = true)) {
+                            viewModel.updateSettings(settings.copy(accentHex = chosen.accentHex))
+                            viewModel.showStatus("Applied ${chosen.displayName} theme accent")
+                        }
+                    },
+                    onToggleSyncAccent = { enabled ->
+                        AppIconManager.setSyncAccentWithIcon(context, enabled)
+                        if (enabled) {
+                            viewModel.updateSettings(settings.copy(accentHex = currentAppIcon.accentHex))
+                        }
+                    }
+                )
+                CardDivider()
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Accent Color", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(10.dp))

@@ -25,6 +25,7 @@ import com.example.data.model.UserSettings
 import com.example.data.repository.CallRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.HistorySyncState
 import com.example.data.repository.LinkedDeviceRepository
 import com.example.data.repository.ProfileRepository
 import com.example.data.update.AppUpdateChecker
@@ -107,6 +108,9 @@ class UChatViewModel(
 
     private val _linkedDevicesLoading = MutableStateFlow(false)
     val linkedDevicesLoading: StateFlow<Boolean> = _linkedDevicesLoading.asStateFlow()
+
+    private val _historySyncState = MutableStateFlow(HistorySyncState())
+    val historySyncState: StateFlow<HistorySyncState> = _historySyncState.asStateFlow()
 
     private fun <T> Flow<T>.toUiState(
         label: String,
@@ -651,10 +655,56 @@ class UChatViewModel(
         viewModelScope.launch {
             val result = repo.approveQrLink(code, customDeviceName)
             result.onSuccess { device ->
-                showStatus("Linked ${device.deviceName}")
+                showStatus("Linked ${device.deviceName} — syncing chat history...")
                 refreshLinkedDevices()
+                syncHistoryToDevice(device)
             }
             onDone(result)
+        }
+    }
+
+    fun syncHistoryToDevice(device: LinkedDevice) {
+        val repo = linkedDeviceRepo ?: return
+        if (!device.deviceType.equals("web", ignoreCase = true)) return
+        viewModelScope.launch {
+            _historySyncState.value = HistorySyncState(
+                inProgress = true,
+                deviceName = device.deviceName,
+                statusText = "Preparing local chat history for ${device.deviceName}..."
+            )
+            repo.syncLocalHistoryToWebSession(
+                userId = currentUserId,
+                targetSessionId = device.id,
+                onProgress = { sent, total, msgCount ->
+                    _historySyncState.value = HistorySyncState(
+                        inProgress = true,
+                        deviceName = device.deviceName,
+                        sentBatches = sent,
+                        totalBatches = total,
+                        syncedMessages = msgCount,
+                        statusText = "Syncing $msgCount local message(s) ($sent/$total) to ${device.deviceName}..."
+                    )
+                }
+            ).onSuccess { count ->
+                val summary = if (count > 0) {
+                    "Synced $count local message(s) to ${device.deviceName}"
+                } else {
+                    "${device.deviceName} linked & ready"
+                }
+                _historySyncState.value = HistorySyncState(
+                    inProgress = false,
+                    deviceName = device.deviceName,
+                    syncedMessages = count,
+                    statusText = summary
+                )
+                if (count > 0) showStatus(summary)
+            }.onFailure { err ->
+                _historySyncState.value = HistorySyncState(
+                    inProgress = false,
+                    deviceName = device.deviceName,
+                    statusText = "History sync skipped: ${err.message ?: "run latest SQL schema"}"
+                )
+            }
         }
     }
 
