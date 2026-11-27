@@ -98,6 +98,7 @@ import com.example.media.NotificationHelper
 import com.example.service.UChatAppVisibility
 import com.example.service.UChatRealtimeService
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallsTabScreen
@@ -174,6 +175,21 @@ fun UChatAppRoot(
 
     val session by authManager.session.collectAsStateWithLifecycle()
     val initializing by authManager.initializing.collectAsStateWithLifecycle()
+    var sawLoggedOutState by remember { mutableStateOf(false) }
+    var showWelcomeOverlay by remember { mutableStateOf(false) }
+    var welcomeIsNewAccount by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initializing, session) {
+        if (!initializing) {
+            if (session == null) {
+                sawLoggedOutState = true
+                showWelcomeOverlay = false
+            } else if (sawLoggedOutState) {
+                sawLoggedOutState = false
+                showWelcomeOverlay = true
+            }
+        }
+    }
 
     if (initializing) {
         UChatTheme {
@@ -188,20 +204,38 @@ fun UChatAppRoot(
         UChatTheme {
             AuthScreen(
                 authManager = authManager,
-                onAuthSuccess = {}
+                onAuthSuccess = { isNew ->
+                    welcomeIsNewAccount = isNew
+                    showWelcomeOverlay = true
+                },
+                onAuthModeChanged = { isSignUp ->
+                    welcomeIsNewAccount = isSignUp
+                }
             )
         }
     } else {
         val activeSession = session!!
-        key(activeSession.userId) {
-            AuthenticatedUChatApp(
-                currentUserId = activeSession.userId,
-                suggestedDisplayName = activeSession.displayName,
-                suggestedUsername = activeSession.username,
-                supabase = supabase,
-                pendingIntentFlow = pendingIntentFlow,
-                onConsumePendingIntent = onConsumePendingIntent
-            )
+        Box(modifier = Modifier.fillMaxSize()) {
+            key(activeSession.userId) {
+                AuthenticatedUChatApp(
+                    currentUserId = activeSession.userId,
+                    suggestedDisplayName = activeSession.displayName,
+                    suggestedUsername = activeSession.username,
+                    supabase = supabase,
+                    pendingIntentFlow = pendingIntentFlow,
+                    onConsumePendingIntent = onConsumePendingIntent
+                )
+            }
+            if (showWelcomeOverlay) {
+                UChatTheme {
+                    Ps5WelcomeOverlay(
+                        displayName = activeSession.displayName,
+                        username = activeSession.username,
+                        isNewAccount = welcomeIsNewAccount,
+                        onFinished = { showWelcomeOverlay = false }
+                    )
+                }
+            }
         }
     }
 }

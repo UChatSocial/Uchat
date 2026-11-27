@@ -85,11 +85,15 @@ import kotlinx.coroutines.launch
 @Composable
 fun AuthScreen(
     authManager: UChatAuthManager,
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: (isNewAccount: Boolean) -> Unit,
+    onAuthModeChanged: (isSignUp: Boolean) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var isSignUpMode by remember { mutableStateOf(true) }
+    LaunchedEffect(isSignUpMode) {
+        onAuthModeChanged(isSignUpMode)
+    }
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -180,7 +184,7 @@ fun AuthScreen(
             }
             isLoading = false
             result.onSuccess {
-                onAuthSuccess()
+                onAuthSuccess(isSignUpMode)
             }.onFailure { err ->
                 errorMessage = err.message ?: "Unable to complete authentication."
             }
