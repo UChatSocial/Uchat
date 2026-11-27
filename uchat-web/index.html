@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UChat Web</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Setup Screen (shown only if SUPABASE_URL / SUPABASE_ANON_KEY are not yet configured in config.js) -->
+    <section id="setup-screen" class="center-screen hidden">
+      <div class="card setup-card">
+        <div class="brand-header">
+          <div class="brand-badge">U</div>
+          <div>
+            <h1>UChat Web Setup</h1>
+            <p class="muted">Connect this browser to your UChat Supabase project</p>
+          </div>
+        </div>
+        <form id="setup-form" class="stack">
+          <label class="field">
+            <span>Supabase Project URL</span>
+            <input id="cfg-url" type="url" required placeholder="https://your-project.supabase.co" />
+          </label>
+          <label class="field">
+            <span>Supabase Public Anon Key</span>
+            <input id="cfg-key" type="text" required placeholder="eyJhbGciOi..." />
+          </label>
+          <p id="setup-error" class="error-text hidden"></p>
+          <button type="submit" class="btn-primary">Continue to QR Login</button>
+        </form>
+        <p class="hint">
+          For production hosting (Vercel / Netlify / Cloudflare Pages), copy <code>config.example.js</code> to <code>config.js</code> with your public URL &amp; anon key.
+        </p>
+      </div>
+    </section>
+
+    <!-- WhatsApp Web-Style QR Link Screen -->
+    <section id="qr-screen" class="center-screen hidden">
+      <div class="card qr-card">
+        <div class="qr-left">
+          <div class="brand-header">
+            <div class="brand-badge">U</div>
+            <div>
+              <h1>UChat Web</h1>
+              <p class="muted">Use UChat on your computer</p>
+            </div>
+          </div>
+
+          <ol class="steps">
+            <li>Open <strong>UChat</strong> on your Android phone.</li>
+            <li>Go to <strong>Settings &rarr; Linked Devices</strong>.</li>
+            <li>Tap <strong>Link a Device (Scan QR)</strong> and point your camera at this screen.</li>
+          </ol>
+
+          <div class="pairing-box">
+            <span class="pairing-label">Or enter 8-character pairing code on your phone</span>
+            <div id="pairing-code" class="pairing-code">---- ----</div>
+          </div>
+
+          <div class="qr-meta">
+            <span id="qr-status" class="status-pill">Waiting for scan...</span>
+            <span id="qr-countdown" class="muted"></span>
+          </div>
+
+          <div class="qr-actions">
+            <button id="refresh-qr-btn" type="button" class="btn-outline">Refresh QR Code</button>
+            <button id="change-server-btn" type="button" class="btn-ghost">Server Config</button>
+          </div>
+          <p id="qr-error" class="error-text hidden"></p>
+        </div>
+
+        <div class="qr-right">
+          <div class="qr-frame">
+            <div id="qr-canvas-holder" class="qr-holder"></div>
+          </div>
+          <p class="hint center">
+            Each browser session is independently revocable from your phone.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main WhatsApp Web-Style Chat Workspace -->
+    <section id="workspace-screen" class="workspace hidden">
+      <aside class="sidebar">
+        <header class="sidebar-header">
+          <div class="me-info">
+            <div id="me-avatar" class="avatar">U</div>
+            <div>
+              <div id="me-name" class="title-sm">UChat</div>
+              <div id="me-username" class="muted-xs">@user</div>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button id="refresh-chats-btn" type="button" class="icon-btn" title="Refresh">&#x21bb;</button>
+            <button id="logout-btn" type="button" class="btn-danger-sm">Log out</button>
+          </div>
+        </header>
+
+        <div class="search-wrap">
+          <input id="chat-search" type="search" placeholder="Search conversations..." />
+        </div>
+
+        <div id="conversation-list" class="conversation-list"></div>
+      </aside>
+
+      <main class="chat-pane">
+        <div id="empty-chat" class="empty-chat">
+          <div class="brand-badge lg">U</div>
+          <h2>UChat Web</h2>
+          <p class="muted">Select a conversation on the left to message in real time. Chats are cached locally in IndexedDB while connected.</p>
+        </div>
+
+        <div id="active-chat" class="active-chat hidden">
+          <header class="chat-header">
+            <div id="peer-avatar" class="avatar">C</div>
+            <div>
+              <div id="peer-title" class="title-sm">Conversation</div>
+              <div id="peer-subtitle" class="muted-xs"></div>
+            </div>
+          </header>
+
+          <div id="message-list" class="message-list"></div>
+
+          <form id="composer-form" class="composer">
+            <input id="message-input" type="text" placeholder="Type a message..." autocomplete="off" />
+            <button type="submit" class="btn-primary send-btn">Send</button>
+          </form>
+        </div>
+      </main>
+    </section>
+  </div>
+
+  <!-- Optional user config.js (silently skipped if not yet created) -->
+  <script src="./config.js" onerror="window.UCHAT_WEB_CONFIG = window.UCHAT_WEB_CONFIG || {}"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
