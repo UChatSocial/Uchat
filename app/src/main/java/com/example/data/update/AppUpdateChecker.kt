@@ -1,8 +1,13 @@
 package com.example.data.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,7 +15,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 private const val UPDATE_PREFS = "uchat_update_prefs"
@@ -43,24 +52,65 @@ sealed interface AppUpdateState {
         val checkedAtMillis: Long = System.currentTimeMillis()
     ) : AppUpdateState
     data class UpdateAvailable(val release: AppReleaseInfo) : AppUpdateState
-    data class Error(val message: String) : AppUpdateState
+    data class Downloading(
+        val release: AppReleaseInfo,
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : AppUpdateState
+    data class ReadyToInstall(
+        val release: AppReleaseInfo,
+        val apkPath: String
+    ) : AppUpdateState
+    data class NeedsInstallPermission(
+        val release: AppReleaseInfo,
+        val apkPath: String
+    ) : AppUpdateState
+    data class Installing(
+        val release: AppReleaseInfo,
+        val statusText: String = "Installing update..."
+    ) : AppUpdateState
+    data class Error(
+        val message: String,
+        val release: AppReleaseInfo? = null,
+        val isSignatureMismatch: Boolean = false
+    ) : AppUpdateState
+}
+
+sealed interface ApkVerificationResult {
+    data object Compatible : ApkVerificationResult
+    data class SignatureMismatch(val message: String) : ApkVerificationResult
+    data class Invalid(val message: String) : ApkVerificationResult
 }
 
 /**
- * Checks GitHub Releases over HTTPS for newer UChat builds and hands off verified
- * HTTPS release links to Android's system browser/downloader (zero restricted install
- * permissions and no dynamic code loading).
+ * Checks GitHub Releases over HTTPS for newer UChat builds, silently downloads
+ * verified APKs in the background (never opening a browser), verifies package
+ * name / version / signing certificate compatibility, and installs in-place
+ * via Android's official PackageInstaller Session API.
  */
 class AppUpdateChecker(
     private val appContext: Context,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
     private val prefs by lazy {
         appContext.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
     }
+
+    private val downloadClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private val updatesDir: File
+        get() = File(appContext.cacheDir, "updates").apply { mkdirs() }
 
     val currentBuildNumber: Int
         get() = BuildConfig.APP_BUILD_NUMBER.coerceAtLeast(1)
@@ -94,7 +144,44 @@ class AppUpdateChecker(
         return Result.success(normalized)
     }
 
+    fun canRequestPackageInstalls(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appContext.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context): Result<Unit> = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun cleanupOldApks() {
+        runCatching {
+            val dir = updatesDir
+            dir.listFiles()?.forEach { file ->
+                if (file.name.endsWith(".part")) {
+                    file.delete()
+                } else if (file.name.endsWith(".apk")) {
+                    val build = extractBuildNumber(file.name)
+                    if (build != null && build <= currentBuildNumber) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun checkForUpdate(): AppUpdateState = withContext(Dispatchers.IO) {
+        cleanupOldApks()
         val repo = getConfiguredRepo()
         if (!isValidRepoSlug(repo)) {
             return@withContext AppUpdateState.NeedsRepoConfig(
@@ -114,7 +201,6 @@ class AppUpdateChecker(
 
             val isNewer = when {
                 parsed.latestBuildNumber > currentBuildNumber -> true
-                // Local/AI Studio build (#1) with no baked repo vs first GitHub release build #1
                 currentBuildNumber == 1 && !isUsingBakedRepo() && parsed.latestBuildNumber >= 1 && parsed.apkDownloadUrl != null -> true
                 else -> false
             }
@@ -132,6 +218,241 @@ class AppUpdateChecker(
         }
     }
 
+    /**
+     * Downloads the release APK silently in the background into app-private cache
+     * (never launches the browser), validating HTTPS redirects across trusted GitHub hosts.
+     */
+    suspend fun downloadReleaseApk(
+        release: AppReleaseInfo,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val downloadUrl = release.apkDownloadUrl
+            ?: return@withContext Result.failure(IllegalStateException("This release does not have an APK asset."))
+
+        if (!isTrustedGitHubHttpsUrl(downloadUrl)) {
+            return@withContext Result.failure(IllegalArgumentException("Blocked untrusted update download URL."))
+        }
+
+        val targetFile = File(updatesDir, "uchat-build-${release.latestBuildNumber}.apk")
+        val expectedSize = release.apkSizeBytes ?: -1L
+        if (targetFile.exists() && targetFile.length() > 100_000L && (expectedSize <= 0L || targetFile.length() == expectedSize)) {
+            // Reuse already cached complete APK
+            onProgress(1f, targetFile.length(), targetFile.length())
+            return@withContext Result.success(targetFile)
+        }
+
+        val tempFile = File(updatesDir, "uchat-build-${release.latestBuildNumber}.apk.part")
+        runCatching {
+            tempFile.delete()
+            var currentUrl = downloadUrl
+            var redirectCount = 0
+            val maxRedirects = 6
+
+            while (true) {
+                if (!isTrustedGitHubHttpsUrl(currentUrl)) {
+                    throw SecurityException("Blocked redirect to untrusted host.")
+                }
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .addHeader("Accept", "application/octet-stream")
+                    .addHeader("User-Agent", "UChat-Android/$currentVersionName")
+                    .get()
+                    .build()
+
+                downloadClient.newCall(req).execute().use { resp ->
+                    if (resp.code in 300..399) {
+                        val location = resp.header("Location")?.trim()
+                            ?: throw IllegalStateException("Redirect missing Location header.")
+                        val resolved = URI(currentUrl).resolve(location).toString()
+                        redirectCount++
+                        if (redirectCount > maxRedirects) {
+                            throw IllegalStateException("Too many redirects while downloading update.")
+                        }
+                        currentUrl = resolved
+                        return@use
+                    }
+
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Failed to download update (HTTP ${resp.code}).")
+                    }
+
+                    val body = resp.body ?: throw IllegalStateException("Empty update response.")
+                    val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedSize.coerceAtLeast(-1L)
+                    var downloaded = 0L
+                    var lastReportMs = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 120L || (contentLength > 0L && downloaded >= contentLength)) {
+                                    lastReportMs = now
+                                    val fraction = if (contentLength > 0L) {
+                                        (downloaded.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    onProgress(fraction, downloaded, contentLength.coerceAtLeast(downloaded))
+                                }
+                            }
+                            output.fd.sync()
+                        }
+                    }
+
+                    if (downloaded < 100_000L) {
+                        tempFile.delete()
+                        throw IllegalStateException("Downloaded update file was incomplete.")
+                    }
+
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                    onProgress(1f, downloaded, contentLength.coerceAtLeast(downloaded))
+                    return@withContext Result.success(targetFile)
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            targetFile
+        }.onFailure {
+            tempFile.delete()
+        }
+    }
+
+    /**
+     * Verifies the downloaded APK matches UChat's package name, is not a version
+     * downgrade, and checks whether its signing certificate matches the installed app
+     * so we can report a clear message instead of a silent system install failure.
+     */
+    fun verifyApkCompatibility(apkFile: File): ApkVerificationResult {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            return ApkVerificationResult.Invalid("Downloaded APK is missing or incomplete.")
+        }
+
+        val pm = appContext.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            }
+        }.getOrNull() ?: return ApkVerificationResult.Invalid("Downloaded file is not a valid Android APK.")
+
+        if (archiveInfo.packageName != appContext.packageName) {
+            return ApkVerificationResult.Invalid("APK package (${archiveInfo.packageName}) does not match UChat.")
+        }
+
+        val installedInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(appContext.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(appContext.packageName, flags)
+            }
+        }.getOrNull()
+
+        if (installedInfo != null) {
+            val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                installedInfo.versionCode.toLong()
+            }
+            val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            if (archiveCode < installedCode) {
+                return ApkVerificationResult.Invalid(
+                    "Downloaded APK (Build #$archiveCode) is older than the installed version (Build #$installedCode)."
+                )
+            }
+
+            val installedDigests = extractCertDigests(installedInfo)
+            val archiveDigests = extractCertDigests(archiveInfo)
+            if (installedDigests.isNotEmpty() && archiveDigests.isNotEmpty() && installedDigests.intersect(archiveDigests).isEmpty()) {
+                return ApkVerificationResult.SignatureMismatch(
+                    "Your current UChat copy was signed with an older temporary key. Reinstall once to switch to the permanent signing key — after that, every future update installs automatically in place."
+                )
+            }
+        }
+
+        return ApkVerificationResult.Compatible
+    }
+
+    /**
+     * Streams the verified APK into Android's official PackageInstaller session for
+     * seamless in-place updating without opening a browser or uninstalling the app.
+     */
+    suspend fun installApkInPlace(apkFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!apkFile.exists()) {
+            return@withContext Result.failure(IllegalStateException("Update file not found."))
+        }
+        runCatching {
+            val installer = appContext.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(appContext.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setInstallReason(PackageManager.INSTALL_REASON_USER)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+
+            val sessionId = installer.createSession(params)
+            val session = installer.openSession(sessionId)
+            try {
+                session.openWrite("uchat_update.apk", 0L, apkFile.length()).use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                    session.fsync(out)
+                }
+
+                val callbackIntent = Intent(appContext, AppUpdateInstallReceiver::class.java).apply {
+                    action = AppUpdateInstallReceiver.ACTION_INSTALL_STATUS
+                    setPackage(appContext.packageName)
+                }
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val statusReceiver = PendingIntent.getBroadcast(
+                    appContext,
+                    sessionId,
+                    callbackIntent,
+                    piFlags
+                ).intentSender
+
+                session.commit(statusReceiver)
+            } catch (t: Throwable) {
+                runCatching { session.abandon() }
+                throw t
+            } finally {
+                runCatching { session.close() }
+            }
+        }
+    }
+
     fun openUpdateUrl(context: Context, url: String): Result<Unit> {
         if (!isTrustedGitHubHttpsUrl(url)) {
             return Result.failure(IllegalArgumentException("Blocked untrusted update URL."))
@@ -142,6 +463,27 @@ class AppUpdateChecker(
             }
             context.startActivity(intent)
         }
+    }
+
+    private fun extractCertDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.mapNotNull { sig ->
+            runCatching {
+                md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 
     private fun fetchLatestReleaseJson(repo: String): JSONObject? {
@@ -156,10 +498,7 @@ class AppUpdateChecker(
             val body = resp.body?.string().orEmpty()
             when (resp.code) {
                 in 200..299 -> if (body.isNotBlank()) return JSONObject(body)
-                404 -> {
-                    // Fallback to releases list in case only pre-releases or non-latest releases exist
-                    return fetchFirstReleaseFromList(repo)
-                }
+                404 -> return fetchFirstReleaseFromList(repo)
                 403 -> throw IllegalStateException("GitHub API rate limit reached or repository is private.")
                 else -> throw IllegalStateException("GitHub returned HTTP ${resp.code} while checking updates.")
             }
@@ -265,7 +604,10 @@ class AppUpdateChecker(
             val host = uri.host?.lowercase() ?: return false
             return host == "github.com" ||
                 host == "api.github.com" ||
-                host.endsWith(".githubusercontent.com")
+                host == "objects.githubusercontent.com" ||
+                host == "release-assets.githubusercontent.com" ||
+                host.endsWith(".githubusercontent.com") ||
+                host.endsWith(".githubassets.com")
         }
     }
 }

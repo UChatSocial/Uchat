@@ -28,9 +28,14 @@ import com.example.data.repository.ChatRepository
 import com.example.data.repository.HistorySyncState
 import com.example.data.repository.LinkedDeviceRepository
 import com.example.data.repository.ProfileRepository
+import com.example.data.update.ApkVerificationResult
+import com.example.data.update.AppReleaseInfo
 import com.example.data.update.AppUpdateChecker
+import com.example.data.update.AppUpdateInstallReceiver
 import com.example.data.update.AppUpdateState
+import com.example.data.update.InstallStatusEvent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +52,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 private const val VM_TAG = "UChatVM"
@@ -90,6 +96,55 @@ class UChatViewModel(
 
     private val _configuredUpdateRepo = MutableStateFlow(updateChecker?.getConfiguredRepo().orEmpty())
     val configuredUpdateRepo: StateFlow<String> = _configuredUpdateRepo.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
+    private var pendingInstallRelease: AppReleaseInfo? = null
+    private var pendingInstallApkPath: String? = null
+
+    init {
+        viewModelScope.launch {
+            AppUpdateInstallReceiver.events.collect { event ->
+                val release = pendingInstallRelease
+                val apkPath = pendingInstallApkPath
+                when (event) {
+                    is InstallStatusEvent.PendingUserConfirmation -> {
+                        if (release != null) {
+                            _updateState.value = AppUpdateState.Installing(
+                                release = release,
+                                statusText = "Confirm update in the Android prompt..."
+                            )
+                        }
+                    }
+                    is InstallStatusEvent.Succeeded -> {
+                        if (apkPath != null) runCatching { File(apkPath).delete() }
+                        pendingInstallRelease = null
+                        pendingInstallApkPath = null
+                        val latest = release?.latestBuildNumber ?: (updateChecker?.currentBuildNumber ?: 1)
+                        _updateState.value = AppUpdateState.UpToDate(
+                            currentBuild = latest,
+                            latestBuild = latest
+                        )
+                        showStatus("UChat updated successfully!")
+                    }
+                    is InstallStatusEvent.AbortedByUser -> {
+                        if (release != null && apkPath != null && File(apkPath).exists()) {
+                            _updateState.value = AppUpdateState.ReadyToInstall(release, apkPath)
+                        } else if (release != null) {
+                            _updateState.value = AppUpdateState.UpdateAvailable(release)
+                        }
+                    }
+                    is InstallStatusEvent.Failed -> {
+                        _updateState.value = AppUpdateState.Error(
+                            message = event.message,
+                            release = release,
+                            isSignatureMismatch = event.isSignatureConflict
+                        )
+                        showStatus(event.message)
+                    }
+                }
+            }
+        }
+    }
 
     val currentVersionLabel: String
         get() = updateChecker?.let { "v${it.currentVersionName} (Build #${it.currentBuildNumber})" } ?: "v1.1"
@@ -389,7 +444,11 @@ class UChatViewModel(
 
     fun checkForAppUpdate(silent: Boolean = false) {
         val checker = updateChecker ?: return
-        if (_updateState.value is AppUpdateState.Checking) return
+        val current = _updateState.value
+        if (current is AppUpdateState.Checking ||
+            current is AppUpdateState.Downloading ||
+            current is AppUpdateState.Installing
+        ) return
         if (silent && checker.getConfiguredRepo().isBlank()) return
         viewModelScope.launch {
             if (!silent) {
@@ -397,19 +456,164 @@ class UChatViewModel(
             }
             val result = checker.checkForUpdate()
             if (silent && result is AppUpdateState.Error) {
-                // Keep UI quiet on background startup check if offline
                 return@launch
             }
             _updateState.value = result
-            if (!silent) {
-                when (result) {
-                    is AppUpdateState.UpdateAvailable ->
+            when (result) {
+                is AppUpdateState.UpdateAvailable -> {
+                    if (result.release.apkDownloadUrl != null) {
+                        // Automatically download in the background (no browser!) and update in-place
+                        downloadAndInstallUpdate(
+                            release = result.release,
+                            autoLaunchInstall = true,
+                            silent = silent
+                        )
+                    } else if (!silent) {
                         showStatus("Update available: Build #${result.release.latestBuildNumber}")
-                    is AppUpdateState.UpToDate ->
-                        showStatus("UChat is up to date")
-                    else -> Unit
+                    }
+                }
+                is AppUpdateState.UpToDate -> {
+                    if (!silent) showStatus("UChat is up to date")
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(
+        release: AppReleaseInfo,
+        autoLaunchInstall: Boolean = true,
+        silent: Boolean = false
+    ) {
+        val checker = updateChecker ?: return
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(
+                release = release,
+                progress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes ?: 0L
+            )
+            val downloadResult = checker.downloadReleaseApk(release) { progress, downloaded, total ->
+                _updateState.value = AppUpdateState.Downloading(
+                    release = release,
+                    progress = progress,
+                    downloadedBytes = downloaded,
+                    totalBytes = total
+                )
+            }
+            downloadResult.onFailure { err ->
+                if (silent) {
+                    _updateState.value = AppUpdateState.UpdateAvailable(release)
+                } else {
+                    val msg = err.message ?: "Unable to download update."
+                    _updateState.value = AppUpdateState.Error(msg, release = release)
+                    showStatus(msg)
+                }
+                return@launch
+            }.onSuccess { apkFile ->
+                when (val check = checker.verifyApkCompatibility(apkFile)) {
+                    is ApkVerificationResult.Invalid -> {
+                        apkFile.delete()
+                        _updateState.value = AppUpdateState.Error(check.message, release = release)
+                        if (!silent) showStatus(check.message)
+                        return@launch
+                    }
+                    is ApkVerificationResult.SignatureMismatch -> {
+                        pendingInstallRelease = release
+                        pendingInstallApkPath = apkFile.absolutePath
+                        _updateState.value = AppUpdateState.Error(
+                            message = check.message,
+                            release = release,
+                            isSignatureMismatch = true
+                        )
+                        if (!silent) showStatus("Signing key migration needed once to enable automatic updates.")
+                        return@launch
+                    }
+                    is ApkVerificationResult.Compatible -> {
+                        pendingInstallRelease = release
+                        pendingInstallApkPath = apkFile.absolutePath
+                        if (!checker.canRequestPackageInstalls()) {
+                            _updateState.value = AppUpdateState.NeedsInstallPermission(release, apkFile.absolutePath)
+                            if (!silent) {
+                                showStatus("Update downloaded. Allow app installs once to apply automatically.")
+                            }
+                            return@launch
+                        }
+                        if (autoLaunchInstall) {
+                            launchInPlaceInstall(release, apkFile)
+                        } else {
+                            _updateState.value = AppUpdateState.ReadyToInstall(release, apkFile.absolutePath)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    fun triggerInPlaceInstall(context: Context) {
+        val checker = updateChecker ?: return
+        val state = _updateState.value
+        val (release, apkPath) = when (state) {
+            is AppUpdateState.ReadyToInstall -> state.release to state.apkPath
+            is AppUpdateState.NeedsInstallPermission -> state.release to state.apkPath
+            is AppUpdateState.UpdateAvailable -> {
+                downloadAndInstallUpdate(state.release, autoLaunchInstall = true, silent = false)
+                return
+            }
+            else -> {
+                val r = pendingInstallRelease
+                val p = pendingInstallApkPath
+                if (r != null && p != null) r to p else return
+            }
+        }
+
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) {
+            downloadAndInstallUpdate(release, autoLaunchInstall = true, silent = false)
+            return
+        }
+
+        if (!checker.canRequestPackageInstalls()) {
+            _updateState.value = AppUpdateState.NeedsInstallPermission(release, apkPath)
+            checker.openInstallPermissionSettings(context).onFailure {
+                showStatus("Enable 'Install unknown apps' for UChat in Android Settings.")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            launchInPlaceInstall(release, apkFile)
+        }
+    }
+
+    fun resumePendingInstallIfPermitted() {
+        val checker = updateChecker ?: return
+        val state = _updateState.value
+        if (state is AppUpdateState.NeedsInstallPermission && checker.canRequestPackageInstalls()) {
+            val apkFile = File(state.apkPath)
+            if (apkFile.exists()) {
+                viewModelScope.launch {
+                    launchInPlaceInstall(state.release, apkFile)
+                }
+            } else {
+                downloadAndInstallUpdate(state.release, autoLaunchInstall = true, silent = false)
+            }
+        }
+    }
+
+    private suspend fun launchInPlaceInstall(release: AppReleaseInfo, apkFile: File) {
+        val checker = updateChecker ?: return
+        pendingInstallRelease = release
+        pendingInstallApkPath = apkFile.absolutePath
+        _updateState.value = AppUpdateState.Installing(
+            release = release,
+            statusText = "Preparing in-place update..."
+        )
+        checker.installApkInPlace(apkFile).onFailure { err ->
+            val msg = err.message ?: "Failed to start update installer."
+            _updateState.value = AppUpdateState.Error(msg, release = release)
+            showStatus(msg)
         }
     }
 

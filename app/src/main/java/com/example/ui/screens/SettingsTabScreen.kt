@@ -230,6 +230,10 @@ fun SettingsTabScreen(
                 configuredRepo = configuredUpdateRepo,
                 updateState = updateState,
                 onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                onDownloadAndInstall = { release ->
+                    viewModel.downloadAndInstallUpdate(release, autoLaunchInstall = true, silent = false)
+                },
+                onInstallReadyUpdate = { viewModel.triggerInPlaceInstall(context) },
                 onOpenUpdateUrl = { url -> viewModel.openAppUpdateUrl(context, url) },
                 onSaveRepo = { raw -> viewModel.saveUpdateRepo(raw) }
             )

@@ -307,7 +307,10 @@ private fun AuthenticatedUChatApp(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val pendingNotificationIntent by pendingIntentFlow.collectAsStateWithLifecycle()
-    val hasAppUpdate = updateState is AppUpdateState.UpdateAvailable
+    val hasAppUpdate = updateState is AppUpdateState.UpdateAvailable ||
+        updateState is AppUpdateState.Downloading ||
+        updateState is AppUpdateState.ReadyToInstall ||
+        updateState is AppUpdateState.NeedsInstallPermission
 
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -374,6 +377,9 @@ private fun AuthenticatedUChatApp(
                 Lifecycle.Event.ON_START -> {
                     UChatAppVisibility.isForeground = true
                     viewModel.setPresenceOnline(true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.resumePendingInstallIfPermitted()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     UChatAppVisibility.isForeground = false
