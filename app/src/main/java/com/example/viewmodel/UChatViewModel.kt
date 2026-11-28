@@ -33,6 +33,7 @@ import com.example.data.update.AppReleaseInfo
 import com.example.data.update.AppUpdateChecker
 import com.example.data.update.AppUpdateInstallReceiver
 import com.example.data.update.AppUpdateState
+import com.example.data.update.InstallLaunchMode
 import com.example.data.update.InstallStatusEvent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -100,6 +101,8 @@ class UChatViewModel(
     private var updateDownloadJob: Job? = null
     private var pendingInstallRelease: AppReleaseInfo? = null
     private var pendingInstallApkPath: String? = null
+    private var triedSystemInstallerFallback: Boolean = false
+    private var launchedViaSystemInstaller: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -119,6 +122,8 @@ class UChatViewModel(
                         if (apkPath != null) runCatching { File(apkPath).delete() }
                         pendingInstallRelease = null
                         pendingInstallApkPath = null
+                        triedSystemInstallerFallback = false
+                        launchedViaSystemInstaller = false
                         val latest = release?.latestBuildNumber ?: (updateChecker?.currentBuildNumber ?: 1)
                         _updateState.value = AppUpdateState.UpToDate(
                             currentBuild = latest,
@@ -134,12 +139,41 @@ class UChatViewModel(
                         }
                     }
                     is InstallStatusEvent.Failed -> {
-                        _updateState.value = AppUpdateState.Error(
-                            message = event.message,
-                            release = release,
-                            isSignatureMismatch = event.isSignatureConflict
-                        )
-                        showStatus(event.message)
+                        val checker = updateChecker
+                        val apkFile = apkPath?.let { File(it) }
+                        if (event.shouldFallbackToSystemInstaller &&
+                            !triedSystemInstallerFallback &&
+                            checker != null &&
+                            release != null &&
+                            apkFile != null &&
+                            apkFile.exists()
+                        ) {
+                            triedSystemInstallerFallback = true
+                            checker.launchSystemPackageInstaller(apkFile)
+                                .onSuccess {
+                                    launchedViaSystemInstaller = true
+                                    _updateState.value = AppUpdateState.Installing(
+                                        release = release,
+                                        statusText = "Confirm update in the Android installer..."
+                                    )
+                                }
+                                .onFailure { err ->
+                                    val msg = err.message ?: event.message
+                                    _updateState.value = AppUpdateState.Error(
+                                        message = msg,
+                                        release = release,
+                                        isSignatureMismatch = event.isSignatureConflict
+                                    )
+                                    showStatus(msg)
+                                }
+                        } else {
+                            _updateState.value = AppUpdateState.Error(
+                                message = event.message,
+                                release = release,
+                                isSignatureMismatch = event.isSignatureConflict
+                            )
+                            showStatus(event.message)
+                        }
                     }
                 }
             }
@@ -599,6 +633,16 @@ class UChatViewModel(
             } else {
                 downloadAndInstallUpdate(state.release, autoLaunchInstall = true, silent = false)
             }
+        } else if (state is AppUpdateState.Installing && launchedViaSystemInstaller) {
+            // If user returned to UChat after cancelling the Android installer dialog,
+            // restore ReadyToInstall so they can tap Install Update again cleanly.
+            launchedViaSystemInstaller = false
+            val apkPath = pendingInstallApkPath
+            if (apkPath != null && File(apkPath).exists()) {
+                _updateState.value = AppUpdateState.ReadyToInstall(state.release, apkPath)
+            } else {
+                _updateState.value = AppUpdateState.UpdateAvailable(state.release)
+            }
         }
     }
 
@@ -606,15 +650,27 @@ class UChatViewModel(
         val checker = updateChecker ?: return
         pendingInstallRelease = release
         pendingInstallApkPath = apkFile.absolutePath
+        triedSystemInstallerFallback = false
+        launchedViaSystemInstaller = false
         _updateState.value = AppUpdateState.Installing(
             release = release,
             statusText = "Preparing in-place update..."
         )
-        checker.installApkInPlace(apkFile).onFailure { err ->
-            val msg = err.message ?: "Failed to start update installer."
-            _updateState.value = AppUpdateState.Error(msg, release = release)
-            showStatus(msg)
-        }
+        checker.installApkInPlace(apkFile)
+            .onSuccess { mode ->
+                if (mode == InstallLaunchMode.SYSTEM_INSTALLER) {
+                    launchedViaSystemInstaller = true
+                    _updateState.value = AppUpdateState.Installing(
+                        release = release,
+                        statusText = "Confirm update in the Android installer..."
+                    )
+                }
+            }
+            .onFailure { err ->
+                val msg = err.message ?: "Failed to start update installer."
+                _updateState.value = AppUpdateState.Error(msg, release = release)
+                showStatus(msg)
+            }
     }
 
     fun saveUpdateRepo(rawInput: String): Result<String> {

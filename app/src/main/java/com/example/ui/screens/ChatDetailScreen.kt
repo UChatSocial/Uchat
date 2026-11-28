@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import coil.compose.AsyncImage
@@ -54,9 +55,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,10 +99,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
@@ -120,6 +127,8 @@ import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.StickerKeyboardTray
+import com.example.ui.components.UChatStickerPack
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractFirstUrl
 import com.example.ui.components.formatDateSeparator
@@ -187,12 +196,20 @@ fun ChatDetailScreen(
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var showEmojiTray by remember { mutableStateOf(false) }
+    var showStickerTray by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
     var showGroupInfoSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val composerFocusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = showStickerTray) {
+        showStickerTray = false
+    }
 
     // Typing indicator debounce
     LaunchedEffect(composerText) {
@@ -683,7 +700,11 @@ fun ChatDetailScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = target.text.ifBlank { "[${target.messageType}]" },
+                                text = if (target.messageType == "sticker") {
+                                    if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
+                                } else {
+                                    target.text.ifBlank { "[${target.messageType}]" }
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -697,186 +718,206 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Quick Emoji Tray
-            if (showEmojiTray) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        listOf("😀", "😂", "❤️", "🔥", "👍", "🙏", "🎉", "😎").forEach { em ->
-                            Text(
-                                text = em,
-                                style = MaterialTheme.typography.headlineSmall,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { composerText += em }
-                                    .padding(6.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Voice Recorder Bar OR Standard Message Composer
+            // Voice Recorder Bar OR Standard Message Composer + Keyboard-Style Sticker Tray
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
             ) {
-                if (recState.recording || recState.previewReady) {
-                    VoiceRecorderComposerBar(
-                        recState = recState,
-                        playbackState = playState,
-                        onTogglePauseResume = { voiceRecorder.togglePauseResume() },
-                        onStopToPreview = { voiceRecorder.stopForPreview() },
-                        onPlayPreview = {
-                            recState.previewFilePath?.let { path ->
-                                voicePlayer.togglePlayFile("voice_preview", path, recState.durationSec)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (recState.recording || recState.previewReady) {
+                        VoiceRecorderComposerBar(
+                            recState = recState,
+                            playbackState = playState,
+                            onTogglePauseResume = { voiceRecorder.togglePauseResume() },
+                            onStopToPreview = { voiceRecorder.stopForPreview() },
+                            onPlayPreview = {
+                                recState.previewFilePath?.let { path ->
+                                    voicePlayer.togglePlayFile("voice_preview", path, recState.durationSec)
+                                }
+                            },
+                            onCancel = {
+                                voicePlayer.stop()
+                                voiceRecorder.cancelRecording()
+                            },
+                            onSend = {
+                                voicePlayer.stop()
+                                val payload = voiceRecorder.finalizeForSend()
+                                if (payload != null) {
+                                    viewModel.sendMessage(
+                                        conversation = conversation,
+                                        messageType = "voice",
+                                        text = "",
+                                        mediaBase64 = payload.first,
+                                        mediaDurationSec = payload.second,
+                                        waveform = payload.third,
+                                        replyTo = replyTarget
+                                    )
+                                    replyTarget = null
+                                } else {
+                                    viewModel.showStatus("Voice note was empty or exceeded limit.")
+                                }
                             }
-                        },
-                        onCancel = {
-                            voicePlayer.stop()
-                            voiceRecorder.cancelRecording()
-                        },
-                        onSend = {
-                            voicePlayer.stop()
-                            val payload = voiceRecorder.finalizeForSend()
-                            if (payload != null) {
-                                viewModel.sendMessage(
-                                    conversation = conversation,
-                                    messageType = "voice",
-                                    text = "",
-                                    mediaBase64 = payload.first,
-                                    mediaDurationSec = payload.second,
-                                    waveform = payload.third,
-                                    replyTo = replyTarget
-                                )
-                                replyTarget = null
-                            } else {
-                                viewModel.showStatus("Voice note was empty or exceeded limit.")
-                            }
-                        }
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(26.dp),
+                        )
+                    } else {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Bottom
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(26.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
                             ) {
-                                IconButton(
-                                    onClick = { showEmojiTray = !showEmojiTray },
-                                    modifier = Modifier.testTag("composer_emoji_button")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Filled.EmojiEmotions,
-                                        contentDescription = "Emoji picker",
-                                        tint = if (showEmojiTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                OutlinedTextField(
-                                    value = composerText,
-                                    onValueChange = { composerText = it.take(4000) },
-                                    placeholder = {
-                                        Text(
-                                            text = if (isSelfChat) "Write a note to yourself..." else "Message",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    IconButton(
+                                        onClick = {
+                                            if (showStickerTray) {
+                                                showStickerTray = false
+                                                composerFocusRequester.requestFocus()
+                                                keyboardController?.show()
+                                            } else {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                                showStickerTray = true
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("composer_sticker_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showStickerTray) Icons.Filled.Keyboard else Icons.Outlined.StickyNote2,
+                                            contentDescription = if (showStickerTray) "Switch to keyboard" else "Sticker picker",
+                                            tint = if (showStickerTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                    },
-                                    maxLines = 4,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color.Transparent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedContainerColor = Color.Transparent,
-                                        unfocusedContainerColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("composer_text_input")
-                                )
-                                IconButton(
-                                    onClick = { showAttachmentSheet = true },
-                                    modifier = Modifier.testTag("composer_attach_button")
-                                ) {
-                                    Icon(Icons.Filled.AttachFile, contentDescription = "Attach media", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    OutlinedTextField(
+                                        value = composerText,
+                                        onValueChange = { composerText = it.take(4000) },
+                                        placeholder = {
+                                            Text(
+                                                text = if (isSelfChat) "Write a note to yourself..." else "Message",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        maxLines = 4,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Color.Transparent,
+                                            unfocusedBorderColor = Color.Transparent,
+                                            focusedContainerColor = Color.Transparent,
+                                            unfocusedContainerColor = Color.Transparent
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .focusRequester(composerFocusRequester)
+                                            .onFocusChanged { state ->
+                                                if (state.isFocused && showStickerTray) {
+                                                    showStickerTray = false
+                                                }
+                                            }
+                                            .testTag("composer_text_input")
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            showStickerTray = false
+                                            showAttachmentSheet = true
+                                        },
+                                        modifier = Modifier.testTag("composer_attach_button")
+                                    ) {
+                                        Icon(Icons.Filled.AttachFile, contentDescription = "Attach media", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            showStickerTray = false
+                                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) cameraPreviewLauncher.launch(null)
+                                            else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        modifier = Modifier.testTag("composer_camera_button")
+                                    ) {
+                                        Icon(Icons.Filled.CameraAlt, contentDescription = "Camera capture", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
-                                IconButton(
-                                    onClick = {
-                                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                                        if (granted) cameraPreviewLauncher.launch(null)
-                                        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                    },
-                                    modifier = Modifier.testTag("composer_camera_button")
+                            }
+
+                            Spacer(Modifier.width(8.dp))
+
+                            if (composerText.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clickable {
+                                            val textToSend = composerText
+                                            composerText = ""
+                                            showStickerTray = false
+                                            viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
+                                            replyTarget = null
+                                        }
+                                        .testTag("composer_send_button")
                                 ) {
-                                    Icon(Icons.Filled.CameraAlt, contentDescription = "Camera capture", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send message",
+                                            tint = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clickable {
+                                            showStickerTray = false
+                                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                if (!voiceRecorder.startRecording()) {
+                                                    viewModel.showStatus("Unable to start voice recording.")
+                                                }
+                                            } else {
+                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                        .testTag("composer_voice_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.Mic,
+                                            contentDescription = "Record voice message",
+                                            tint = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Spacer(Modifier.width(8.dp))
-
-                        if (composerText.isNotBlank()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clickable {
-                                        val textToSend = composerText
-                                        composerText = ""
-                                        showEmojiTray = false
-                                        viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
-                                        replyTarget = null
-                                    }
-                                    .testTag("composer_send_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = "Send message",
-                                        tint = MaterialTheme.colorScheme.onPrimary
+                        AnimatedVisibility(visible = showStickerTray) {
+                            StickerKeyboardTray(
+                                onSelectSticker = { sticker ->
+                                    viewModel.sendMessage(
+                                        conversation = conversation,
+                                        messageType = "sticker",
+                                        text = sticker.id,
+                                        mediaName = sticker.label,
+                                        replyTo = replyTarget
                                     )
+                                    replyTarget = null
+                                },
+                                onSwitchToKeyboard = {
+                                    showStickerTray = false
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
                                 }
-                            }
-                        } else {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clickable {
-                                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                        if (granted) {
-                                            if (!voiceRecorder.startRecording()) {
-                                                viewModel.showStatus("Unable to start voice recording.")
-                                            }
-                                        } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                    }
-                                    .testTag("composer_voice_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Filled.Mic,
-                                        contentDescription = "Record voice message",
-                                        tint = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
                 }
@@ -1197,10 +1238,164 @@ private fun MessageBubbleItem(
         bottomEnd = if (isMine) 4.dp else 18.dp
     )
 
+    val resolvedSticker = remember(message.messageType, message.text, message.deleted) {
+        if (message.messageType == "sticker" && !message.deleted) {
+            UChatStickerPack.findById(message.text)
+        } else {
+            null
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
+        if (resolvedSticker != null) {
+            // WhatsApp & Telegram-style borderless transparent sticker
+            Column(
+                horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                modifier = Modifier
+                    .widthIn(max = 220.dp)
+                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                    .testTag("message_bubble_${message.id}")
+            ) {
+                if (isGroup && !isMine) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = message.senderName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                if (message.forwarded) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "Forwarded",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontStyle = FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                if (!message.replyToText.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .widthIn(max = 210.dp)
+                            .padding(bottom = 4.dp)
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Column {
+                                Text(
+                                    text = message.replyToSender ?: "Reply",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = message.replyToText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Image(
+                    painter = painterResource(id = resolvedSticker.drawableRes),
+                    contentDescription = resolvedSticker.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(168.dp)
+                        .testTag("sticker_message_image_${resolvedSticker.id}")
+                )
+
+                // Floating translucent timestamp & ticks pill like WhatsApp / Telegram
+                Surface(
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.58f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (message.starredBy.isNotEmpty()) {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = "Starred",
+                                tint = Color(0xFFFFB300),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = formatTimeOnly(message.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isMine) {
+                            if (message.syncStatus == "failed") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onRetrySend)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Retry sending sticker",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = "Retry",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            } else {
+                                MessageStatusTicks(
+                                    deliveredCount = message.deliveredTo.size,
+                                    readCount = message.readBy.size,
+                                    showBlueRead = showReadReceipts,
+                                    isSelfChat = isSelfChat,
+                                    syncStatus = message.syncStatus
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         Surface(
             color = bubbleColor,
             shape = bubbleShape,
@@ -1605,6 +1800,7 @@ private fun MessageBubbleItem(
                     }
                 }
             }
+        }
         }
 
         // Reactions badge strip

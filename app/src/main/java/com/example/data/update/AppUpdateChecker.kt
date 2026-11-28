@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,6 +82,11 @@ sealed interface ApkVerificationResult {
     data object Compatible : ApkVerificationResult
     data class SignatureMismatch(val message: String) : ApkVerificationResult
     data class Invalid(val message: String) : ApkVerificationResult
+}
+
+enum class InstallLaunchMode {
+    PACKAGE_INSTALLER_SESSION,
+    SYSTEM_INSTALLER
 }
 
 /**
@@ -397,14 +403,91 @@ class AppUpdateChecker(
     }
 
     /**
-     * Streams the verified APK into Android's official PackageInstaller session for
-     * seamless in-place updating without opening a browser or uninstalling the app.
+     * Returns true when UChat itself installed the currently running copy (meaning
+     * Android 12+ permits silent self-updates via UPDATE_PACKAGES_WITHOUT_USER_ACTION).
      */
-    suspend fun installApkInPlace(apkFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+    fun isSelfInstalled(): Boolean = runCatching {
+        val pm = appContext.packageManager
+        val installerPkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pm.getInstallSourceInfo(appContext.packageName).installingPackageName
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstallerPackageName(appContext.packageName)
+        }
+        installerPkg == appContext.packageName
+    }.getOrDefault(false)
+
+    /**
+     * Detects OEM ROMs (MIUI/HyperOS, ColorOS, FuntouchOS, OriginOS, EMUI/MagicOS, HiOS/XOS)
+     * that frequently reject third-party PackageInstaller.Session commits with
+     * INSTALL_FAILED_INTERNAL_ERROR: Permission Denied even when unknown sources are allowed.
+     */
+    private fun isRestrictedOemRom(): Boolean {
+        val brand = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        return listOf(
+            "xiaomi", "redmi", "poco",
+            "oppo", "realme", "oneplus",
+            "vivo", "iqoo",
+            "huawei", "honor",
+            "tecno", "infinix", "itel", "transsion"
+        ).any { brand.contains(it) }
+    }
+
+    /**
+     * Launches Android's native system Package Installer activity via FileProvider
+     * using the already downloaded local APK (no browser, in-place update preserving data).
+     * Works reliably across Xiaomi/MIUI/HyperOS, Oppo/Realme, Vivo, Samsung, and Pixel.
+     */
+    fun launchSystemPackageInstaller(apkFile: File): Result<Unit> {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            return Result.failure(IllegalStateException("Update file not found."))
+        }
+        return runCatching {
+            val authority = "${appContext.packageName}.fileprovider"
+            val apkUri = FileProvider.getUriForFile(appContext, authority, apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            for (info in resolved) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                runCatching {
+                    appContext.grantUriPermission(pkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            appContext.startActivity(intent)
+        }
+    }
+
+    /**
+     * Installs the verified local APK in-place without opening a browser or uninstalling.
+     * Uses Android's PackageInstaller session API only on eligible devices where UChat is
+     * already the installer of record, and automatically uses/falls back to Android's native
+     * FileProvider system installer on OEM ROMs or first-time updates to prevent
+     * INSTALL_FAILED_INTERNAL_ERROR: Permission Denied.
+     */
+    suspend fun installApkInPlace(apkFile: File): Result<InstallLaunchMode> = withContext(Dispatchers.IO) {
         if (!apkFile.exists()) {
             return@withContext Result.failure(IllegalStateException("Update file not found."))
         }
-        runCatching {
+        val selfInstalled = isSelfInstalled()
+        val useDirectSystemInstaller = isRestrictedOemRom() || !selfInstalled
+        if (useDirectSystemInstaller) {
+            return@withContext launchSystemPackageInstaller(apkFile)
+                .map { InstallLaunchMode.SYSTEM_INSTALLER }
+        }
+
+        val sessionResult = runCatching {
             val installer = appContext.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(appContext.packageName)
@@ -413,7 +496,13 @@ class AppUpdateChecker(
                     setInstallReason(PackageManager.INSTALL_REASON_USER)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setRequireUserAction(
+                        if (selfInstalled) {
+                            PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                        } else {
+                            PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                        }
+                    )
                 }
             }
 
@@ -444,12 +533,19 @@ class AppUpdateChecker(
                 ).intentSender
 
                 session.commit(statusReceiver)
+                InstallLaunchMode.PACKAGE_INSTALLER_SESSION
             } catch (t: Throwable) {
                 runCatching { session.abandon() }
                 throw t
             } finally {
                 runCatching { session.close() }
             }
+        }
+
+        if (sessionResult.isSuccess) {
+            sessionResult
+        } else {
+            launchSystemPackageInstaller(apkFile).map { InstallLaunchMode.SYSTEM_INSTALLER }
         }
     }
 

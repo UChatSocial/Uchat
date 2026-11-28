@@ -17,7 +17,8 @@ sealed interface InstallStatusEvent {
     data class Failed(
         val statusCode: Int,
         val message: String,
-        val isSignatureConflict: Boolean = false
+        val isSignatureConflict: Boolean = false,
+        val shouldFallbackToSystemInstaller: Boolean = false
     ) : InstallStatusEvent
 }
 
@@ -48,7 +49,8 @@ class AppUpdateInstallReceiver : BroadcastReceiver() {
                         _events.tryEmit(
                             InstallStatusEvent.Failed(
                                 statusCode = status,
-                                message = "Tap Install Update to confirm the Android update dialog."
+                                message = "Switching to Android system installer...",
+                                shouldFallbackToSystemInstaller = true
                             )
                         )
                     }
@@ -56,7 +58,8 @@ class AppUpdateInstallReceiver : BroadcastReceiver() {
                     _events.tryEmit(
                         InstallStatusEvent.Failed(
                             statusCode = status,
-                            message = "Android installer confirmation was unavailable."
+                            message = "Switching to Android system installer...",
+                            shouldFallbackToSystemInstaller = true
                         )
                     )
                 }
@@ -107,12 +110,33 @@ class AppUpdateInstallReceiver : BroadcastReceiver() {
                 )
             }
 
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> {
+                Log.w(TAG, "PackageInstaller blocked ($rawMsg) — requesting FileProvider system installer fallback")
+                _events.tryEmit(
+                    InstallStatusEvent.Failed(
+                        statusCode = status,
+                        message = rawMsg.ifBlank { "Installer session blocked by device policy." },
+                        shouldFallbackToSystemInstaller = true
+                    )
+                )
+            }
+
             else -> {
+                val lower = rawMsg.lowercase()
+                val needsFallback = lower.contains("permission denied") ||
+                    lower.contains("install_failed_internal_error") ||
+                    lower.contains("not allowed") ||
+                    lower.contains("user_restricted") ||
+                    status == PackageInstaller.STATUS_FAILURE
+                if (needsFallback) {
+                    Log.w(TAG, "PackageInstaller failed ($status: $rawMsg) — requesting FileProvider system installer fallback")
+                }
                 val msg = rawMsg.ifBlank { "Update installation failed (code $status)." }
                 _events.tryEmit(
                     InstallStatusEvent.Failed(
                         statusCode = status,
-                        message = msg
+                        message = msg,
+                        shouldFallbackToSystemInstaller = needsFallback
                     )
                 )
             }
