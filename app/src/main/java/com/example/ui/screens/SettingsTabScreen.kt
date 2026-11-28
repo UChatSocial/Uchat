@@ -86,6 +86,7 @@ import com.example.media.CallAudioController
 import com.example.media.MediaUtils
 import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.AppUpdateSection
+import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
@@ -386,32 +387,78 @@ fun SettingsTabScreen(
                     }
 
                     Spacer(Modifier.height(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Wallpaper,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Chat Wallpaper Pattern", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Wallpaper, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Chat Wallpaper Pattern", style = MaterialTheme.typography.titleSmall)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("doodle" to "Pattern", "obsidian" to "Pure Black").forEach { (id, label) ->
-                                val active = settings.wallpaperStyle == id
-                                Surface(
-                                    color = if (active) MaterialTheme.colorScheme.primary else Color.Black,
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
-                                        .clickable { viewModel.updateSettings(settings.copy(wallpaperStyle = id)) }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (active) Color.Black else Color.White,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        listOf("doodle" to "Doodle Pattern", "obsidian" to "Pure Black").forEach { (id, label) ->
+                            val active = settings.wallpaperStyle == id
+                            Surface(
+                                color = MaterialTheme.colorScheme.background,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (active) 2.dp else 1.dp,
+                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        shape = RoundedCornerShape(14.dp)
                                     )
+                                    .clickable { viewModel.updateSettings(settings.copy(wallpaperStyle = id)) }
+                                    .testTag("wallpaper_option_$id")
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    if (id == "doodle") {
+                                        ChatDoodleBackground(
+                                            modifier = Modifier.fillMaxSize(),
+                                            patternAlpha = 0.42f
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(34.dp)
+                                                    .height(9.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(26.dp)
+                                                    .height(9.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f))
+                                            )
+                                        }
+                                        Text(
+                                            text = label,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
                                 }
                             }
                         }

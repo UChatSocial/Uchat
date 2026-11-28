@@ -74,6 +74,7 @@ import com.example.data.model.Channel
 import com.example.data.model.ChannelPost
 import com.example.data.model.UiState
 import com.example.media.MediaUtils
+import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.formatTimestampShort
@@ -335,6 +336,7 @@ fun ChannelDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val postsState by viewModel.activeChannelPostsState.collectAsStateWithLifecycle()
+    val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val isOwner = channel.ownerId == viewModel.currentUserId
 
     var postText by remember { mutableStateOf("") }
@@ -454,6 +456,9 @@ fun ChannelDetailScreen(
 
         // Broadcast Posts Feed
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (settings.wallpaperStyle == "doodle") {
+                ChatDoodleBackground(modifier = Modifier.fillMaxSize())
+            }
             when (val state = postsState) {
                 is UiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 is UiState.Error -> Text(state.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(20.dp))

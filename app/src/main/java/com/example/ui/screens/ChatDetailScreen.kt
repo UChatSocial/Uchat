@@ -369,13 +369,10 @@ fun ChatDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .imePadding()
     ) {
-        // Optional subtle wallpaper
+        // Optional subtle WhatsApp/Telegram-style doodle wallpaper
         if (settings.wallpaperStyle == "doodle") {
-            Image(
-                painter = painterResource(id = R.drawable.img_chat_wallpaper_dark),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.55f)
+            com.example.ui.components.ChatDoodleBackground(
+                modifier = Modifier.fillMaxSize()
             )
         }
 
