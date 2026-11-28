@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MusicNote
@@ -641,15 +644,41 @@ fun SettingsTabScreen(
                 )
                 CardDivider()
                 ActionSettingsRow(
-                    icon = Icons.Filled.PrivacyTip,
-                    title = "Terms & Privacy Policy",
-                    subtitle = "Zero-trust data isolation & user privacy",
+                    icon = Icons.Filled.Gavel,
+                    title = "Terms and Conditions",
+                    subtitle = "uchatsocial.pages.dev/terms",
+                    trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
                     onClick = {
-                        infoDialogContent = "UChat Terms & Privacy" to
-                            "UChat secures your @username account with salted bcrypt password hashing and server-verified session tokens — no email or phone number is required. " +
-                            "Only your chosen @username, display name, and public profile status are discoverable. " +
-                            "Real-time messages, media in Supabase Storage, and WebRTC calls are protected by strict Postgres Row Level Security policies."
-                    }
+                        runCatching {
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://uchatsocial.pages.dev/terms")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }.onFailure {
+                            viewModel.showStatus("Unable to open Terms and Conditions link")
+                        }
+                    },
+                    testTag = "settings_terms_row"
+                )
+                CardDivider()
+                ActionSettingsRow(
+                    icon = Icons.Filled.PrivacyTip,
+                    title = "Privacy Policy",
+                    subtitle = "uchatsocial.pages.dev/privacy",
+                    trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://uchatsocial.pages.dev/privacy")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }.onFailure {
+                            viewModel.showStatus("Unable to open Privacy Policy link")
+                        }
+                    },
+                    testTag = "settings_privacy_policy_row"
                 )
             }
         }
@@ -845,7 +874,8 @@ private fun ActionSettingsRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    testTag: String = ""
+    testTag: String = "",
+    trailingIcon: ImageVector? = null
 ) {
     Row(
         modifier = Modifier
@@ -860,6 +890,15 @@ private fun ActionSettingsRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (trailingIcon != null) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = "Open external link",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
