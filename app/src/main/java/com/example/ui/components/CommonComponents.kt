@@ -115,7 +115,7 @@ fun UserAvatar(
                 Icon(
                     imageVector = Icons.Filled.Bookmark,
                     contentDescription = "Saved Messages",
-                    tint = Color.Black,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(size * 0.5f)
                 )
             }

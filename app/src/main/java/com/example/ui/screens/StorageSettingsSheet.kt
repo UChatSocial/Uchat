@@ -355,7 +355,7 @@ private fun StorageOverviewContent(
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.35f))
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     ) {
                         val segments = listOf(
                             summary.databaseBytes to Color(0xFF78909C),

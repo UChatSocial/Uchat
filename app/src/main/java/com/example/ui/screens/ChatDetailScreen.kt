@@ -114,9 +114,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UiState
@@ -125,9 +125,13 @@ import com.example.media.MediaUtils
 import com.example.media.VoicePlaybackManager
 import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
+import com.example.ui.components.AnimatedEmojiGlyph
 import com.example.ui.components.AudioWaveformBars
+import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
+import com.example.ui.components.UChatAnimatedEmojiPacks
 import com.example.ui.components.UChatStickerPack
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractFirstUrl
@@ -197,6 +201,7 @@ fun ChatDetailScreen(
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showStickerTray by remember { mutableStateOf(false) }
+    var composerFocused by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
     var showGroupInfoSheet by remember { mutableStateOf(false) }
@@ -383,21 +388,14 @@ fun ChatDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.surface)
             .imePadding()
     ) {
-        // Optional subtle WhatsApp/Telegram-style doodle wallpaper
-        if (settings.wallpaperStyle == "doodle") {
-            com.example.ui.components.ChatDoodleBackground(
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Chat App Bar
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                tonalElevation = 2.dp
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 2.dp else 0.dp
             ) {
                 Column(modifier = Modifier.statusBarsPadding()) {
                     Row(
@@ -414,7 +412,7 @@ fun ChatDetailScreen(
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back to chats",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -484,7 +482,7 @@ fun ChatDetailScreen(
                                 Icon(
                                     Icons.Filled.Videocam,
                                     contentDescription = "Video call",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             IconButton(
@@ -494,7 +492,7 @@ fun ChatDetailScreen(
                                 Icon(
                                     Icons.Filled.Call,
                                     contentDescription = "Audio call",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         } else if (conversation.kind == "group") {
@@ -505,7 +503,7 @@ fun ChatDetailScreen(
                                 Icon(
                                     Icons.Filled.Group,
                                     contentDescription = "Group settings",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -520,7 +518,7 @@ fun ChatDetailScreen(
                             Icon(
                                 Icons.Filled.Search,
                                 contentDescription = "Search in conversation",
-                                tint = Color.White
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -546,8 +544,22 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Messages Stream
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // Messages Stream (Doodle confined strictly here — never behind or below bottom nav bar)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(
+                        if (settings.wallpaperStyle == "doodle") {
+                            LocalUChatColors.current.chatCanvasBackground
+                        } else {
+                            MaterialTheme.colorScheme.background
+                        }
+                    )
+            ) {
+                if (settings.wallpaperStyle == "doodle") {
+                    ChatDoodleBackground(modifier = Modifier.fillMaxSize())
+                }
                 when (messagesState) {
                     is UiState.Loading -> {
                         CircularProgressIndicator(
@@ -700,10 +712,10 @@ fun ChatDetailScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = if (target.messageType == "sticker") {
-                                    if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
-                                } else {
-                                    target.text.ifBlank { "[${target.messageType}]" }
+                                text = when (target.messageType) {
+                                    "sticker" -> if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
+                                    "animated_emoji" -> "${target.text.ifBlank { "✨" }} Animated Emoji"
+                                    else -> target.text.ifBlank { "[${target.messageType}]" }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -718,12 +730,18 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Voice Recorder Bar OR Standard Message Composer + Keyboard-Style Sticker Tray
+            // Voice Recorder Bar OR Improved Message Composer + Keyboard-Style Sticker & Animated Emoji Tray
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 4.dp else 0.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    HorizontalDivider(color = LocalUChatColors.current.divider)
                     if (recState.recording || recState.previewReady) {
                         VoiceRecorderComposerBar(
                             recState = recState,
@@ -759,6 +777,11 @@ fun ChatDetailScreen(
                             }
                         )
                     } else {
+                        val pillBorderColor = if (composerFocused || showStickerTray) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        } else {
+                            LocalUChatColors.current.divider
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -767,14 +790,15 @@ fun ChatDetailScreen(
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(26.dp),
+                                shape = RoundedCornerShape(28.dp),
+                                shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 1.5.dp else 0.dp,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
+                                    .border(1.dp, pillBorderColor, RoundedCornerShape(28.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 ) {
                                     IconButton(
                                         onClick = {
@@ -792,7 +816,7 @@ fun ChatDetailScreen(
                                     ) {
                                         Icon(
                                             imageVector = if (showStickerTray) Icons.Filled.Keyboard else Icons.Outlined.StickyNote2,
-                                            contentDescription = if (showStickerTray) "Switch to keyboard" else "Sticker picker",
+                                            contentDescription = if (showStickerTray) "Switch to keyboard" else "Stickers and animated emojis",
                                             tint = if (showStickerTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -810,12 +834,15 @@ fun ChatDetailScreen(
                                             focusedBorderColor = Color.Transparent,
                                             unfocusedBorderColor = Color.Transparent,
                                             focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent
+                                            unfocusedContainerColor = Color.Transparent,
+                                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .focusRequester(composerFocusRequester)
                                             .onFocusChanged { state ->
+                                                composerFocused = state.isFocused
                                                 if (state.isFocused && showStickerTray) {
                                                     showStickerTray = false
                                                 }
@@ -851,6 +878,7 @@ fun ChatDetailScreen(
                                 Surface(
                                     color = MaterialTheme.colorScheme.primary,
                                     shape = CircleShape,
+                                    shadowElevation = 2.dp,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clickable {
@@ -874,6 +902,7 @@ fun ChatDetailScreen(
                                 Surface(
                                     color = MaterialTheme.colorScheme.primary,
                                     shape = CircleShape,
+                                    shadowElevation = 2.dp,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clickable {
@@ -908,6 +937,16 @@ fun ChatDetailScreen(
                                         messageType = "sticker",
                                         text = sticker.id,
                                         mediaName = sticker.label,
+                                        replyTo = replyTarget
+                                    )
+                                    replyTarget = null
+                                },
+                                onSelectAnimatedEmoji = { emojiItem ->
+                                    viewModel.sendMessage(
+                                        conversation = conversation,
+                                        messageType = "animated_emoji",
+                                        text = emojiItem.emoji,
+                                        mediaName = emojiItem.id,
                                         replyTo = replyTarget
                                     )
                                     replyTarget = null
@@ -1231,11 +1270,18 @@ private fun MessageBubbleItem(
 ) {
     val extended = LocalUChatColors.current
     val bubbleColor = if (isMine) extended.outgoingBubble else extended.incomingBubble
+    val bubbleBorderColor = if (isMine) extended.outgoingBubbleBorder else extended.incomingBubbleBorder
+    val bubbleTextColor = if (isMine) extended.onOutgoingBubble else extended.onIncomingBubble
+    val bubbleSubtleSurface = if (extended.isDarkTheme) {
+        Color.Black.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    }
     val bubbleShape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (isMine) 18.dp else 4.dp,
-        bottomEnd = if (isMine) 4.dp else 18.dp
+        topStart = 20.dp,
+        topEnd = 20.dp,
+        bottomStart = if (isMine) 20.dp else 5.dp,
+        bottomEnd = if (isMine) 5.dp else 20.dp
     )
 
     val resolvedSticker = remember(message.messageType, message.text, message.deleted) {
@@ -1246,23 +1292,35 @@ private fun MessageBubbleItem(
         }
     }
 
+    val resolvedAnimatedEmoji = remember(message.messageType, message.mediaName, message.text, message.deleted) {
+        if (message.messageType == "animated_emoji" && !message.deleted) {
+            UChatAnimatedEmojiPacks.findByIdOrEmoji(message.mediaName)
+                ?: UChatAnimatedEmojiPacks.findByIdOrEmoji(message.text)
+        } else {
+            null
+        }
+    }
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
-        if (resolvedSticker != null) {
-            // WhatsApp & Telegram-style borderless transparent sticker
+        if (resolvedSticker != null || resolvedAnimatedEmoji != null) {
+            // WhatsApp & Telegram-style borderless transparent sticker or animated emoji
             Column(
                 horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                 modifier = Modifier
-                    .widthIn(max = 220.dp)
+                    .widthIn(max = 224.dp)
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .testTag("message_bubble_${message.id}")
             ) {
                 if (isGroup && !isMine) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(50),
+                        shadowElevation = if (!extended.isDarkTheme) 1.dp else 0.dp,
                         modifier = Modifier.padding(bottom = 4.dp)
                     ) {
                         Text(
@@ -1277,7 +1335,7 @@ private fun MessageBubbleItem(
 
                 if (message.forwarded) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.padding(bottom = 4.dp)
                     ) {
@@ -1293,8 +1351,9 @@ private fun MessageBubbleItem(
 
                 if (!message.replyToText.isNullOrBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                         shape = RoundedCornerShape(12.dp),
+                        shadowElevation = if (!extended.isDarkTheme) 1.dp else 0.dp,
                         modifier = Modifier
                             .widthIn(max = 210.dp)
                             .padding(bottom = 4.dp)
@@ -1327,18 +1386,26 @@ private fun MessageBubbleItem(
                     }
                 }
 
-                Image(
-                    painter = painterResource(id = resolvedSticker.drawableRes),
-                    contentDescription = resolvedSticker.label,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(168.dp)
-                        .testTag("sticker_message_image_${resolvedSticker.id}")
-                )
+                if (resolvedSticker != null) {
+                    StickerArtwork(
+                        sticker = resolvedSticker,
+                        modifier = Modifier
+                            .size(168.dp)
+                            .testTag("sticker_message_image_${resolvedSticker.id}")
+                    )
+                } else if (resolvedAnimatedEmoji != null) {
+                    AnimatedEmojiGlyph(
+                        item = resolvedAnimatedEmoji,
+                        fontSize = 84.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("animated_emoji_message_${resolvedAnimatedEmoji.id}")
+                    )
+                }
 
                 // Floating translucent timestamp & ticks pill like WhatsApp / Telegram
                 Surface(
-                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.58f),
+                    color = Color.Black.copy(alpha = 0.56f),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.padding(top = 2.dp)
                 ) {
@@ -1358,7 +1425,7 @@ private fun MessageBubbleItem(
                         Text(
                             text = formatTimeOnly(message.createdAt),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = Color.White
                         )
                         if (isMine) {
                             if (message.syncStatus == "failed") {
@@ -1371,7 +1438,416 @@ private fun MessageBubbleItem(
                                 ) {
                                     Icon(
                                         Icons.Filled.Refresh,
-                                        contentDescription = "Retry sending sticker",
+                                        contentDescription = "Retry sending",
+                                        tint = Color(0xFFFF6B6B),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = "Retry",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFFF6B6B)
+                                    )
+                                }
+                            } else {
+                                MessageStatusTicks(
+                                    deliveredCount = message.deliveredTo.size,
+                                    readCount = message.readBy.size,
+                                    showBlueRead = showReadReceipts,
+                                    isSelfChat = isSelfChat,
+                                    syncStatus = message.syncStatus
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                color = bubbleColor,
+                shape = bubbleShape,
+                shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
+                modifier = Modifier
+                    .widthIn(min = 96.dp, max = 304.dp)
+                    .border(1.dp, bubbleBorderColor, bubbleShape)
+                    .clip(bubbleShape)
+                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                    .testTag("message_bubble_${message.id}")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                    if (isGroup && !isMine) {
+                        Text(
+                            text = message.senderName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                    }
+
+                    if (message.forwarded && !message.deleted) {
+                        Text(
+                            text = "Forwarded",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontStyle = FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(3.dp))
+                    }
+
+                    // Reply quote box
+                    if (!message.replyToText.isNullOrBlank() && !message.deleted) {
+                        Surface(
+                            color = bubbleSubtleSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            Row(modifier = Modifier.padding(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(28.dp)
+                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = message.replyToSender ?: "Reply",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = message.replyToText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Content by message type
+                    if (message.deleted) {
+                        Text(
+                            text = "This message was deleted",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        when (message.messageType) {
+                            "image" -> {
+                                val localFile = remember(message.localMediaPath) {
+                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                }
+                                val mediaVal = message.mediaBase64
+                                val isUrl = mediaVal != null && (mediaVal.startsWith("https://") || mediaVal.startsWith("http://"))
+                                if (localFile != null) {
+                                    AsyncImage(
+                                        model = localFile,
+                                        contentDescription = "Shared photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(200.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                    )
+                                } else if (!message.mediaClearedLocally && isUrl) {
+                                    AsyncImage(
+                                        model = mediaVal,
+                                        contentDescription = "Shared photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(200.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                    )
+                                } else if (!message.mediaClearedLocally && !mediaVal.isNullOrBlank()) {
+                                    val bmp = remember(mediaVal) { MediaUtils.decodeBase64ToImageBitmap(mediaVal) }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = "Shared photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(200.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                        )
+                                    } else {
+                                        ClearedMediaPlaceholder(
+                                            label = "Photo unavailable on device",
+                                            canRedownload = isUrl,
+                                            onRedownload = onRedownloadMedia
+                                        )
+                                    }
+                                } else {
+                                    ClearedMediaPlaceholder(
+                                        label = "Photo cleared from device",
+                                        canRedownload = isUrl,
+                                        onRedownload = onRedownloadMedia
+                                    )
+                                }
+                                if (message.text.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(message.text, style = MaterialTheme.typography.bodyLarge, color = bubbleTextColor)
+                                }
+                            }
+                            "video" -> {
+                                val localFile = remember(message.localMediaPath) {
+                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                }
+                                val canRedownload = message.mediaBase64?.startsWith("http") == true
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable {
+                                        if (localFile == null && canRedownload) onRedownloadMedia()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Videocam,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = message.mediaName ?: message.text.ifBlank { "Video" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = bubbleTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
+                                                canRedownload -> "Cleared from device • Tap to download"
+                                                else -> "Video removed from device"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            "voice" -> {
+                                val localFile = remember(message.localMediaPath) {
+                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                }
+                                val canRedownload = message.mediaBase64?.startsWith("http") == true
+                                val active = playbackState.activeId == message.id
+                                val playing = active && playbackState.playing
+                                val progress = if (active) playbackState.progress else 0f
+                                val durText = if (active) {
+                                    formatDurationSec(playbackState.currentSec.toLong())
+                                } else {
+                                    formatDurationSec(message.mediaDurationSec ?: 0L)
+                                }
+                                if (localFile == null && message.mediaClearedLocally) {
+                                    ClearedMediaPlaceholder(
+                                        label = "Voice note cleared from device",
+                                        canRedownload = canRedownload,
+                                        onRedownload = onRedownloadMedia
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.widthIn(min = 210.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = CircleShape,
+                                            modifier = Modifier.size(38.dp).clickable(onClick = onPlayVoice)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                    contentDescription = if (playing) "Pause voice note" else "Play voice note",
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            AudioWaveformBars(
+                                                amplitudes = message.waveform?.map { it.toInt() } ?: emptyList(),
+                                                progress = progress,
+                                                activeColor = MaterialTheme.colorScheme.primary,
+                                                inactiveColor = bubbleTextColor.copy(alpha = 0.28f),
+                                                modifier = Modifier.fillMaxWidth().height(26.dp)
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(durText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Surface(
+                                                    color = bubbleSubtleSurface,
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier.clickable(onClick = onCycleSpeed)
+                                                ) {
+                                                    Text(
+                                                        text = "${playbackState.speed}x",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "document", "audio" -> {
+                                val localFile = remember(message.localMediaPath) {
+                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                }
+                                val canRedownload = message.mediaBase64?.startsWith("http") == true
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable {
+                                        if (message.messageType == "audio" && localFile != null) {
+                                            onPlayVoice()
+                                        } else if (localFile == null && canRedownload) {
+                                            onRedownloadMedia()
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (message.messageType == "audio") Icons.Filled.AudioFile else Icons.Filled.Description,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = message.mediaName ?: message.text.ifBlank { "File" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = bubbleTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sizeLabel = when {
+                                            localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
+                                            message.mediaClearedLocally && canRedownload -> "Cleared • Tap to download"
+                                            message.mediaClearedLocally -> "Removed from device"
+                                            message.messageType == "audio" -> "Audio attachment"
+                                            else -> "Document attachment"
+                                        }
+                                        Text(
+                                            text = sizeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            "location" -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable {
+                                        if (message.latitude != null && message.longitude != null) {
+                                            onOpenUrl("https://maps.google.com/?q=${message.latitude},${message.longitude}")
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("Shared GPS Location", style = MaterialTheme.typography.titleSmall, color = bubbleTextColor)
+                                        Text(
+                                            text = "${String.format("%.4f", message.latitude ?: 0.0)}, ${String.format("%.4f", message.longitude ?: 0.0)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                            "contact" -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    UserAvatar(name = message.contactName ?: "U", size = 38.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(message.contactName ?: "UChat Contact", style = MaterialTheme.typography.titleSmall, color = bubbleTextColor)
+                                        Text("@${message.contactUsername ?: ""}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = bubbleTextColor
+                                )
+                                val firstUrl = remember(message.text) { extractFirstUrl(message.text) }
+                                if (firstUrl != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        color = bubbleSubtleSurface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenUrl(firstUrl) }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(8.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = firstUrl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (message.starredBy.isNotEmpty()) {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = "Starred",
+                                tint = Color(0xFFFFB300),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        if (message.edited && !message.deleted) {
+                            Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            text = formatTimeOnly(message.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isMine && !message.deleted) {
+                            if (message.syncStatus == "failed") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onRetrySend)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Retry sending message",
                                         tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(13.dp)
                                     )
@@ -1395,422 +1871,17 @@ private fun MessageBubbleItem(
                     }
                 }
             }
-        } else {
-        Surface(
-            color = bubbleColor,
-            shape = bubbleShape,
-            modifier = Modifier
-                .widthIn(min = 90.dp, max = 300.dp)
-                .clip(bubbleShape)
-                .combinedClickable(onClick = {}, onLongClick = onLongPress)
-                .testTag("message_bubble_${message.id}")
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (isGroup && !isMine) {
-                    Text(
-                        text = message.senderName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(2.dp))
-                }
-
-                if (message.forwarded && !message.deleted) {
-                    Text(
-                        text = "Forwarded",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontStyle = FontStyle.Italic,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(3.dp))
-                }
-
-                // Reply quote box
-                if (!message.replyToText.isNullOrBlank() && !message.deleted) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.28f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                    ) {
-                        Row(modifier = Modifier.padding(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(28.dp)
-                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = message.replyToSender ?: "Reply",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = message.replyToText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Content by message type
-                if (message.deleted) {
-                    Text(
-                        text = "This message was deleted",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontStyle = FontStyle.Italic,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    when (message.messageType) {
-                        "image" -> {
-                            val localFile = remember(message.localMediaPath) {
-                                message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                            }
-                            val mediaVal = message.mediaBase64
-                            val isUrl = mediaVal != null && (mediaVal.startsWith("https://") || mediaVal.startsWith("http://"))
-                            if (localFile != null) {
-                                AsyncImage(
-                                    model = localFile,
-                                    contentDescription = "Shared photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(200.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                            } else if (!message.mediaClearedLocally && isUrl) {
-                                AsyncImage(
-                                    model = mediaVal,
-                                    contentDescription = "Shared photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(200.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                            } else if (!message.mediaClearedLocally && !mediaVal.isNullOrBlank()) {
-                                val bmp = remember(mediaVal) { MediaUtils.decodeBase64ToImageBitmap(mediaVal) }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = "Shared photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(200.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                    )
-                                } else {
-                                    ClearedMediaPlaceholder(
-                                        label = "Photo unavailable on device",
-                                        canRedownload = isUrl,
-                                        onRedownload = onRedownloadMedia
-                                    )
-                                }
-                            } else {
-                                ClearedMediaPlaceholder(
-                                    label = "Photo cleared from device",
-                                    canRedownload = isUrl,
-                                    onRedownload = onRedownloadMedia
-                                )
-                            }
-                            if (message.text.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(message.text, style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                            }
-                        }
-                        "video" -> {
-                            val localFile = remember(message.localMediaPath) {
-                                message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                            }
-                            val canRedownload = message.mediaBase64?.startsWith("http") == true
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    if (localFile == null && canRedownload) onRedownloadMedia()
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Videocam,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = message.mediaName ?: message.text.ifBlank { "Video" },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = when {
-                                            localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
-                                            canRedownload -> "Cleared from device • Tap to download"
-                                            else -> "Video removed from device"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        "voice" -> {
-                            val localFile = remember(message.localMediaPath) {
-                                message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                            }
-                            val canRedownload = message.mediaBase64?.startsWith("http") == true
-                            val active = playbackState.activeId == message.id
-                            val playing = active && playbackState.playing
-                            val progress = if (active) playbackState.progress else 0f
-                            val durText = if (active) {
-                                formatDurationSec(playbackState.currentSec.toLong())
-                            } else {
-                                formatDurationSec(message.mediaDurationSec ?: 0L)
-                            }
-                            if (localFile == null && message.mediaClearedLocally) {
-                                ClearedMediaPlaceholder(
-                                    label = "Voice note cleared from device",
-                                    canRedownload = canRedownload,
-                                    onRedownload = onRedownloadMedia
-                                )
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.widthIn(min = 210.dp)
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = CircleShape,
-                                        modifier = Modifier.size(38.dp).clickable(onClick = onPlayVoice)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = if (playing) "Pause voice note" else "Play voice note",
-                                                tint = Color.Black
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        AudioWaveformBars(
-                                            amplitudes = message.waveform?.map { it.toInt() } ?: emptyList(),
-                                            progress = progress,
-                                            activeColor = MaterialTheme.colorScheme.primary,
-                                            inactiveColor = Color.White.copy(alpha = 0.35f),
-                                            modifier = Modifier.fillMaxWidth().height(26.dp)
-                                        )
-                                        Spacer(Modifier.height(3.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(durText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Surface(
-                                                color = Color.Black.copy(alpha = 0.3f),
-                                                shape = RoundedCornerShape(50),
-                                                modifier = Modifier.clickable(onClick = onCycleSpeed)
-                                            ) {
-                                                Text(
-                                                    text = "${playbackState.speed}x",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        "document", "audio" -> {
-                            val localFile = remember(message.localMediaPath) {
-                                message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                            }
-                            val canRedownload = message.mediaBase64?.startsWith("http") == true
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    if (message.messageType == "audio" && localFile != null) {
-                                        onPlayVoice()
-                                    } else if (localFile == null && canRedownload) {
-                                        onRedownloadMedia()
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = if (message.messageType == "audio") Icons.Filled.AudioFile else Icons.Filled.Description,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = message.mediaName ?: message.text.ifBlank { "File" },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val sizeLabel = when {
-                                        localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
-                                        message.mediaClearedLocally && canRedownload -> "Cleared • Tap to download"
-                                        message.mediaClearedLocally -> "Removed from device"
-                                        message.messageType == "audio" -> "Audio attachment"
-                                        else -> "Document attachment"
-                                    }
-                                    Text(
-                                        text = sizeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                        "location" -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    if (message.latitude != null && message.longitude != null) {
-                                        onOpenUrl("https://maps.google.com/?q=${message.latitude},${message.longitude}")
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text("Shared GPS Location", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                                    Text(
-                                        text = "${String.format("%.4f", message.latitude ?: 0.0)}, ${String.format("%.4f", message.longitude ?: 0.0)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                        "contact" -> {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                UserAvatar(name = message.contactName ?: "U", size = 38.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(message.contactName ?: "UChat Contact", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                                    Text("@${message.contactUsername ?: ""}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                        else -> {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = Color.White
-                            )
-                            val firstUrl = remember(message.text) { extractFirstUrl(message.text) }
-                            if (firstUrl != null) {
-                                Spacer(Modifier.height(6.dp))
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.3f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth().clickable { onOpenUrl(firstUrl) }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(8.dp)
-                                    ) {
-                                        Icon(Icons.Filled.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = firstUrl,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (message.starredBy.isNotEmpty()) {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = "Starred",
-                            tint = Color(0xFFFFB300),
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                    if (message.edited && !message.deleted) {
-                        Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text(
-                        text = formatTimeOnly(message.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (isMine && !message.deleted) {
-                        if (message.syncStatus == "failed") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onRetrySend)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Refresh,
-                                    contentDescription = "Retry sending message",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    text = "Retry",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        } else {
-                            MessageStatusTicks(
-                                deliveredCount = message.deliveredTo.size,
-                                readCount = message.readBy.size,
-                                showBlueRead = showReadReceipts,
-                                isSelfChat = isSelfChat,
-                                syncStatus = message.syncStatus
-                            )
-                        }
-                    }
-                }
-            }
-        }
         }
 
         // Reactions badge strip
         if (message.reactions.isNotEmpty() && !message.deleted) {
             val grouped = message.reactions.values.groupingBy { it }.eachCount()
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(50),
+                shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
                 modifier = Modifier
-                    .padding(top = 2.dp, start = 8.dp, end = 8.dp)
+                    .padding(top = 3.dp, start = 8.dp, end = 8.dp)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
             ) {
                 Row(
@@ -1835,8 +1906,9 @@ private fun ClearedMediaPlaceholder(
     canRedownload: Boolean,
     onRedownload: () -> Unit
 ) {
+    val isDark = LocalUChatColors.current.isDarkTheme
     Surface(
-        color = Color.Black.copy(alpha = 0.28f),
+        color = if (isDark) Color.Black.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1857,7 +1929,7 @@ private fun ClearedMediaPlaceholder(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (canRedownload) {
                     Text(
@@ -1899,7 +1971,7 @@ private fun VoiceRecorderComposerBar(
                 )
             }
             IconButton(onClick = onStopToPreview, modifier = Modifier.testTag("voice_stop_preview_button")) {
-                Icon(Icons.Filled.Stop, contentDescription = "Preview voice message", tint = Color.White)
+                Icon(Icons.Filled.Stop, contentDescription = "Preview voice message", tint = MaterialTheme.colorScheme.onSurface)
             }
         } else {
             val previewPlaying = playbackState.activeId == "voice_preview" && playbackState.playing
@@ -1917,7 +1989,7 @@ private fun VoiceRecorderComposerBar(
                 amplitudes = recState.waveform,
                 progress = if (recState.previewReady && playbackState.activeId == "voice_preview") playbackState.progress else 1f,
                 activeColor = if (recState.recording && !recState.paused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                inactiveColor = Color.White.copy(alpha = 0.25f),
+                inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
                 modifier = Modifier.fillMaxWidth().height(24.dp)
             )
             Text(
@@ -1937,7 +2009,7 @@ private fun VoiceRecorderComposerBar(
             modifier = Modifier.size(46.dp).clickable(onClick = onSend).testTag("voice_send_button")
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice message", tint = Color.Black)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice message", tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
     }
@@ -2099,7 +2171,7 @@ private fun GroupInfoBottomSheet(
                 }
                 Spacer(Modifier.height(10.dp))
                 Surface(
-                    color = Color.Black.copy(alpha = 0.25f),
+                    color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {

@@ -543,7 +543,11 @@ fun ChannelDetailScreen(
                                 .testTag("channel_publish_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Publish broadcast", tint = Color.Black)
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Publish broadcast",
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
                             }
                         }
                     }
@@ -627,7 +631,7 @@ private fun ChannelPostCard(
             }
             if (post.text.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(post.text, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                Text(post.text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -637,7 +641,7 @@ private fun ChannelPostCard(
                     val count = counts[emoji] ?: 0
                     val active = myEmoji == emoji
                     Surface(
-                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.35f),
+                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier
                             .border(

@@ -792,6 +792,7 @@ class ChatRepository(
         contactName: String?
     ): String = when (messageType) {
         "sticker" -> if (!mediaName.isNullOrBlank()) "🎨 Sticker • $mediaName" else "🎨 Sticker"
+        "animated_emoji" -> cleanText.ifBlank { "✨ Emoji" }
         "image" -> if (cleanText.isNotBlank()) "📷 $cleanText" else "📷 Photo"
         "video" -> if (cleanText.isNotBlank()) "🎬 $cleanText" else "🎬 Video"
         "voice" -> "🎤 Voice message (${mediaDurationSec ?: 0}s)"

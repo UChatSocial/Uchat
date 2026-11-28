@@ -110,6 +110,7 @@ import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatTheme
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.delay
@@ -135,9 +136,10 @@ class MainActivity : ComponentActivity() {
             )
         }
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        ThemeModeManager.initialize(this)
         AppIconManager.initialize(this)
         NotificationHelper.ensureChannels(this)
         captureNotificationIntent(intent)
@@ -196,7 +198,7 @@ fun UChatAppRoot(
     if (initializing) {
         UChatTheme {
             Box(
-                modifier = Modifier.fillMaxSize().background(Color.Black),
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -455,7 +457,7 @@ private fun AuthenticatedUChatApp(
         when (val pState = myProfileState) {
             is UiState.Loading -> {
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -463,7 +465,7 @@ private fun AuthenticatedUChatApp(
             }
             is UiState.Error -> {
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
                     EmptyStateCard(
@@ -503,7 +505,7 @@ private fun AuthenticatedUChatApp(
                     val channels = (channelsState as? UiState.Success)?.data ?: emptyList()
                     val activeChannel = channels.firstOrNull { it.id == activeChannelId }
 
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val isExpanded = maxWidth >= 700.dp
 
                         if (!isExpanded && activeConversation != null) {
@@ -526,7 +528,7 @@ private fun AuthenticatedUChatApp(
                         } else if (isExpanded) {
                             // Tablet / Foldable Expanded Adaptive Layout: NavigationRail + List-Detail
                             Scaffold(
-                                containerColor = Color.Black,
+                                containerColor = MaterialTheme.colorScheme.background,
                                 snackbarHost = { SnackbarHost(snackbarHostState) }
                             ) { innerPadding ->
                                 Row(
@@ -536,8 +538,8 @@ private fun AuthenticatedUChatApp(
                                         .statusBarsPadding()
                                 ) {
                                     NavigationRail(
-                                        containerColor = Color.Black,
-                                        contentColor = Color.White
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
                                     ) {
                                         UChatTabs.forEach { spec ->
                                             val selected = selectedTab == spec.tab
@@ -638,13 +640,13 @@ private fun AuthenticatedUChatApp(
                             }
 
                             Scaffold(
-                                containerColor = Color.Black,
+                                containerColor = MaterialTheme.colorScheme.background,
                                 snackbarHost = { SnackbarHost(snackbarHostState) },
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                 bottomBar = {
                                     NavigationBar(
-                                        containerColor = Color.Black,
-                                        tonalElevation = 0.dp,
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 2.dp,
                                         windowInsets = WindowInsets.navigationBars
                                     ) {
                                         UChatTabs.forEachIndexed { index, spec ->

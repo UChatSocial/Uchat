@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +35,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,73 +47,262 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalUChatColors
 
+private enum class TrayTab { STICKERS, EMOJIS }
+
 /**
- * Keyboard-height sticker picker tray docked directly beneath the chat composer
- * like WhatsApp and Telegram, displaying all stickers on clean transparent cells.
+ * Keyboard-height sticker & animated-emoji picker tray docked directly beneath
+ * the chat composer like WhatsApp and Telegram, with top pack switchers and a
+ * bottom Stickers / Emojis tab strip.
  */
 @Composable
 fun StickerKeyboardTray(
     onSelectSticker: (ChatSticker) -> Unit,
+    onSelectAnimatedEmoji: (AnimatedEmojiItem) -> Unit,
     onSwitchToKeyboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var activeTab by remember { mutableStateOf(TrayTab.STICKERS) }
+    var selectedStickerPackId by remember { mutableStateOf(UChatStickerPack.packs.first().id) }
+    var selectedEmojiPackId by remember { mutableStateOf(UChatAnimatedEmojiPacks.packs.first().id) }
+
+    val activeStickerPack = remember(selectedStickerPackId) {
+        UChatStickerPack.packs.firstOrNull { it.id == selectedStickerPackId }
+            ?: UChatStickerPack.packs.first()
+    }
+    val activeEmojiPack = remember(selectedEmojiPackId) {
+        UChatAnimatedEmojiPacks.packs.firstOrNull { it.id == selectedEmojiPackId }
+            ?: UChatAnimatedEmojiPacks.packs.first()
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier
             .fillMaxWidth()
-            .height(292.dp)
+            .height(312.dp)
             .testTag("sticker_keyboard_tray")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             HorizontalDivider(color = LocalUChatColors.current.divider)
 
-            // Pack strip bar (like WhatsApp / Telegram sticker tab header)
+            // Top Pack Switcher Bar
+            if (activeTab == TrayTab.STICKERS) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(UChatStickerPack.packs, key = { it.id }) { pack ->
+                        val selected = pack.id == activeStickerPack.id
+                        Surface(
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else LocalUChatColors.current.divider,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { selectedStickerPackId = pack.id }
+                                .testTag("sticker_pack_tab_${pack.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (pack.tabDrawableRes != null) {
+                                    Image(
+                                        painter = painterResource(id = pack.tabDrawableRes),
+                                        contentDescription = pack.title,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Text(text = pack.tabIconEmoji, fontSize = 16.sp)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = pack.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(UChatAnimatedEmojiPacks.packs, key = { it.id }) { pack ->
+                        val selected = pack.id == activeEmojiPack.id
+                        Surface(
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else LocalUChatColors.current.divider,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { selectedEmojiPackId = pack.id }
+                                .testTag("emoji_pack_tab_${pack.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(text = pack.iconEmoji, fontSize = 16.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = pack.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
+
+            // Main Grid Content
+            if (activeTab == TrayTab.STICKERS) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("sticker_pack_grid"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(activeStickerPack.stickers, key = { it.id }) { sticker ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClickLabel = "Send ${sticker.label} sticker") {
+                                    onSelectSticker(sticker)
+                                }
+                                .padding(3.dp)
+                                .testTag("sticker_item_${sticker.id}")
+                        ) {
+                            StickerArtwork(
+                                sticker = sticker,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(5),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("animated_emoji_grid"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(activeEmojiPack.items, key = { _, item -> item.id }) { idx, item ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClickLabel = "Send ${item.label} animated emoji") {
+                                    onSelectAnimatedEmoji(item)
+                                }
+                                .testTag("animated_emoji_item_${item.id}")
+                        ) {
+                            AnimatedEmojiGlyph(
+                                item = item,
+                                fontSize = 32.sp,
+                                phaseOffsetMs = idx * 75
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = LocalUChatColors.current.divider)
+
+            // Bottom Tab Bar: Stickers | Emojis + Keyboard toggle (like Telegram & WhatsApp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(10.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TrayBottomTabPill(
+                        label = "Stickers",
+                        selected = activeTab == TrayTab.STICKERS,
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.StickyNote2,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                            .padding(3.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = UChatStickerPack.allStickers.first().drawableRes),
-                            contentDescription = UChatStickerPack.PACK_NAME,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = UChatStickerPack.PACK_NAME,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "${UChatStickerPack.allStickers.size} stickers • Tap to send",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                        },
+                        onClick = { activeTab = TrayTab.STICKERS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tray_tab_stickers")
+                    )
+                    TrayBottomTabPill(
+                        label = "Emojis",
+                        selected = activeTab == TrayTab.EMOJIS,
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Filled.EmojiEmotions,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = { activeTab = TrayTab.EMOJIS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tray_tab_emojis")
+                    )
                 }
+
+                Spacer(Modifier.width(8.dp))
 
                 IconButton(
                     onClick = onSwitchToKeyboard,
@@ -117,40 +315,47 @@ fun StickerKeyboardTray(
                     )
                 }
             }
+        }
+    }
+}
 
-            HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
-
-            // 4-column scrollable sticker grid
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("sticker_pack_grid"),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(UChatStickerPack.allStickers, key = { it.id }) { sticker ->
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClickLabel = "Send ${sticker.label} sticker") {
-                                onSelectSticker(sticker)
-                            }
-                            .padding(4.dp)
-                            .testTag("sticker_item_${sticker.id}")
-                    ) {
-                        Image(
-                            painter = painterResource(id = sticker.drawableRes),
-                            contentDescription = sticker.label,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
+@Composable
+private fun TrayBottomTabPill(
+    label: String,
+    selected: Boolean,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        shape = RoundedCornerShape(50),
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            icon()
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            )
         }
     }
 }

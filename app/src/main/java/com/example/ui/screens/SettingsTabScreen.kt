@@ -32,9 +32,11 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -90,6 +93,8 @@ import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatAccentPresets
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
@@ -112,6 +117,7 @@ fun SettingsTabScreen(
     val linkedDevices by viewModel.linkedDevicesState.collectAsStateWithLifecycle()
     val currentAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
     val syncIconAccent by AppIconManager.syncAccentWithIcon.collectAsStateWithLifecycle()
+    val currentThemeMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -331,6 +337,76 @@ fun SettingsTabScreen(
         item {
             SectionTitle(Icons.Filled.Palette, "Appearance")
             SettingsCard {
+                // App Theme Mode (Light / Dark / System) — Light Mode default
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "App Theme",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Switch between clean Light Mode, OLED Dark Mode, or System default",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val themeOptions = listOf(
+                            Triple(ThemeMode.LIGHT, "Light", Icons.Filled.LightMode),
+                            Triple(ThemeMode.DARK, "Dark", Icons.Filled.DarkMode),
+                            Triple(ThemeMode.SYSTEM, "System", Icons.Filled.SettingsBrightness)
+                        )
+                        themeOptions.forEach { (mode, label, icon) ->
+                            val selected = currentThemeMode == mode
+                            Surface(
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        ThemeModeManager.selectThemeMode(context, mode)
+                                    }
+                                    .testTag("theme_mode_${mode.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = "$label theme",
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                CardDivider()
                 AppIconPickerSection(
                     selectedIcon = currentAppIcon,
                     syncAccentWithIcon = syncIconAccent,
@@ -361,17 +437,19 @@ fun SettingsTabScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val isDark = LocalUChatColors.current.isDarkTheme
                         UChatAccentPresets.forEach { preset ->
                             val selected = settings.accentHex.equals(preset.hex, ignoreCase = true)
+                            val swatchColor = if (isDark) preset.primary else preset.lightPrimary
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(preset.primary)
+                                    .background(swatchColor)
                                     .border(
                                         width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) Color.White else Color.Transparent,
+                                        color = if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
                                         shape = CircleShape
                                     )
                                     .clickable {
@@ -380,7 +458,12 @@ fun SettingsTabScreen(
                                     .testTag("accent_${preset.name.lowercase()}")
                             ) {
                                 if (selected) {
-                                    Icon(Icons.Filled.Check, contentDescription = preset.name, tint = Color.Black, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = preset.name,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
@@ -398,14 +481,22 @@ fun SettingsTabScreen(
                         Text("Chat Wallpaper Pattern", style = MaterialTheme.typography.titleSmall)
                     }
                     Spacer(Modifier.height(10.dp))
+                    val isDarkTheme = LocalUChatColors.current.isDarkTheme
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        listOf("doodle" to "Doodle Pattern", "obsidian" to "Pure Black").forEach { (id, label) ->
+                        listOf(
+                            "doodle" to "Doodle Pattern",
+                            "obsidian" to if (isDarkTheme) "Pure Dark" else "Clean Solid"
+                        ).forEach { (id, label) ->
                             val active = settings.wallpaperStyle == id
                             Surface(
-                                color = MaterialTheme.colorScheme.background,
+                                color = if (id == "doodle") {
+                                    LocalUChatColors.current.chatCanvasBackground
+                                } else {
+                                    MaterialTheme.colorScheme.background
+                                },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -423,7 +514,7 @@ fun SettingsTabScreen(
                                     if (id == "doodle") {
                                         ChatDoodleBackground(
                                             modifier = Modifier.fillMaxSize(),
-                                            patternAlpha = 0.42f
+                                            patternAlpha = if (isDarkTheme) 0.34f else 0.24f
                                         )
                                     }
                                     Column(
@@ -442,7 +533,7 @@ fun SettingsTabScreen(
                                                     .width(34.dp)
                                                     .height(9.dp)
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+                                                    .background(LocalUChatColors.current.incomingBubble)
                                             )
                                             Box(
                                                 modifier = Modifier
@@ -824,7 +915,12 @@ private fun EditProfileSheet(
                     modifier = Modifier.align(Alignment.BottomEnd).size(28.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.CameraAlt, contentDescription = "Change photo", tint = Color.Black, modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.Filled.CameraAlt,
+                            contentDescription = "Change photo",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }

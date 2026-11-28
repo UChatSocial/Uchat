@@ -1054,7 +1054,12 @@ private fun CreateGroupBottomSheet(
                         modifier = Modifier.align(Alignment.BottomEnd).size(22.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Group photo", tint = Color.Black, modifier = Modifier.size(12.dp))
+                            Icon(
+                                Icons.Filled.CameraAlt,
+                                contentDescription = "Group photo",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
                         }
                     }
                 }
