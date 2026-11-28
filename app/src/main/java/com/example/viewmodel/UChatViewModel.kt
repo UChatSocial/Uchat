@@ -35,8 +35,16 @@ import com.example.data.update.AppUpdateInstallReceiver
 import com.example.data.update.AppUpdateState
 import com.example.data.update.InstallLaunchMode
 import com.example.data.update.InstallStatusEvent
+import com.example.media.AttachmentPolicy
+import com.example.media.IncomingShareHelper
+import com.example.media.IncomingSharePayload
+import com.example.media.MediaUtils
+import android.net.Uri
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -802,6 +810,10 @@ class UChatViewModel(
         val me = (myProfileState.value as? UiState.Success)?.data
         val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
         val cleanText = text.trim().take(4000)
+        if (AttachmentPolicy.isBlockedVideoType(messageType = messageType, fileName = mediaName)) {
+            showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+            return
+        }
         if (messageType == "text" && cleanText.isBlank()) return
 
         viewModelScope.launch {
@@ -822,8 +834,162 @@ class UChatViewModel(
                 forwarded = forwarded
             )
             if (result.isFailure) {
-                showStatus("Saved locally — will send when back online (tap to retry)")
+                val errMsg = result.exceptionOrNull()?.message
+                if (errMsg == AttachmentPolicy.BLOCKED_VIDEO_MESSAGE) {
+                    showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                } else {
+                    showStatus("Saved locally — will send when back online (tap to retry)")
+                }
             }
+        }
+    }
+
+    /**
+     * Dispatches text, images, PDFs, audio (MP3/FLAC/WAV), ZIP, PPT, or DOC received from
+     * Android's system share sheet to one or more conversations or UChat users.
+     */
+    fun sendIncomingShare(
+        context: Context,
+        payload: IncomingSharePayload,
+        selectedConversations: List<Conversation>,
+        selectedUsers: List<UserProfile>,
+        captionOrText: String,
+        onComplete: () -> Unit
+    ) {
+        val me = (myProfileState.value as? UiState.Success)?.data ?: run {
+            onComplete()
+            return
+        }
+        val senderName = me.displayName.ifBlank { me.username }
+        viewModelScope.launch {
+            val resolvedTargets = mutableListOf<Conversation>()
+            resolvedTargets.addAll(selectedConversations)
+
+            val existingConvs = (conversationsState.value as? UiState.Success)?.data ?: emptyList()
+            for (peer in selectedUsers) {
+                val convIdRes = chatRepo.getOrCreateDirectConversation(me, peer)
+                val convId = convIdRes.getOrNull() ?: continue
+                val existing = existingConvs.firstOrNull { it.id == convId }
+                resolvedTargets.add(
+                    existing ?: Conversation(
+                        id = convId,
+                        kind = "direct",
+                        memberUids = listOf(me.userId, peer.userId).distinct().sorted(),
+                        memberNames = mapOf(
+                            me.userId to senderName,
+                            peer.userId to peer.displayName.ifBlank { peer.username }
+                        ),
+                        memberUsernames = mapOf(
+                            me.userId to me.username,
+                            peer.userId to peer.username
+                        )
+                    )
+                )
+            }
+
+            if (resolvedTargets.isEmpty()) {
+                showStatus("Could not resolve recipient chat.")
+                onComplete()
+                return@launch
+            }
+
+            // Prepare encoded payloads once so sending to multiple chats reuses bytes cleanly
+            val preparedItems = withContext(Dispatchers.IO) {
+                payload.items.mapNotNull { item ->
+                    val file = File(item.localFilePath)
+                    if (!file.exists() || file.length() <= 0L) return@mapNotNull null
+                    if (AttachmentPolicy.isBlockedVideoType(
+                            messageType = item.messageType,
+                            mimeType = item.mimeType,
+                            fileName = item.displayName
+                        )
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val encoded = if (item.messageType == "image") {
+                        MediaUtils.compressUriToBase64(
+                            context = context.applicationContext,
+                            uri = Uri.fromFile(file),
+                            maxDimension = 760,
+                            maxBase64Chars = 250_000
+                        )
+                    } else {
+                        val raw = runCatching { file.readBytes() }.getOrNull()
+                        if (raw != null && raw.size <= AttachmentPolicy.MAX_ATTACHMENT_BYTES &&
+                            !AttachmentPolicy.isBlockedVideoType(
+                                messageType = item.messageType,
+                                mimeType = item.mimeType,
+                                fileName = item.displayName,
+                                headerBytes = raw
+                            )
+                        ) {
+                            Base64.encodeToString(raw, Base64.NO_WRAP)
+                        } else {
+                            null
+                        }
+                    } ?: return@mapNotNull null
+                    Triple(item, encoded, item.displayName)
+                }
+            }
+
+            val cleanCaption = captionOrText.trim().take(4000)
+            var sentCount = 0
+
+            for (conv in resolvedTargets) {
+                if (preparedItems.isEmpty()) {
+                    if (cleanCaption.isNotBlank()) {
+                        chatRepo.sendMessage(
+                            conversation = conv,
+                            senderName = senderName,
+                            messageType = "text",
+                            text = cleanCaption
+                        )
+                        sentCount++
+                    }
+                } else {
+                    preparedItems.forEachIndexed { idx, (item, encoded, fileName) ->
+                        val msgText = when {
+                            item.messageType == "image" && idx == 0 -> cleanCaption
+                            item.messageType == "image" -> ""
+                            else -> fileName
+                        }
+                        chatRepo.sendMessage(
+                            conversation = conv,
+                            senderName = senderName,
+                            messageType = item.messageType,
+                            text = msgText,
+                            mediaBase64 = encoded,
+                            mediaName = if (item.messageType == "image") null else fileName
+                        )
+                        sentCount++
+                    }
+                    // If user shared a document/audio AND also wrote a note/caption, send the note right after
+                    if (cleanCaption.isNotBlank() && preparedItems.first().first.messageType != "image") {
+                        chatRepo.sendMessage(
+                            conversation = conv,
+                            senderName = senderName,
+                            messageType = "text",
+                            text = cleanCaption
+                        )
+                    }
+                }
+            }
+
+            IncomingShareHelper.cleanupPayload(payload)
+
+            if (resolvedTargets.size == 1) {
+                _selectedTab.value = MainTab.CHATS
+                _activeConversationId.value = resolvedTargets.first().id
+            }
+            if (sentCount > 0) {
+                val targetLabel = if (resolvedTargets.size == 1) {
+                    resolvedTargets.first().displayTitle(currentUserId)
+                } else {
+                    "${resolvedTargets.size} chats"
+                }
+                showStatus("Shared to $targetLabel")
+            }
+            onComplete()
         }
     }
 

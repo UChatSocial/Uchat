@@ -6,4 +6,10 @@
     <files-path
         name="updates_files"
         path="updates/" />
+    <files-path
+        name="uchat_media"
+        path="uchat_media/" />
+    <cache-path
+        name="shared_imports"
+        path="shared_imports/" />
 </paths>

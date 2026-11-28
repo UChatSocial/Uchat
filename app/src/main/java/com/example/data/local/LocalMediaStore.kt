@@ -9,6 +9,7 @@ import com.example.data.model.ConversationStorageUsage
 import com.example.data.model.LocalMediaItem
 import com.example.data.model.LocalStorageSummary
 import com.example.data.supabase.SupabaseClient
+import com.example.media.AttachmentPolicy
 import com.example.media.MediaUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,13 +70,8 @@ class LocalMediaStore(
             }
         }
 
-        fun defaultMimeForCategory(category: String): String = when (category) {
-            CATEGORY_IMAGES -> "image/jpeg"
-            CATEGORY_VIDEOS -> "video/mp4"
-            CATEGORY_AUDIO -> "audio/mpeg"
-            CATEGORY_VOICE -> "audio/mp4"
-            else -> "application/octet-stream"
-        }
+        fun defaultMimeForCategory(category: String, fileName: String? = null): String =
+            AttachmentPolicy.resolveMimeType(fileName = fileName, category = category)
 
         fun categoryDisplayName(category: String): String = when (category) {
             CATEGORY_IMAGES -> "Images"
@@ -264,7 +260,7 @@ class LocalMediaStore(
     ): LocalMediaEntity? {
         val hash = sha256Hex(bytes)
         val ext = defaultExtensionForCategory(category, fileName)
-        val mime = defaultMimeForCategory(category)
+        val mime = defaultMimeForCategory(category, fileName)
         val cleanName = fileName?.takeIf { it.isNotBlank() } ?: "${category}_${hash.take(8)}.$ext"
 
         val existingByHash = mediaDao.findAvailableByContentHash(ownerUid, hash)
@@ -455,17 +451,45 @@ class LocalMediaStore(
     }
 
     /**
-     * Copies a picked local video/document/audio URI into app-private bytes with a safe size ceiling.
+     * Reads and validates a picked document/audio URI into bytes up to 8 MB,
+     * rejecting any MP4 or video file by MIME type, extension, or magic bytes.
      */
-    suspend fun readUriBytesForAttachment(uri: android.net.Uri, maxBytes: Int = 8 * 1024 * 1024): Pair<String, ByteArray?> =
-        withContext(Dispatchers.IO) {
-            val name = MediaUtils.queryDisplayName(appContext, uri) ?: "media_${UUID.randomUUID().toString().take(6)}"
-            val bytes = runCatching {
-                appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    val data = input.readBytes()
-                    if (data.isNotEmpty() && data.size <= maxBytes) data else null
-                }
-            }.getOrNull()
-            name to bytes
+    suspend fun readUriBytesForAttachment(
+        uri: android.net.Uri,
+        maxBytes: Int = AttachmentPolicy.MAX_ATTACHMENT_BYTES
+    ): Pair<String, ByteArray?> = withContext(Dispatchers.IO) {
+        val rawName = MediaUtils.queryDisplayName(appContext, uri)
+            ?: "file_${UUID.randomUUID().toString().take(6)}"
+        val resolvedMime = AttachmentPolicy.resolveUriMimeType(appContext, uri, rawName)
+        if (AttachmentPolicy.isBlockedVideoType(mimeType = resolvedMime, fileName = rawName)) {
+            return@withContext rawName to null
         }
+        val finalName = AttachmentPolicy.ensureFileExtension(rawName, resolvedMime)
+        val bytes = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) return@use null
+                    out.write(buf, 0, n)
+                }
+                val data = out.toByteArray()
+                if (data.isNotEmpty() && !AttachmentPolicy.isBlockedVideoType(
+                        mimeType = resolvedMime,
+                        fileName = finalName,
+                        headerBytes = data
+                    )
+                ) {
+                    data
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        finalName to bytes
+    }
 }

@@ -21,6 +21,7 @@ import com.example.data.supabase.SupabaseClient.Companion.jsonObjectToStringMap
 import com.example.data.supabase.SupabaseClient.Companion.listToJsonArray
 import com.example.data.supabase.SupabaseClient.Companion.mapToJsonObject
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
+import com.example.media.AttachmentPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -566,6 +567,9 @@ class ChatRepository(
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanText = text.trim().take(4000)
+        if (AttachmentPolicy.isBlockedVideoType(messageType = messageType, fileName = mediaName)) {
+            return Result.failure(IllegalArgumentException(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE))
+        }
         if (messageType == "text" && cleanText.isBlank()) {
             return Result.failure(IllegalArgumentException("Message cannot be empty."))
         }
@@ -690,7 +694,7 @@ class ChatRepository(
                         ?: run {
                             val category = LocalMediaStore.categoryForMessageType(entity.messageType)
                             val ext = LocalMediaStore.defaultExtensionForCategory(category, entity.mediaName)
-                            val mime = LocalMediaStore.defaultMimeForCategory(category)
+                            val mime = LocalMediaStore.defaultMimeForCategory(category, entity.mediaName)
                             supabase.uploadBase64ToStorageOrFallback(
                                 ownerUid = uid,
                                 folder = category,
@@ -796,8 +800,8 @@ class ChatRepository(
         "image" -> if (cleanText.isNotBlank()) "📷 $cleanText" else "📷 Photo"
         "video" -> if (cleanText.isNotBlank()) "🎬 $cleanText" else "🎬 Video"
         "voice" -> "🎤 Voice message (${mediaDurationSec ?: 0}s)"
-        "document" -> "📄 ${mediaName ?: "Document"}"
-        "audio" -> "🎵 ${mediaName ?: "Audio clip"}"
+        "document" -> "${AttachmentPolicy.previewPrefixForFile(mediaName, "document")} ${mediaName ?: "Document"}"
+        "audio" -> "🎵 ${mediaName ?: "Audio file"}"
         "location" -> "📍 Shared location"
         "contact" -> "👤 Contact: ${contactName ?: "UChat User"}"
         else -> cleanText

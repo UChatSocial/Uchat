@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
@@ -90,6 +91,7 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.media.CallAudioController
 import com.example.media.MediaUtils
+import com.example.media.StorageAccessManager
 import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.AppUpdateSection
 import com.example.ui.components.ChatDoodleBackground
@@ -121,6 +123,7 @@ fun SettingsTabScreen(
     val currentAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
     val syncIconAccent by AppIconManager.syncAccentWithIcon.collectAsStateWithLifecycle()
     val currentThemeMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
+    val grantedStorageFolder by StorageAccessManager.folderLabel.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -157,6 +160,13 @@ fun SettingsTabScreen(
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         viewModel.showStatus(if (granted) "Android notifications enabled" else "Notification permission denied")
+    }
+
+    val storageTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            StorageAccessManager.saveGrantedTreeUri(context, treeUri)
+            viewModel.showStatus("Storage access folder updated")
+        }
     }
 
     LazyColumn(
@@ -581,6 +591,18 @@ fun SettingsTabScreen(
         item {
             SectionTitle(Icons.Filled.Storage, "Storage and Data")
             SettingsCard {
+                ActionSettingsRow(
+                    icon = Icons.Filled.FolderOpen,
+                    title = "Device Storage Access",
+                    subtitle = if (!grantedStorageFolder.isNullOrBlank()) {
+                        "Granted folder: $grantedStorageFolder • Tap to change"
+                    } else {
+                        "Grant folder access to save received PDF, audio, ZIP, PPT & DOC files"
+                    },
+                    onClick = { storageTreeLauncher.launch(null) },
+                    testTag = "settings_storage_access_row"
+                )
+                CardDivider()
                 ActionSettingsRow(
                     icon = Icons.Filled.Storage,
                     title = "Manage Storage",

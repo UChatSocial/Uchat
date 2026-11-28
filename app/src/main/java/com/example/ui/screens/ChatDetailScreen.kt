@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
@@ -116,12 +117,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.media.AttachmentPolicy
 import com.example.media.MediaUtils
+import com.example.media.StorageAccessManager
 import com.example.media.VoicePlaybackManager
 import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
@@ -141,8 +145,10 @@ import com.example.ui.components.formatTimeOnly
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import com.google.android.gms.location.LocationServices
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val QuickEmojis = listOf("👍", "❤️", "😂", "😮", "😢", "🔥", "👏", "🎉")
@@ -207,6 +213,7 @@ fun ChatDetailScreen(
     var showGroupInfoSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var pendingSaveMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -236,37 +243,45 @@ fun ChatDetailScreen(
     }
 
     // Launchers
+    val createDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { targetUri ->
+        val msgToSave = pendingSaveMessage
+        pendingSaveMessage = null
+        if (targetUri != null && msgToSave != null) {
+            val localPath = msgToSave.localMediaPath
+            val src = localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            if (src != null) {
+                scope.launch {
+                    val savedOk = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                                src.inputStream().use { input -> input.copyTo(out) }
+                            } != null
+                        }.getOrDefault(false)
+                    }
+                    if (savedOk) {
+                        viewModel.showStatus("Saved ${msgToSave.mediaName ?: src.name} to device")
+                    } else {
+                        viewModel.showStatus("Could not save file to selected location.")
+                    }
+                }
+            }
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
+                val mime = AttachmentPolicy.resolveUriMimeType(context, uri, null)
+                if (AttachmentPolicy.isBlockedVideoType(mimeType = mime)) {
+                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                    return@launch
+                }
                 val base64 = MediaUtils.compressUriToBase64(context, uri, maxDimension = 760, maxBase64Chars = 250_000)
                 if (base64 != null) {
                     viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
                     replyTarget = null
                 } else {
                     viewModel.showStatus("Image could not be compressed under 300KB limit.")
-                }
-            }
-        }
-    }
-
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val (name, bytes) = viewModel.readUriBytesForAttachment(uri)
-                if (bytes != null) {
-                    val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    viewModel.sendMessage(
-                        conversation = conversation,
-                        messageType = "video",
-                        text = name,
-                        mediaBase64 = encoded,
-                        mediaName = name,
-                        replyTo = replyTarget
-                    )
-                    replyTarget = null
-                } else {
-                    viewModel.showStatus("Video exceeds the 8MB attachment limit.")
                 }
             }
         }
@@ -302,16 +317,51 @@ fun ChatDetailScreen(
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val (name, base64) = MediaUtils.readSmallDocument(context, uri)
-                viewModel.sendMessage(
-                    conversation = conversation,
-                    messageType = "document",
-                    text = name,
-                    mediaBase64 = base64,
-                    mediaName = name,
-                    replyTo = replyTarget
-                )
-                replyTarget = null
+                val (rawName, bytes) = viewModel.readUriBytesForAttachment(uri)
+                val resolvedMime = AttachmentPolicy.resolveUriMimeType(context, uri, rawName)
+                if (AttachmentPolicy.isBlockedVideoType(mimeType = resolvedMime, fileName = rawName, headerBytes = bytes)) {
+                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                    return@launch
+                }
+                if (bytes == null) {
+                    viewModel.showStatus("File could not be sent. Video/MP4 files are blocked and max size is 8 MB.")
+                    return@launch
+                }
+                val finalName = AttachmentPolicy.ensureFileExtension(rawName, resolvedMime)
+                val classified = AttachmentPolicy.classifyAllowedMessageType(resolvedMime, finalName, bytes)
+                if (classified == null) {
+                    viewModel.showStatus("Unsupported file format. Supported: PDF, DOC, PPT, ZIP, MP3, FLAC, WAV, and images.")
+                    return@launch
+                }
+                if (classified == "image") {
+                    val base64 = MediaUtils.compressUriToBase64(context, uri, maxDimension = 760, maxBase64Chars = 250_000)
+                    if (base64 != null) {
+                        viewModel.sendMessage(
+                            conversation = conversation,
+                            messageType = "image",
+                            text = "",
+                            mediaBase64 = base64,
+                            mediaName = finalName,
+                            replyTo = replyTarget
+                        )
+                        replyTarget = null
+                    } else {
+                        viewModel.showStatus("Image could not be compressed under limit.")
+                    }
+                } else {
+                    val encoded = withContext(Dispatchers.Default) {
+                        android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    }
+                    viewModel.sendMessage(
+                        conversation = conversation,
+                        messageType = classified,
+                        text = finalName,
+                        mediaBase64 = encoded,
+                        mediaName = finalName,
+                        replyTo = replyTarget
+                    )
+                    replyTarget = null
+                }
             }
         }
     }
@@ -319,13 +369,31 @@ fun ChatDetailScreen(
     val audioFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val (name, base64) = MediaUtils.readSmallDocument(context, uri)
+                val (rawName, bytes) = viewModel.readUriBytesForAttachment(uri)
+                val resolvedMime = AttachmentPolicy.resolveUriMimeType(context, uri, rawName)
+                if (AttachmentPolicy.isBlockedVideoType(mimeType = resolvedMime, fileName = rawName, headerBytes = bytes)) {
+                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                    return@launch
+                }
+                if (bytes == null) {
+                    viewModel.showStatus("Audio file could not be sent. Video/MP4 files are blocked and max size is 8 MB.")
+                    return@launch
+                }
+                val finalName = AttachmentPolicy.ensureFileExtension(rawName, resolvedMime)
+                val classified = AttachmentPolicy.classifyAllowedMessageType(resolvedMime, finalName, bytes)
+                if (classified != "audio") {
+                    viewModel.showStatus("Unsupported audio format. Supported: MP3, FLAC, WAV, OGG, AAC.")
+                    return@launch
+                }
+                val encoded = withContext(Dispatchers.Default) {
+                    android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                }
                 viewModel.sendMessage(
                     conversation = conversation,
                     messageType = "audio",
-                    text = name,
-                    mediaBase64 = base64,
-                    mediaName = name,
+                    text = finalName,
+                    mediaBase64 = encoded,
+                    mediaName = finalName,
                     replyTo = replyTarget
                 )
                 replyTarget = null
@@ -677,6 +745,23 @@ fun ChatDetailScreen(
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             }
                                         },
+                                        onOpenDocument = { file, displayName ->
+                                            runCatching {
+                                                val contentUri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    file
+                                                )
+                                                val mime = AttachmentPolicy.resolveMimeType(displayName, null, "documents")
+                                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(contentUri, mime)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(Intent.createChooser(viewIntent, "Open $displayName"))
+                                            }.onFailure {
+                                                viewModel.showStatus("No app found to open $displayName. Long-press to save it to your device.")
+                                            }
+                                        },
                                         onLongPress = { selectedMessage = msg }
                                     )
                                 }
@@ -973,6 +1058,12 @@ fun ChatDetailScreen(
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Text("Share in Chat", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "PDF, DOC, PPT, ZIP, MP3, FLAC, WAV & photos (video/MP4 disabled)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -982,17 +1073,13 @@ fun ChatDetailScreen(
                         showAttachmentSheet = false
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                    AttachmentTile(Icons.Filled.Videocam, "Video", Color(0xFF29B6F6)) {
-                        showAttachmentSheet = false
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    }
                     AttachmentTile(Icons.Filled.Description, "Document", Color(0xFF7C4DFF)) {
                         showAttachmentSheet = false
-                        docPicker.launch(arrayOf("*/*"))
+                        docPicker.launch(AttachmentPolicy.SUPPORTED_DOCUMENT_MIME_TYPES)
                     }
                     AttachmentTile(Icons.Filled.AudioFile, "Audio", Color(0xFFFFB300)) {
                         showAttachmentSheet = false
-                        audioFilePicker.launch(arrayOf("audio/*"))
+                        audioFilePicker.launch(AttachmentPolicy.SUPPORTED_AUDIO_MIME_TYPES)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1120,9 +1207,50 @@ fun ChatDetailScreen(
                     replyTarget = msg
                     selectedMessage = null
                 }
-                MessageActionOption(Icons.AutoMirrored.Filled.Forward, "Forward") {
-                    forwardMessage = msg
-                    selectedMessage = null
+                if (!AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
+                    MessageActionOption(Icons.AutoMirrored.Filled.Forward, "Forward") {
+                        forwardMessage = msg
+                        selectedMessage = null
+                    }
+                }
+                val savableLocalFile = msg.localMediaPath
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0L }
+                if (!msg.deleted && savableLocalFile != null &&
+                    msg.messageType in setOf("image", "document", "audio", "voice")
+                ) {
+                    MessageActionOption(Icons.Filled.Download, "Save to device") {
+                        selectedMessage = null
+                        val category = when (msg.messageType) {
+                            "image" -> "images"
+                            "audio" -> "audio"
+                            "voice" -> "voice"
+                            else -> "documents"
+                        }
+                        val displayName = AttachmentPolicy.ensureFileExtension(
+                            msg.mediaName?.takeIf { it.isNotBlank() } ?: savableLocalFile.name,
+                            AttachmentPolicy.resolveMimeType(msg.mediaName, null, category)
+                        )
+                        val mimeType = AttachmentPolicy.resolveMimeType(displayName, null, category)
+                        if (StorageAccessManager.grantedTreeUri.value != null) {
+                            scope.launch {
+                                val res = StorageAccessManager.exportLocalFileToGrantedFolder(
+                                    context = context,
+                                    sourceFile = savableLocalFile,
+                                    displayName = displayName,
+                                    mimeType = mimeType
+                                )
+                                res.onSuccess { savedName ->
+                                    viewModel.showStatus("Saved $savedName to device storage")
+                                }.onFailure { err ->
+                                    viewModel.showStatus(err.message ?: "Failed to save file to device.")
+                                }
+                            }
+                        } else {
+                            pendingSaveMessage = msg
+                            createDocumentLauncher.launch(displayName)
+                        }
+                    }
                 }
                 if (msg.text.isNotBlank() && !msg.deleted) {
                     MessageActionOption(Icons.Filled.ContentCopy, "Copy text") {
@@ -1199,6 +1327,11 @@ fun ChatDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    if (AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
+                                        viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                                        forwardMessage = null
+                                        return@clickable
+                                    }
                                     viewModel.sendMessage(
                                         conversation = targetConv,
                                         messageType = msg.messageType,
@@ -1266,6 +1399,7 @@ private fun MessageBubbleItem(
     onRetrySend: () -> Unit,
     onRedownloadMedia: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenDocument: (File, String) -> Unit,
     onLongPress: () -> Unit
 ) {
     val extended = LocalUChatColors.current
@@ -1709,42 +1843,91 @@ private fun MessageBubbleItem(
                                     message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
                                 }
                                 val canRedownload = message.mediaBase64?.startsWith("http") == true
+                                val displayName = message.mediaName?.takeIf { it.isNotBlank() }
+                                    ?: message.text.ifBlank { if (message.messageType == "audio") "Audio file" else "Document" }
+                                val badge = AttachmentPolicy.fileBadgeLabel(displayName, message.messageType)
+                                val badgeColor = badgeColorForExtension(badge)
+                                val isAudioActive = message.messageType == "audio" && playbackState.activeId == message.id
+                                val isAudioPlaying = isAudioActive && playbackState.playing
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier
+                                        .widthIn(min = 200.dp)
+                                        .clickable {
+                                            when {
+                                                message.messageType == "audio" && localFile != null -> onPlayVoice()
+                                                message.messageType == "document" && localFile != null -> onOpenDocument(localFile, displayName)
+                                                localFile == null && canRedownload -> onRedownloadMedia()
+                                            }
+                                        }
+                                ) {
+                                    Surface(
+                                        color = badgeColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
                                         if (message.messageType == "audio" && localFile != null) {
-                                            onPlayVoice()
-                                        } else if (localFile == null && canRedownload) {
-                                            onRedownloadMedia()
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (isAudioPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                    contentDescription = if (isAudioPlaying) "Pause audio" else "Play audio",
+                                                    tint = badgeColor,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                        } else {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (message.messageType == "audio") Icons.Filled.AudioFile else Icons.Filled.Description,
+                                                    contentDescription = null,
+                                                    tint = badgeColor,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor
+                                                )
+                                            }
                                         }
                                     }
-                                ) {
-                                    Icon(
-                                        imageVector = if (message.messageType == "audio") Icons.Filled.AudioFile else Icons.Filled.Description,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp)
-                                    )
                                     Spacer(Modifier.width(10.dp))
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f, fill = false)) {
                                         Text(
-                                            text = message.mediaName ?: message.text.ifBlank { "File" },
+                                            text = displayName,
                                             style = MaterialTheme.typography.titleSmall,
                                             color = bubbleTextColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         val sizeLabel = when {
-                                            localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
-                                            message.mediaClearedLocally && canRedownload -> "Cleared • Tap to download"
-                                            message.mediaClearedLocally -> "Removed from device"
-                                            message.messageType == "audio" -> "Audio attachment"
-                                            else -> "Document attachment"
+                                            message.messageType == "audio" && isAudioPlaying ->
+                                                "Playing $badge • ${formatDurationSec(playbackState.currentSec.toLong())}"
+                                            message.messageType == "audio" && localFile != null ->
+                                                "$badge • ${MediaUtils.formatBytes(localFile.length())} • Tap to play"
+                                            localFile != null ->
+                                                "$badge • ${MediaUtils.formatBytes(localFile.length())} • Tap to open"
+                                            message.mediaClearedLocally && canRedownload ->
+                                                "$badge • Cleared • Tap to download"
+                                            message.mediaClearedLocally ->
+                                                "$badge • Removed from device"
+                                            canRedownload ->
+                                                "$badge • Tap to download"
+                                            else ->
+                                                "$badge attachment"
                                         }
                                         Text(
                                             text = sizeLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }

@@ -33,10 +33,12 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -52,6 +54,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -94,7 +97,11 @@ import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.UChatAuthManager
 import com.example.data.update.AppUpdateChecker
 import com.example.data.update.AppUpdateState
+import com.example.media.AttachmentPolicy
+import com.example.media.IncomingShareHelper
+import com.example.media.IncomingSharePayload
 import com.example.media.NotificationHelper
+import com.example.media.StorageAccessManager
 import com.example.service.UChatAppVisibility
 import com.example.service.UChatRealtimeService
 import com.example.ui.components.EmptyStateCard
@@ -108,11 +115,13 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsTabScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
+import com.example.ui.screens.ShareTargetPickerScreen
 import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatTheme
 import com.example.viewmodel.UChatViewModel
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,6 +131,9 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val _pendingNotificationIntent = MutableStateFlow<Intent?>(null)
     private val pendingNotificationIntent: StateFlow<Intent?> = _pendingNotificationIntent.asStateFlow()
+
+    private val _pendingSharePayload = MutableStateFlow<IncomingSharePayload?>(null)
+    private val pendingSharePayload: StateFlow<IncomingSharePayload?> = _pendingSharePayload.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,12 +153,18 @@ class MainActivity : ComponentActivity() {
         )
         ThemeModeManager.initialize(this)
         AppIconManager.initialize(this)
+        StorageAccessManager.initialize(this)
         NotificationHelper.ensureChannels(this)
-        captureNotificationIntent(intent)
+        captureIncomingIntent(intent)
         setContent {
             UChatAppRoot(
                 pendingIntentFlow = pendingNotificationIntent,
-                onConsumePendingIntent = { _pendingNotificationIntent.value = null }
+                onConsumePendingIntent = { _pendingNotificationIntent.value = null },
+                pendingShareFlow = pendingSharePayload,
+                onConsumePendingShare = {
+                    IncomingShareHelper.cleanupPayload(_pendingSharePayload.value)
+                    _pendingSharePayload.value = null
+                }
             )
         }
     }
@@ -154,11 +172,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        captureNotificationIntent(intent)
+        captureIncomingIntent(intent)
     }
 
-    private fun captureNotificationIntent(intent: Intent?) {
+    private fun captureIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (IncomingShareHelper.isShareIntent(intent)) {
+            val copy = Intent(intent)
+            lifecycleScope.launch {
+                val payload = IncomingShareHelper.extractFromIntent(this@MainActivity, copy)
+                if (payload != null) {
+                    IncomingShareHelper.cleanupPayload(_pendingSharePayload.value)
+                    _pendingSharePayload.value = payload
+                }
+            }
+            return
+        }
         val hasTarget = intent.hasExtra(NotificationHelper.EXTRA_CONVERSATION_ID) ||
             intent.hasExtra(NotificationHelper.EXTRA_CALL_ID) ||
             intent.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID)
@@ -171,7 +200,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun UChatAppRoot(
     pendingIntentFlow: StateFlow<Intent?>,
-    onConsumePendingIntent: () -> Unit
+    onConsumePendingIntent: () -> Unit,
+    pendingShareFlow: StateFlow<IncomingSharePayload?>,
+    onConsumePendingShare: () -> Unit
 ) {
     val context = LocalContext.current
     val authManager = remember(context) { UChatAuthManager(context.applicationContext) }
@@ -227,7 +258,9 @@ fun UChatAppRoot(
                     suggestedUsername = activeSession.username,
                     supabase = supabase,
                     pendingIntentFlow = pendingIntentFlow,
-                    onConsumePendingIntent = onConsumePendingIntent
+                    onConsumePendingIntent = onConsumePendingIntent,
+                    pendingShareFlow = pendingShareFlow,
+                    onConsumePendingShare = onConsumePendingShare
                 )
             }
             if (showWelcomeOverlay) {
@@ -265,7 +298,9 @@ private fun AuthenticatedUChatApp(
     suggestedUsername: String,
     supabase: SupabaseClient,
     pendingIntentFlow: StateFlow<Intent?>,
-    onConsumePendingIntent: () -> Unit
+    onConsumePendingIntent: () -> Unit,
+    pendingShareFlow: StateFlow<IncomingSharePayload?>,
+    onConsumePendingShare: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -309,6 +344,9 @@ private fun AuthenticatedUChatApp(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val pendingNotificationIntent by pendingIntentFlow.collectAsStateWithLifecycle()
+    val pendingSharePayload by pendingShareFlow.collectAsStateWithLifecycle()
+    val discoverableProfilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+    val grantedStorageUri by StorageAccessManager.grantedTreeUri.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is AppUpdateState.UpdateAvailable ||
         updateState is AppUpdateState.Downloading ||
         updateState is AppUpdateState.ReadyToInstall ||
@@ -317,11 +355,38 @@ private fun AuthenticatedUChatApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var pendingAutoAcceptCallId by remember { mutableStateOf<String?>(null) }
+    var sendingIncomingShare by remember { mutableStateOf(false) }
+    var showStorageAccessDialog by remember {
+        mutableStateOf(
+            grantedStorageUri == null && !StorageAccessManager.hasPromptedOnce(context)
+        )
+    }
+
+    val storageFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        StorageAccessManager.markPromptHandled(context)
+        showStorageAccessDialog = false
+        if (treeUri != null) {
+            StorageAccessManager.saveGrantedTreeUri(context, treeUri)
+            viewModel.showStatus("Storage folder access granted")
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         UChatRealtimeService.start(context)
+    }
+
+    // If an incoming share had ONLY blocked videos/unsupported items, alert the user immediately
+    LaunchedEffect(pendingSharePayload?.id) {
+        val share = pendingSharePayload ?: return@LaunchedEffect
+        if (!share.hasSendableContent) {
+            val msg = share.rejectedReasons.firstOrNull() ?: AttachmentPolicy.BLOCKED_VIDEO_MESSAGE
+            viewModel.showStatus(msg)
+            onConsumePendingShare()
+        }
     }
 
     // Start background push notification service, request Android 13+ notification permission, and check updates
@@ -714,6 +779,84 @@ private fun AuthenticatedUChatApp(
                                     )
                                 }
                             }
+                        }
+
+                        // Direct Share Sheet Receiver Overlay (Send PDFs, images, text, MP3/FLAC/WAV, ZIP, PPT, DOC to anyone)
+                        val activeShare = pendingSharePayload
+                        if (activeShare != null && activeShare.hasSendableContent) {
+                            val allProfiles = (discoverableProfilesState as? UiState.Success)?.data ?: emptyList()
+                            ShareTargetPickerScreen(
+                                payload = activeShare,
+                                myUid = currentUserId,
+                                conversations = conversations,
+                                allProfiles = allProfiles,
+                                sending = sendingIncomingShare,
+                                onDismiss = {
+                                    if (!sendingIncomingShare) onConsumePendingShare()
+                                },
+                                onSendToTargets = { targetConvs, targetUsers, caption ->
+                                    sendingIncomingShare = true
+                                    viewModel.sendIncomingShare(
+                                        context = context,
+                                        payload = activeShare,
+                                        selectedConversations = targetConvs,
+                                        selectedUsers = targetUsers,
+                                        captionOrText = caption,
+                                        onComplete = {
+                                            sendingIncomingShare = false
+                                            onConsumePendingShare()
+                                        }
+                                    )
+                                }
+                            )
+                        }
+
+                        // Play-compliant Storage Access prompt (Android Storage Access Framework folder grant)
+                        if (showStorageAccessDialog && activeShare == null) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    StorageAccessManager.markPromptHandled(context)
+                                    showStorageAccessDialog = false
+                                },
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                title = { Text("Allow Storage Access") },
+                                text = {
+                                    Text(
+                                        text = "Choose a device folder so UChat can save and manage your received PDFs, images, audio (MP3, FLAC, WAV), ZIP, PPT, and DOC files locally on your device.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showStorageAccessDialog = false
+                                            storageFolderLauncher.launch(null)
+                                        },
+                                        modifier = Modifier.testTag("storage_access_allow_button")
+                                    ) {
+                                        Text("Allow Storage")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = {
+                                            StorageAccessManager.markPromptHandled(context)
+                                            showStorageAccessDialog = false
+                                        },
+                                        modifier = Modifier.testTag("storage_access_later_button")
+                                    ) {
+                                        Text("Not Now")
+                                    }
+                                }
+                            )
                         }
 
                         // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay
