@@ -1020,6 +1020,33 @@ class UChatViewModel(
         }
     }
 
+    fun updateChannelAvatar(
+        channel: Channel,
+        avatarBase64: String?,
+        onComplete: (Result<String?>) -> Unit = {}
+    ) {
+        if (channel.ownerId != currentUserId) {
+            val err = IllegalAccessException("Only the channel admin can update the channel photo")
+            showStatus(err.message ?: "Permission denied")
+            onComplete(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = channelRepo.updateChannelAvatar(channel, avatarBase64)
+            result
+                .onSuccess { newUrl ->
+                    showStatus(
+                        if (newUrl.isNullOrBlank()) "Channel profile photo removed"
+                        else "Channel profile photo updated"
+                    )
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Unable to update channel photo")
+                }
+            onComplete(result)
+        }
+    }
+
     fun toggleFollowChannel(channel: Channel, currentlyFollowing: Boolean) {
         viewModelScope.launch {
             channelRepo.toggleFollowChannel(channel, currentlyFollowing)

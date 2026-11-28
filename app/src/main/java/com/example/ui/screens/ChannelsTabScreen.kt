@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
@@ -338,6 +339,7 @@ fun ChannelDetailScreen(
 
     var postText by remember { mutableStateOf("") }
     var attachedImageBase64 by remember { mutableStateOf<String?>(null) }
+    var showAdminPhotoSheet by remember(channel.id) { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -367,20 +369,78 @@ fun ChannelDetailScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to channels")
                         }
                     }
-                    UserAvatar(name = channel.name, avatarBase64 = channel.avatarBase64, size = 40.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(channel.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${channel.followerCount} followers", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Box(
+                        modifier = if (isOwner) {
+                            Modifier
+                                .clickable(onClickLabel = "Edit channel profile photo") {
+                                    showAdminPhotoSheet = true
+                                }
+                                .testTag("channel_header_avatar_button")
+                        } else {
+                            Modifier
+                        }
+                    ) {
+                        UserAvatar(name = channel.name, avatarBase64 = channel.avatarBase64, size = 42.dp)
+                        if (isOwner) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(18.dp)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = "Change channel profile photo",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                    if (!isOwner) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (isOwner) {
+                                    Modifier.clickable(onClickLabel = "Edit channel profile photo") {
+                                        showAdminPhotoSheet = true
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Text(channel.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (isOwner) "${channel.followerCount} followers • Admin" else "${channel.followerCount} followers",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (isOwner) {
+                        IconButton(
+                            onClick = { showAdminPhotoSheet = true },
+                            modifier = Modifier.testTag("channel_admin_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CameraAlt,
+                                contentDescription = "Upload channel profile photo",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
                         Button(
                             onClick = { viewModel.toggleFollowChannel(channel, following) },
                             shape = RoundedCornerShape(50),
                             colors = if (following) {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = Color.White)
+                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface)
                             } else {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.Black)
+                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
@@ -497,6 +557,14 @@ fun ChannelDetailScreen(
                 )
             }
         }
+    }
+
+    if (showAdminPhotoSheet && isOwner) {
+        ChannelAdminPhotoSheet(
+            channel = channel,
+            viewModel = viewModel,
+            onDismiss = { showAdminPhotoSheet = false }
+        )
     }
 }
 
@@ -620,12 +688,39 @@ private fun CreateChannelSheet(
             Text("Create Broadcast Channel", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.clickable {
-                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .clickable(onClickLabel = "Upload channel profile photo") {
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .testTag("create_channel_avatar_picker")
+                    ) {
+                        UserAvatar(name = name.ifBlank { "C" }, avatarBase64 = avatarBase64, size = 62.dp)
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(22.dp)
+                                .border(1.5.dp, MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Add channel photo",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
                     }
-                ) {
-                    UserAvatar(name = name.ifBlank { "C" }, avatarBase64 = avatarBase64, size = 56.dp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (avatarBase64 == null) "Add photo" else "Change",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 OutlinedTextField(

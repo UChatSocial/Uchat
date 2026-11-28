@@ -118,6 +118,54 @@ class ChannelRepository(
         }
     }
 
+    suspend fun updateChannelAvatar(
+        channel: Channel,
+        avatarBase64: String?
+    ): Result<String?> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (channel.ownerId != uid) {
+            return Result.failure(IllegalAccessException("Only the channel admin can update the channel profile image."))
+        }
+        return try {
+            val storedAvatar = if (!avatarBase64.isNullOrBlank()) {
+                supabase.uploadBase64ToStorageOrFallback(
+                    ownerUid = uid,
+                    folder = "channels",
+                    mediaValue = avatarBase64,
+                    extension = "jpg",
+                    contentType = "image/jpeg"
+                )
+            } else {
+                null
+            }
+            val body = JSONObject().apply {
+                if (storedAvatar.isNullOrBlank()) {
+                    put("avatar_url", JSONObject.NULL)
+                } else {
+                    put("avatar_url", storedAvatar)
+                }
+                put("updated_at", nowIso())
+            }
+            val updated = supabase.restPatch(
+                "channels",
+                listOf("id" to "eq.${channel.id}", "owner_id" to "eq.$uid"),
+                body
+            )
+            if (updated.length() == 0) {
+                return Result.failure(IllegalAccessException("Only the channel admin can update this channel."))
+            }
+            val oldAvatar = channel.avatarBase64
+            if (!oldAvatar.isNullOrBlank() && oldAvatar != storedAvatar && oldAvatar.startsWith("http")) {
+                supabase.deleteStorageObjectByPublicUrl(oldAvatar)
+            }
+            Result.success(storedAvatar)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun toggleFollowChannel(channel: Channel, currentlyFollowing: Boolean): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
