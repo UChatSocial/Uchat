@@ -60,8 +60,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -145,14 +145,13 @@ fun AuthScreen(
         onAuthModeChanged(isSignUpMode)
     }
 
-    // Light crisp status bar icons over bright off-white & mint welcome background
-    DisposableEffect(view) {
-        val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        controller?.isAppearanceLightStatusBars = true
-        controller?.isAppearanceLightNavigationBars = true
-        onDispose {
-            controller?.isAppearanceLightStatusBars = false
+    // Enforce dark status bar & navigation bar icons (time, network, battery) over bright white auth screens
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.isAppearanceLightStatusBars = true
+            controller?.isAppearanceLightNavigationBars = true
         }
     }
 
@@ -387,62 +386,52 @@ private fun WelcomeLandingStage(
                     .fillMaxWidth()
                     .padding(bottom = 16.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .height(58.dp)
+                        .shadow(
+                            elevation = 14.dp,
+                            shape = CircleShape,
+                            ambientColor = WelcomeGreenVibrant.copy(alpha = 0.45f),
+                            spotColor = WelcomeGreenVibrant.copy(alpha = 0.55f)
+                        )
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(WelcomeGreenBright, WelcomeGreenVibrant, Color(0xFF049245))
+                            )
+                        )
+                        .clickable(onClick = onContinue)
+                        .testTag("auth_welcome_continue_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    EmeraldBurstRays(
-                        mirrored = true,
-                        modifier = Modifier.size(width = 22.dp, height = 28.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(58.dp)
-                            .shadow(
-                                elevation = 14.dp,
-                                shape = CircleShape,
-                                ambientColor = WelcomeGreenVibrant.copy(alpha = 0.45f),
-                                spotColor = WelcomeGreenVibrant.copy(alpha = 0.55f)
-                            )
-                            .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(WelcomeGreenBright, WelcomeGreenVibrant, Color(0xFF049245))
-                                )
-                            )
-                            .clickable(onClick = onContinue)
-                            .testTag("auth_welcome_continue_button"),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Spacer(Modifier.width(24.dp))
-                            Text(
-                                text = "CONTINUE",
-                                fontFamily = AuthDisplayFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 19.sp,
-                                letterSpacing = 1.4.sp,
-                                color = Color.White,
-                                modifier = Modifier.weight(1f),
-                                textAlign = TextAlign.Center
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Continue",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
+                        Spacer(Modifier.width(28.dp))
+                        Text(
+                            text = "CONTINUE",
+                            fontFamily = AuthDisplayFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp,
+                            letterSpacing = 1.4.sp,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Continue",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
                     }
-                    Spacer(Modifier.width(24.dp))
                 }
 
                 Spacer(Modifier.height(18.dp))

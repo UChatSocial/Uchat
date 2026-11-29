@@ -276,10 +276,13 @@ fun CallsTabScreen(
                         ) {
                             items(state.data, key = { it.id }) { call ->
                                 val peerProfile = profileByUid[call.peerUid(myUid)]
+                                val livePeerName = call.peerName(myUid, profileByUid)
+                                val livePeerUsername = call.peerUsername(myUid, profileByUid)
                                 val isSelected = call.id in selectedCallIds
                                 CallHistoryRow(
                                     call = call,
                                     myUid = myUid,
+                                    peerDisplayName = livePeerName,
                                     avatarBase64 = peerProfile?.avatarBase64,
                                     selected = isSelected,
                                     inSelectionMode = inSelectionMode,
@@ -288,8 +291,8 @@ fun CallsTabScreen(
                                     onCallback = { callType ->
                                         val target = peerProfile ?: UserProfile(
                                             userId = call.peerUid(myUid),
-                                            username = call.peerUsername(myUid),
-                                            displayName = call.peerName(myUid)
+                                            username = livePeerUsername,
+                                            displayName = livePeerName
                                         )
                                         viewModel.initiateCall(target, callType)
                                     }
@@ -430,6 +433,7 @@ fun CallsTabScreen(
 private fun CallHistoryRow(
     call: CallRecord,
     myUid: String,
+    peerDisplayName: String,
     avatarBase64: String?,
     selected: Boolean,
     inSelectionMode: Boolean,
@@ -465,7 +469,7 @@ private fun CallHistoryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box {
-            UserAvatar(name = call.peerName(myUid), avatarBase64 = avatarBase64, size = 48.dp)
+            UserAvatar(name = peerDisplayName, avatarBase64 = avatarBase64, size = 48.dp)
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -487,7 +491,7 @@ private fun CallHistoryRow(
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = call.peerName(myUid),
+                text = peerDisplayName,
                 style = MaterialTheme.typography.titleMedium,
                 color = if (missed) extended.missedRed else MaterialTheme.colorScheme.onBackground
             )
@@ -527,6 +531,7 @@ private fun Context.findActivity(): Activity? {
 fun ActiveCallOverlay(
     call: CallRecord,
     myUid: String,
+    peerDisplayName: String = call.peerName(myUid),
     customRingtoneUri: String?,
     soundEnabled: Boolean,
     candidatesFlow: Flow<List<IceCandidateRecord>>,
@@ -946,7 +951,7 @@ fun ActiveCallOverlay(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = call.peerName(myUid),
+                                text = peerDisplayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
@@ -978,11 +983,11 @@ fun ActiveCallOverlay(
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                         .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                 ) {
-                    UserAvatar(name = call.peerName(myUid), size = 96.dp)
+                    UserAvatar(name = peerDisplayName, size = 96.dp)
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    text = call.peerName(myUid),
+                    text = peerDisplayName,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,

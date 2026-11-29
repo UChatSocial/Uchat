@@ -90,16 +90,10 @@ import com.example.media.MediaUtils
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MarkChatRead
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.theme.ChatSwipeAction
@@ -137,7 +131,6 @@ fun ChatsTabScreen(
 
     val swipeAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
     val strings = LocalAppStrings.current
-    val haptic = LocalHapticFeedback.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var showNewChatSheet by remember { mutableStateOf(false) }
@@ -273,7 +266,7 @@ fun ChatsTabScreen(
                 }
                 is UiState.Success -> {
                     val q = searchQuery.trim().lowercase()
-                    val visibleConversations = remember(state.data, chatPrefs, filter, q, blockedIds) {
+                    val visibleConversations = remember(state.data, chatPrefs, filter, q, blockedIds, profileByUid) {
                         state.data
                             .filter { conv ->
                                 val pref = chatPrefs[conv.id]
@@ -290,8 +283,8 @@ fun ChatsTabScreen(
                             }
                             .filter { conv ->
                                 if (q.isBlank()) true
-                                else conv.displayTitle(myUid).lowercase().contains(q) ||
-                                    conv.peerUsername(myUid).lowercase().contains(q) ||
+                                else conv.displayTitle(myUid, profileByUid).lowercase().contains(q) ||
+                                    conv.peerUsername(myUid, profileByUid).lowercase().contains(q) ||
                                     conv.lastMessageText.lowercase().contains(q)
                             }
                             .sortedWith(
@@ -355,74 +348,38 @@ fun ChatsTabScreen(
                             items(visibleConversations, key = { it.id }) { conv ->
                                 val pref = chatPrefs[conv.id]
                                 val peerProfile = conv.peerUid(myUid)?.let { profileByUid[it] }
-                                val (swipeLabel, swipeIcon, swipeBg) = when (swipeAction) {
-                                    ChatSwipeAction.ARCHIVE -> Triple(strings.swipeArchive, Icons.Filled.Archive, Color(0xFF0EA5E9))
-                                    ChatSwipeAction.DELETE -> Triple(strings.swipeDelete, Icons.Filled.Delete, Color(0xFFEF4444))
-                                    ChatSwipeAction.PIN -> Triple(strings.swipePin, Icons.Filled.PushPin, Color(0xFF22C55E))
-                                    ChatSwipeAction.READ -> Triple(strings.swipeRead, Icons.Filled.MarkChatRead, Color(0xFF8B5CF6))
-                                }
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    confirmValueChange = { target ->
-                                        if (target == SwipeToDismissBoxValue.EndToStart) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val removesRow = swipeAction == ChatSwipeAction.DELETE ||
+                                    swipeAction == ChatSwipeAction.ARCHIVE
+                                Column(modifier = Modifier.animateItem()) {
+                                    WipeSwipeChatRow(
+                                        action = swipeAction,
+                                        strings = strings,
+                                        removesRowOnTrigger = removesRow,
+                                        onTriggerAction = {
                                             when (swipeAction) {
-                                                ChatSwipeAction.ARCHIVE -> viewModel.toggleArchive(conv.id, pref?.archived == true)
+                                                ChatSwipeAction.MUTE -> viewModel.toggleMute(conv.id, pref?.muted == true)
                                                 ChatSwipeAction.DELETE -> viewModel.hideConversation(conv.id)
+                                                ChatSwipeAction.ARCHIVE -> viewModel.toggleArchive(conv.id, pref?.archived == true)
                                                 ChatSwipeAction.PIN -> viewModel.togglePin(conv.id, pref?.pinned == true)
-                                                ChatSwipeAction.READ -> viewModel.toggleReadUnread(conv.id, pref?.unreadCount ?: 0L)
                                             }
                                         }
-                                        false
-                                    }
-                                )
-                                SwipeToDismissBox(
-                                    state = dismissState,
-                                    enableDismissFromStartToEnd = false,
-                                    enableDismissFromEndToStart = true,
-                                    backgroundContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(swipeBg)
-                                                .padding(horizontal = 24.dp),
-                                            contentAlignment = Alignment.CenterEnd
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = swipeLabel,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White
-                                                )
-                                                Icon(
-                                                    imageVector = swipeIcon,
-                                                    contentDescription = swipeLabel,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
+                                    ) {
                                         ConversationRow(
                                             conversation = conv,
                                             myUid = myUid,
                                             pref = pref,
                                             peerProfile = peerProfile,
+                                            profileByUid = profileByUid,
                                             presenceNowMs = presenceNowMs,
                                             onClick = { onOpenConversation(conv.id) },
                                             onLongClick = { contextConversation = conv }
                                         )
                                     }
+                                    HorizontalDivider(
+                                        color = LocalUChatColors.current.divider.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(start = 82.dp, end = 16.dp)
+                                    )
                                 }
-                                HorizontalDivider(
-                                    color = LocalUChatColors.current.divider.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(start = 82.dp, end = 16.dp)
-                                )
                             }
 
                             if (matchingNewUsers.isNotEmpty()) {
@@ -476,7 +433,7 @@ fun ChatsTabScreen(
         ) {
             Column(modifier = Modifier.padding(bottom = 28.dp)) {
                 Text(
-                    text = conv.displayTitle(myUid),
+                    text = conv.displayTitle(myUid, profileByUid),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
@@ -601,6 +558,7 @@ private fun ConversationRow(
     myUid: String,
     pref: ChatPref?,
     peerProfile: UserProfile?,
+    profileByUid: Map<String, UserProfile>,
     presenceNowMs: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -610,6 +568,8 @@ private fun ConversationRow(
     val isTyping = !isSelfChat && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
     val avatar = if (conversation.kind == "group") conversation.avatarBase64 else peerProfile?.avatarBase64
     val unread = pref?.unreadCount ?: 0L
+    val liveTitle = conversation.displayTitle(myUid, profileByUid)
+    val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
 
     Row(
         modifier = Modifier
@@ -620,7 +580,7 @@ private fun ConversationRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         UserAvatar(
-            name = conversation.displayTitle(myUid),
+            name = liveTitle,
             avatarBase64 = avatar,
             size = 54.dp,
             online = isOnline,
@@ -636,7 +596,7 @@ private fun ConversationRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = conversation.displayTitle(myUid),
+                    text = liveTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
@@ -660,7 +620,7 @@ private fun ConversationRow(
                     text = when {
                         isTyping -> "typing..."
                         conversation.lastMessageText.isNotBlank() -> conversation.lastMessageText
-                        else -> conversation.peerUsername(myUid)
+                        else -> livePeerHandle
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (isTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,

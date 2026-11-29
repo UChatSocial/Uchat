@@ -227,6 +227,7 @@ class ProfileRepository(
             } else {
                 null
             }
+            val now = nowIso()
             val updates = JSONObject().apply {
                 put("username", newUsername)
                 put("username_lower", newUsername)
@@ -234,9 +235,66 @@ class ProfileRepository(
                 put("display_name_lower", cleanName.lowercase())
                 put("about", cleanAbout)
                 if (storedAvatar != null) put("avatar_url", storedAvatar)
-                put("updated_at", nowIso())
+                put("updated_at", now)
             }
-            supabase.restPatch("profiles", listOf("id" to "eq.$uid"), updates)
+            val patched = supabase.restPatch("profiles", listOf("id" to "eq.$uid"), updates)
+            if (patched.length() > 0) {
+                cache?.putMyProfile(uid, parseProfile(patched.getJSONObject(0)))
+            } else {
+                cache?.getMyProfile(uid)?.let { existing ->
+                    cache.putMyProfile(
+                        uid,
+                        existing.copy(
+                            username = newUsername,
+                            usernameLower = newUsername,
+                            displayName = cleanName,
+                            displayNameLower = cleanName.lowercase(),
+                            about = cleanAbout,
+                            avatarBase64 = storedAvatar ?: existing.avatarBase64
+                        )
+                    )
+                }
+            }
+            supabase.notifyLocalChange("profiles")
+
+            // Propagate the renamed display name & username across channels, calls, and contacts (best-effort)
+            runCatching {
+                val channelPatch = JSONObject().apply {
+                    put("owner_name", cleanName)
+                    put("updated_at", now)
+                }
+                supabase.restPatch("channels", listOf("owner_id" to "eq.$uid"), channelPatch)
+                supabase.notifyLocalChange("channels")
+            }
+            runCatching {
+                val postPatch = JSONObject().apply {
+                    put("author_name", cleanName)
+                }
+                supabase.restPatch("channel_posts", listOf("author_id" to "eq.$uid"), postPatch)
+            }
+            runCatching {
+                val callerPatch = JSONObject().apply {
+                    put("caller_name", cleanName)
+                    put("caller_username", newUsername)
+                    put("updated_at", now)
+                }
+                supabase.restPatch("calls", listOf("caller_id" to "eq.$uid"), callerPatch)
+                val calleePatch = JSONObject().apply {
+                    put("callee_name", cleanName)
+                    put("callee_username", newUsername)
+                    put("updated_at", now)
+                }
+                supabase.restPatch("calls", listOf("callee_id" to "eq.$uid"), calleePatch)
+                supabase.notifyLocalChange("calls")
+            }
+            runCatching {
+                val contactPatch = JSONObject().apply {
+                    put("display_name", cleanName)
+                    put("username", newUsername)
+                }
+                supabase.restPatch("contacts", listOf("contact_uid" to "eq.$uid"), contactPatch)
+                supabase.notifyLocalChange("contacts")
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

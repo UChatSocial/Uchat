@@ -99,6 +99,7 @@ import com.example.data.supabase.UChatSession
 import com.example.media.MediaUtils
 import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.ChatSwipeGesturePickerCard
 import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
@@ -106,7 +107,6 @@ import com.example.ui.components.GlassSubpageTopBar
 import com.example.ui.components.UChatWallpaperPresets
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppIconManager
-import com.example.ui.theme.ChatSwipeAction
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.ThemeMode
@@ -120,33 +120,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
-
-/**
- * Triggers a crisp, tactile watch-crown haptic tick using the hardware vibrator
- * with fallback to Compose HapticFeedback.
- */
-private fun performCrownHaptic(context: Context, haptic: androidx.compose.ui.hapticfeedback.HapticFeedback) {
-    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-    runCatching {
-        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vm?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-        if (vibrator?.hasVibrator() == true) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(16L, 140))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(16L)
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -630,12 +603,6 @@ fun ChatAndDisplaySubpage(
         mutableFloatStateOf(mapped)
     }
     var cornerSlider by remember(bubbleCornerDp) { mutableFloatStateOf(bubbleCornerDp.toFloat()) }
-    var crownTicks by remember { mutableIntStateOf(0) }
-    val crownRotation by animateFloatAsState(
-        targetValue = crownTicks * 45f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f),
-        label = "crownRotation"
-    )
 
     val allAccents = remember { UChatAccentPresets + UChatIconAccentPresets }
 
@@ -1111,196 +1078,16 @@ fun ChatAndDisplaySubpage(
                 }
             }
 
-            // 5. Chat List Swipe Gesture with Haptic Crown Button (PDF Pages 4–5)
+            // 5. Chat List Swipe Gesture with 3D Crowning Scroll Wheel + Haptic & Sound Effect
             item {
                 GlassCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.chatListSwipeGesture,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = strings.swipeHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            // Tactile Haptic Crown Dial Button
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .border(
-                                        1.5.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                        CircleShape
-                                    )
-                                    .clickable {
-                                        performCrownHaptic(context, haptic)
-                                        crownTicks++
-                                        val entries = ChatSwipeAction.entries
-                                        val nextIdx = (entries.indexOf(swipeAction) + 1) % entries.size
-                                        UChatUiPreferences.setChatSwipeAction(context, entries[nextIdx])
-                                    }
-                                    .testTag("swipe_gesture_crown_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.WorkspacePremium,
-                                        contentDescription = "Cycle swipe gesture with haptic crown",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .rotate(crownRotation)
-                                    )
-                                }
-                            }
+                    ChatSwipeGesturePickerCard(
+                        selectedAction = swipeAction,
+                        strings = strings,
+                        onActionSelected = { option ->
+                            UChatUiPreferences.setChatSwipeAction(context, option)
                         }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // Animated Left-Swipe Preview Strip
-                        val (actionLabel, actionIcon, actionColor) = swipeActionVisual(swipeAction, strings)
-                        val animatedBg by animateColorAsState(targetValue = actionColor, label = "swipePreviewColor")
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(62.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(animatedBg),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Slid mock chat card on left
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
-                                    .background(if (isDark) Color(0xFF1A202C) else Color.White)
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "U",
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(90.dp)
-                                            .height(10.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.18f))
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(140.dp)
-                                            .height(8.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f))
-                                    )
-                                }
-                            }
-
-                            // Revealed swipe action pill on right
-                            Column(
-                                modifier = Modifier
-                                    .width(86.dp)
-                                    .padding(horizontal = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = actionIcon,
-                                    contentDescription = actionLabel,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = actionLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // 4 Action Chips (Archive, Delete, Pin, Read) with haptic tick
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ChatSwipeAction.entries.forEach { option ->
-                                val selected = option == swipeAction
-                                val (optLabel, optIcon, optColor) = swipeActionVisual(option, strings)
-                                Surface(
-                                    color = if (selected) optColor.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) optColor else Color.White.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable {
-                                            performCrownHaptic(context, haptic)
-                                            crownTicks++
-                                            UChatUiPreferences.setChatSwipeAction(context, option)
-                                        }
-                                        .testTag("swipe_action_${option.id}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(
-                                            imageVector = optIcon,
-                                            contentDescription = null,
-                                            tint = if (selected) optColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = optLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) optColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -1311,14 +1098,4 @@ fun ChatAndDisplaySubpage(
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
-}
-
-private fun swipeActionVisual(
-    action: ChatSwipeAction,
-    strings: com.example.ui.theme.AppStrings
-): Triple<String, ImageVector, Color> = when (action) {
-    ChatSwipeAction.ARCHIVE -> Triple(strings.swipeArchive, Icons.Filled.Archive, Color(0xFF0EA5E9))
-    ChatSwipeAction.DELETE -> Triple(strings.swipeDelete, Icons.Filled.Delete, Color(0xFFEF4444))
-    ChatSwipeAction.PIN -> Triple(strings.swipePin, Icons.Filled.PushPin, Color(0xFF22C55E))
-    ChatSwipeAction.READ -> Triple(strings.swipeRead, Icons.Filled.MarkChatRead, Color(0xFF8B5CF6))
 }

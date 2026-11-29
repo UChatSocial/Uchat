@@ -6,10 +6,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class ChatSwipeAction(val id: String, val label: String) {
-    ARCHIVE("archive", "Archive"),
+    MUTE("mute", "Mute"),
     DELETE("delete", "Delete"),
-    PIN("pin", "Pin"),
-    READ("read", "Read");
+    ARCHIVE("archive", "Archive"),
+    PIN("pin", "Pin");
 
     companion object {
         fun fromId(raw: String?): ChatSwipeAction =

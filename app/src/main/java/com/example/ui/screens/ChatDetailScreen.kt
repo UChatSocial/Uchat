@@ -189,11 +189,22 @@ fun ChatDetailScreen(
 
     val myProfile = (myProfileState as? UiState.Success)?.data
     val allProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
+    val profileByUid = remember(allProfiles, presenceByUid, myProfile) {
+        buildMap {
+            allProfiles.forEach { put(it.userId, it) }
+            putAll(presenceByUid)
+            if (myProfile != null && myProfile.userId.isNotBlank()) {
+                put(myProfile.userId, myProfile)
+            }
+        }
+    }
     val isSelfChat = conversation.isSelfChat(myUid)
     val peerUid = conversation.peerUid(myUid)
-    val peerProfile = remember(allProfiles, presenceByUid, peerUid) {
-        peerUid?.let { presenceByUid[it] ?: allProfiles.firstOrNull { p -> p.userId == it } }
+    val peerProfile = remember(profileByUid, peerUid) {
+        peerUid?.let { profileByUid[it] }
     }
+    val liveChatTitle = conversation.displayTitle(myUid, profileByUid)
+    val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
     val allConversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
 
     val voiceRecorder = remember(context) { VoiceRecorderController(context, scope) }
@@ -553,7 +564,7 @@ fun ChatDetailScreen(
                         ) {
                             val isOnline = !isSelfChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
                             UserAvatar(
-                                name = conversation.displayTitle(myUid),
+                                name = liveChatTitle,
                                 avatarBase64 = if (conversation.kind == "group") conversation.avatarBase64 else peerProfile?.avatarBase64,
                                 size = 40.dp,
                                 online = isOnline,
@@ -564,7 +575,7 @@ fun ChatDetailScreen(
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = conversation.displayTitle(myUid),
+                                    text = liveChatTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
@@ -578,7 +589,7 @@ fun ChatDetailScreen(
                                     peerProfile?.showLastSeen == true && peerProfile.lastSeen != null ->
                                         "Offline • Last seen ${formatTimeOnly(peerProfile.lastSeen)}"
                                     peerProfile != null -> "Offline"
-                                    else -> conversation.peerUsername(myUid)
+                                    else -> livePeerHandle
                                 }
                                 Text(
                                     text = subtitle,
@@ -597,8 +608,8 @@ fun ChatDetailScreen(
                         if (conversation.kind == "direct" && !isSelfChat && peerUid != null) {
                             val callTarget = peerProfile ?: UserProfile(
                                 userId = peerUid,
-                                username = conversation.peerUsername(myUid),
-                                displayName = conversation.displayTitle(myUid)
+                                username = livePeerHandle.removePrefix("@"),
+                                displayName = liveChatTitle
                             )
                             IconButton(
                                 onClick = { viewModel.initiateCall(callTarget, "video") },
@@ -763,8 +774,10 @@ fun ChatDetailScreen(
                                         }
                                     }
 
+                                    val liveSenderName = profileByUid[msg.senderId]?.displayName?.takeIf { it.isNotBlank() }
+                                        ?: msg.senderName
                                     MessageBubbleItem(
-                                        message = msg,
+                                        message = msg.copy(senderName = liveSenderName),
                                         isMine = msg.senderId == myUid,
                                         isGroup = conversation.kind == "group",
                                         isSelfChat = isSelfChat,
@@ -843,8 +856,10 @@ fun ChatDetailScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            val liveReplySender = profileByUid[target.senderId]?.displayName?.takeIf { it.isNotBlank() }
+                                ?: target.senderName
                             Text(
-                                text = "Replying to ${target.senderName}",
+                                text = "Replying to $liveReplySender",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -1416,20 +1431,22 @@ fun ChatDetailScreen(
                                         contactUsername = msg.contactUsername,
                                         forwarded = true
                                     )
-                                    viewModel.showStatus("Forwarded to ${targetConv.displayTitle(myUid)}")
+                                    val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
+                                    viewModel.showStatus("Forwarded to $targetLiveTitle")
                                     forwardMessage = null
                                 }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
                             UserAvatar(
-                                name = targetConv.displayTitle(myUid),
+                                name = targetLiveTitle,
                                 size = 38.dp,
                                 isGroup = targetConv.kind == "group",
                                 isSelfChat = targetConv.isSelfChat(myUid)
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text(targetConv.displayTitle(myUid), style = MaterialTheme.typography.titleSmall)
+                            Text(targetLiveTitle, style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
@@ -1480,7 +1497,12 @@ fun ChatDetailScreen(
         if (localPhotoFile != null || !mediaVal.isNullOrBlank()) {
             FullScreenImageViewer(
                 payload = FullScreenImagePayload(
-                    title = if (fullScreenMsg.senderId == myUid) "You" else fullScreenMsg.senderName,
+                    title = if (fullScreenMsg.senderId == myUid) {
+                        "You"
+                    } else {
+                        profileByUid[fullScreenMsg.senderId]?.displayName?.takeIf { it.isNotBlank() }
+                            ?: fullScreenMsg.senderName
+                    },
                     subtitle = formatFullViewerTimestamp(fullScreenMsg.createdAt),
                     caption = fullScreenMsg.text,
                     localFile = localPhotoFile,

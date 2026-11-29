@@ -171,20 +171,26 @@ data class Conversation(
     fun peerUid(myUid: String): String? =
         if (kind == "direct") memberUids.firstOrNull { it != myUid } else null
 
-    fun displayTitle(myUid: String): String {
+    fun displayTitle(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
         if (kind == "group") return title.ifBlank { "Group Chat" }
         if (isSelfChat(myUid)) return "Saved Messages (You)"
         val peer = peerUid(myUid) ?: return title.ifBlank { "Saved Messages (You)" }
-        return memberNames[peer]?.takeIf { it.isNotBlank() }
+        val live = liveProfiles[peer]
+        return live?.displayName?.takeIf { it.isNotBlank() }
+            ?: memberNames[peer]?.takeIf { it.isNotBlank() }
+            ?: live?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: memberUsernames[peer]?.let { "@$it" }
             ?: "UChat User"
     }
 
-    fun peerUsername(myUid: String): String {
+    fun peerUsername(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
         if (kind == "group") return "${memberUids.size} members"
         if (isSelfChat(myUid)) return "Message yourself"
         val peer = peerUid(myUid) ?: return "Message yourself"
-        return memberUsernames[peer]?.let { "@$it" } ?: ""
+        val live = liveProfiles[peer]
+        return live?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+            ?: memberUsernames[peer]?.let { "@$it" }
+            ?: ""
     }
 }
 
@@ -319,11 +325,17 @@ data class CallRecord(
     val createdAt: AppTimestamp? = null,
     val updatedAt: AppTimestamp? = null
 ) {
-    fun peerName(myUid: String): String =
-        if (callerId == myUid) calleeName else callerName
+    fun peerName(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
+        val live = liveProfiles[peerUid(myUid)]
+        return live?.displayName?.takeIf { it.isNotBlank() }
+            ?: if (callerId == myUid) calleeName else callerName
+    }
 
-    fun peerUsername(myUid: String): String =
-        if (callerId == myUid) calleeUsername else callerUsername
+    fun peerUsername(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
+        val live = liveProfiles[peerUid(myUid)]
+        return live?.username?.takeIf { it.isNotBlank() }
+            ?: if (callerId == myUid) calleeUsername else callerUsername
+    }
 
     fun peerUid(myUid: String): String =
         if (callerId == myUid) calleeId else callerId

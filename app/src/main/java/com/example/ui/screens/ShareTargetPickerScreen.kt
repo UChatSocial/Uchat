@@ -98,13 +98,17 @@ fun ShareTargetPickerScreen(
             .toSet()
     }
 
-    val filteredConversations = remember(conversations, searchQuery, myUid) {
+    val profileByUid = remember(allProfiles) {
+        allProfiles.associateBy { it.userId }
+    }
+
+    val filteredConversations = remember(conversations, searchQuery, myUid, profileByUid) {
         val q = searchQuery.trim().lowercase()
         val sorted = conversations.sortedByDescending { it.lastMessageAt?.epochMillis ?: 0L }
         if (q.isBlank()) sorted
         else sorted.filter { conv ->
-            conv.displayTitle(myUid).lowercase().contains(q) ||
-                conv.peerUsername(myUid).lowercase().contains(q)
+            conv.displayTitle(myUid, profileByUid).lowercase().contains(q) ||
+                conv.peerUsername(myUid, profileByUid).lowercase().contains(q)
         }
     }
 
@@ -249,14 +253,16 @@ fun ShareTargetPickerScreen(
                     items(filteredConversations, key = { "conv_${it.id}" }) { conv ->
                         val selected = conv.id in selectedConvIds
                         val isSelf = conv.isSelfChat(myUid)
+                        val liveTitle = conv.displayTitle(myUid, profileByUid)
+                        val liveHandle = conv.peerUsername(myUid, profileByUid)
                         RecipientRow(
-                            title = conv.displayTitle(myUid),
+                            title = liveTitle,
                             subtitle = when {
                                 isSelf -> "Saved Messages (You)"
                                 conv.kind == "group" -> "${conv.memberUids.size} members"
-                                else -> "@${conv.peerUsername(myUid)}"
+                                else -> liveHandle
                             },
-                            avatarBase64 = conv.avatarBase64,
+                            avatarBase64 = if (conv.kind == "group") conv.avatarBase64 else conv.peerUid(myUid)?.let { profileByUid[it]?.avatarBase64 } ?: conv.avatarBase64,
                             isGroup = conv.kind == "group",
                             isSelfChat = isSelf,
                             selected = selected,

@@ -1142,4 +1142,76 @@ class ChatRepository(
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),
             updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
         )
+
+    /**
+     * Replaces a user's old display name & username everywhere in local Room SQLite
+     * and remote Supabase conversations/messages so the new name appears everywhere immediately.
+     */
+    suspend fun propagateUserProfileRename(
+        userId: String,
+        newDisplayName: String,
+        newUsername: String
+    ) = withContext(Dispatchers.IO) {
+        val cleanName = newDisplayName.trim().take(60)
+        val cleanUsername = newUsername.trim().lowercase().take(24)
+        if (userId.isBlank() || cleanName.isBlank()) return@withContext
+
+        // 1. Update local Room SQLite conversations & messages immediately
+        runCatching {
+            val localConvs = conversationDao.getConversationsSync(userId)
+            val updatedEntities = localConvs.mapNotNull { entity ->
+                val conv = entity.toModel()
+                if (userId !in conv.memberUids) return@mapNotNull null
+                val nextNames = conv.memberNames.toMutableMap().apply { put(userId, cleanName) }
+                val nextUsernames = conv.memberUsernames.toMutableMap().apply {
+                    if (cleanUsername.isNotBlank()) put(userId, cleanUsername)
+                }
+                conv.copy(
+                    memberNames = nextNames,
+                    memberUsernames = nextUsernames
+                ).toEntity(userId)
+            }
+            if (updatedEntities.isNotEmpty()) {
+                conversationDao.upsertAll(updatedEntities)
+            }
+            messageDao.updateSenderNameForSender(userId, userId, cleanName)
+        }
+
+        // 2. Update remote Supabase conversations so all peers receive the renamed display name
+        runCatching {
+            val rows = supabase.restGet(
+                table = "conversations",
+                queryParams = listOf(
+                    "member_uids" to "cs.{\"$userId\"}"
+                )
+            )
+            val now = nowIso()
+            for (i in 0 until rows.length()) {
+                val conv = parseConversation(rows.getJSONObject(i))
+                if (conv.id.isBlank()) continue
+                val nextNames = conv.memberNames.toMutableMap().apply { put(userId, cleanName) }
+                val nextUsernames = conv.memberUsernames.toMutableMap().apply {
+                    if (cleanUsername.isNotBlank()) put(userId, cleanUsername)
+                }
+                val patch = JSONObject().apply {
+                    put("member_names", mapToJsonObject(nextNames))
+                    put("member_usernames", mapToJsonObject(nextUsernames))
+                    put("updated_at", now)
+                }
+                runCatching {
+                    supabase.restPatch("conversations", listOf("id" to "eq.${conv.id}"), patch)
+                }
+            }
+            supabase.notifyLocalChange("conversations")
+        }
+
+        // 3. Best-effort update sender_name on remote messages authored by this user
+        runCatching {
+            val msgPatch = JSONObject().apply {
+                put("sender_name", cleanName)
+            }
+            supabase.restPatch("messages", listOf("sender_id" to "eq.$userId"), msgPatch)
+            supabase.notifyLocalChange("messages")
+        }
+    }
 }

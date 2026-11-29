@@ -131,6 +131,20 @@ fun ChannelsTabScreen(
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val followedIds by viewModel.followedChannelIdsState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.channelSearchQuery.collectAsStateWithLifecycle()
+    val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
+    val profilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+    val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
+    val myProfile = (myProfileState as? UiState.Success)?.data
+    val allProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
+    val profileByUid = remember(allProfiles, presenceByUid, myProfile) {
+        buildMap {
+            allProfiles.forEach { put(it.userId, it) }
+            putAll(presenceByUid)
+            if (myProfile != null && myProfile.userId.isNotBlank()) {
+                put(myProfile.userId, myProfile)
+            }
+        }
+    }
     val strings = LocalAppStrings.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -231,8 +245,10 @@ fun ChannelsTabScreen(
                                     )
                                 }
                                 items(following, key = { "f_${it.id}" }) { ch ->
+                                    val liveOwnerName = profileByUid[ch.ownerId]?.displayName?.takeIf { it.isNotBlank() }
+                                        ?: ch.ownerName
                                     ChannelRow(
-                                        channel = ch,
+                                        channel = ch.copy(ownerName = liveOwnerName),
                                         following = true,
                                         isOwner = ch.ownerId == viewModel.currentUserId,
                                         onClick = { onOpenChannel(ch.id) },
@@ -250,8 +266,10 @@ fun ChannelsTabScreen(
                                     )
                                 }
                                 items(discover, key = { "d_${it.id}" }) { ch ->
+                                    val liveOwnerName = profileByUid[ch.ownerId]?.displayName?.takeIf { it.isNotBlank() }
+                                        ?: ch.ownerName
                                     ChannelRow(
-                                        channel = ch,
+                                        channel = ch.copy(ownerName = liveOwnerName),
                                         following = false,
                                         isOwner = ch.ownerId == viewModel.currentUserId,
                                         onClick = { onOpenChannel(ch.id) },

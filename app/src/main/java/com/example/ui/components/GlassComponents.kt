@@ -59,6 +59,9 @@ fun StatusBarBlurOverlay(
     modifier: Modifier = Modifier,
     extraFeatherHeight: Dp = 18.dp
 ) {
+    // Only render the dark blur scrim in Dark Theme; keep Light Theme pure transparent with dark icons
+    if (!LocalUChatColors.current.isDarkTheme) return
+
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val totalHeight = statusBarHeight + extraFeatherHeight
 

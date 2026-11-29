@@ -462,6 +462,15 @@ class UChatViewModel(
     ) {
         viewModelScope.launch {
             val res = profileRepo.updateProfile(currentUsername, newUsername, displayName, about, avatarBase64)
+            if (res.isSuccess) {
+                launch {
+                    chatRepo.propagateUserProfileRename(
+                        userId = currentUserId,
+                        newDisplayName = displayName,
+                        newUsername = newUsername
+                    )
+                }
+            }
             onDone(res)
         }
     }

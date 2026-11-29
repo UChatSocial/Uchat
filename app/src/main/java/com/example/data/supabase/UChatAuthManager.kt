@@ -316,6 +316,37 @@ class UChatAuthManager(private val appContext: Context) {
         saveSession(target)
     }
 
+    suspend fun updateLocalSessionProfile(userId: String, username: String, displayName: String) {
+        val cleanName = displayName.trim().take(60)
+        val cleanUsername = username.trim().lowercase().take(24)
+        if (cleanName.isBlank() && cleanUsername.isBlank()) return
+        val current = _session.value
+        if (current != null && current.userId == userId) {
+            val nextSession = current.copy(
+                username = cleanUsername.ifBlank { current.username },
+                displayName = cleanName.ifBlank { current.displayName }
+            )
+            if (nextSession != current) {
+                saveSession(nextSession)
+                return
+            }
+        }
+        val updatedList = _savedAccounts.value.map { acc ->
+            if (acc.userId == userId) {
+                acc.copy(
+                    username = cleanUsername.ifBlank { acc.username },
+                    displayName = cleanName.ifBlank { acc.displayName }
+                )
+            } else {
+                acc
+            }
+        }
+        if (updatedList != _savedAccounts.value) {
+            _savedAccounts.value = updatedList
+            persistSavedAccounts(updatedList)
+        }
+    }
+
     fun removeSavedAccount(userId: String) {
         val updated = _savedAccounts.value.filterNot { it.userId == userId }
         _savedAccounts.value = updated

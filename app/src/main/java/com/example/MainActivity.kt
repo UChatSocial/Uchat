@@ -259,7 +259,7 @@ fun UChatAppRoot(
             }
         }
     } else if (session == null) {
-        UChatTheme {
+        UChatTheme(forceLightStatusBars = true) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AuthScreen(
                     authManager = authManager,
@@ -296,7 +296,7 @@ fun UChatAppRoot(
                 )
             }
             if (showAddAccountOverlay) {
-                UChatTheme {
+                UChatTheme(forceLightStatusBars = true) {
                     BackHandler { showAddAccountOverlay = false }
                     Box(modifier = Modifier.fillMaxSize()) {
                         AuthScreen(
@@ -417,11 +417,21 @@ private fun AuthenticatedUChatApp(
     val pendingNotificationIntent by pendingIntentFlow.collectAsStateWithLifecycle()
     val pendingSharePayload by pendingShareFlow.collectAsStateWithLifecycle()
     val discoverableProfilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
+    val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val grantedStorageUri by StorageAccessManager.grantedTreeUri.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is AppUpdateState.UpdateAvailable ||
         updateState is AppUpdateState.Downloading ||
         updateState is AppUpdateState.ReadyToInstall ||
         updateState is AppUpdateState.NeedsInstallPermission
+
+    // Keep cached auth session & saved-account switcher synced whenever the user renames their profile
+    val loadedMyProfile = (myProfileState as? UiState.Success)?.data
+    LaunchedEffect(loadedMyProfile?.userId, loadedMyProfile?.displayName, loadedMyProfile?.username) {
+        val p = loadedMyProfile ?: return@LaunchedEffect
+        if (p.displayName.isNotBlank() || p.username.isNotBlank()) {
+            supabase.auth.updateLocalSessionProfile(p.userId, p.username, p.displayName)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -649,16 +659,14 @@ private fun AuthenticatedUChatApp(
                         val appStrings = LocalAppStrings.current
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val hostView = LocalView.current
-                        val isSettingsForeground = selectedTab == MainTab.SETTINGS &&
-                            activeConversation == null &&
-                            activeChannel == null &&
-                            adminOverlayStage == 0 &&
-                            activeCall == null
+                        val isAlwaysDarkOverlay = adminOverlayStage == 1 || activeCall != null
                         SideEffect {
                             val window = (hostView.context as? Activity)?.window
                             if (window != null) {
-                                WindowCompat.getInsetsController(window, hostView)
-                                    .isAppearanceLightStatusBars = if (isSettingsForeground) !isDark else false
+                                val controller = WindowCompat.getInsetsController(window, hostView)
+                                val useDarkIcons = if (isAlwaysDarkOverlay) false else !isDark
+                                controller.isAppearanceLightStatusBars = useDarkIcons
+                                controller.isAppearanceLightNavigationBars = useDarkIcons
                             }
                         }
                         fun localizedTabLabel(tab: MainTab): String = when (tab) {
@@ -1009,9 +1017,18 @@ private fun AuthenticatedUChatApp(
                             val candidatesFlow = remember(activeCall.id) {
                                 viewModel.observeCallCandidates(activeCall.id)
                             }
+                            val allProfiles = (discoverableProfilesState as? UiState.Success)?.data ?: emptyList()
+                            val liveCallProfiles = remember(allProfiles, presenceByUid) {
+                                buildMap {
+                                    allProfiles.forEach { put(it.userId, it) }
+                                    putAll(presenceByUid)
+                                }
+                            }
+                            val liveCallPeerName = activeCall.peerName(currentUserId, liveCallProfiles)
                             ActiveCallOverlay(
                                 call = activeCall,
                                 myUid = currentUserId,
+                                peerDisplayName = liveCallPeerName,
                                 customRingtoneUri = settings.ringtoneUri,
                                 soundEnabled = settings.soundEnabled,
                                 candidatesFlow = candidatesFlow,

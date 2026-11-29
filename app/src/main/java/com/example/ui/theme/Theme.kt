@@ -50,6 +50,7 @@ fun UChatTheme(
     accentHex: String = "#25D366",
     fontScale: Float = 1.0f,
     themeModeOverride: ThemeMode? = null,
+    forceLightStatusBars: Boolean? = null,
     content: @Composable () -> Unit
 ) {
     val savedMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
@@ -65,13 +66,14 @@ fun UChatTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val useDarkStatusIcons = forceLightStatusBars ?: !isDark
+        val useDarkNavIcons = forceLightStatusBars ?: !isDark
         SideEffect {
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
-                // Always keep crisp light status bar icons over the translucent black-blur status scrim
-                controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = !isDark
+                controller.isAppearanceLightStatusBars = useDarkStatusIcons
+                controller.isAppearanceLightNavigationBars = useDarkNavIcons
             }
         }
     }

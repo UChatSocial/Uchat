@@ -201,6 +201,15 @@ interface MessageDao {
         """
     )
     suspend fun markSoftDeleted(ownerUid: String, messageId: String, updatedAtMs: Long)
+
+    @Query(
+        """
+        UPDATE messages
+        SET senderName = :newName
+        WHERE ownerUid = :ownerUid AND senderId = :senderId
+        """
+    )
+    suspend fun updateSenderNameForSender(ownerUid: String, senderId: String, newName: String)
 }
 
 @Dao
