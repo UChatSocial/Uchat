@@ -1,8 +1,18 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,9 +39,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -49,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,29 +70,62 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.example.R
 import com.example.data.supabase.SupabaseConfig
 import com.example.data.supabase.UChatAuthManager
 import com.example.media.MediaUtils
+import com.example.ui.components.AnimatedUChatHeroScene
+import com.example.ui.components.EmeraldBurstRays
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.WelcomeGreenBright
+import com.example.ui.components.WelcomeGreenDeep
+import com.example.ui.components.WelcomeGreenVibrant
+import com.example.ui.components.WelcomeMintWavesBackground
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val AUTH_TERMS_URL = "https://uchatsocial.pages.dev/terms"
+private const val AUTH_PRIVACY_URL = "https://uchatsocial.pages.dev/privacy"
+
+private val AuthDisplayFont = FontFamily(Font(R.font.outfit, FontWeight.Normal))
+private val AuthBodyFont = FontFamily(Font(R.font.plus_jakarta_sans, FontWeight.Normal))
+
+private val AuthInkDark = Color(0xFF152922)
+private val AuthInkMuted = Color(0xFF536B62)
+
+private enum class AuthStage {
+    WELCOME,
+    LOGIN,
+    SIGN_UP
+}
 
 @Composable
 fun AuthScreen(
@@ -88,12 +133,33 @@ fun AuthScreen(
     onAuthSuccess: (isNewAccount: Boolean) -> Unit,
     onAuthModeChanged: (isSignUp: Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    var isSignUpMode by remember { mutableStateOf(true) }
+
+    var stage by remember { mutableStateOf(AuthStage.WELCOME) }
+    val isSignUpMode = stage == AuthStage.SIGN_UP
+
     LaunchedEffect(isSignUpMode) {
         onAuthModeChanged(isSignUpMode)
     }
+
+    // Light crisp status bar icons over bright off-white & mint welcome background
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.isAppearanceLightStatusBars = true
+        controller?.isAppearanceLightNavigationBars = true
+        onDispose {
+            controller?.isAppearanceLightStatusBars = false
+        }
+    }
+
+    BackHandler(enabled = stage != AuthStage.WELCOME) {
+        stage = if (stage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
+    }
+
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -105,12 +171,13 @@ fun AuthScreen(
     var usernameAvailable by remember { mutableStateOf<Boolean?>(null) }
     var usernameHint by remember { mutableStateOf<String?>(null) }
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-    )
+    fun openExternalLink(url: String) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
 
     LaunchedEffect(username, isSignUpMode) {
         if (!isSignUpMode) {
@@ -191,13 +258,79 @@ fun AuthScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
+        WelcomeMintWavesBackground()
+
+        AnimatedContent(
+            targetState = stage,
+            transitionSpec = {
+                val forward = targetState.ordinal > initialState.ordinal
+                if (forward) {
+                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -it / 4 } + fadeOut())
+                } else {
+                    (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { it / 4 } + fadeOut())
+                }
+            },
+            label = "auth_stage_transition",
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) { currentStage ->
+            when (currentStage) {
+                AuthStage.WELCOME -> WelcomeLandingStage(
+                    onContinue = {
+                        errorMessage = null
+                        stage = AuthStage.LOGIN
+                    },
+                    onOpenTerms = { openExternalLink(AUTH_TERMS_URL) },
+                    onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
+                )
+                AuthStage.LOGIN, AuthStage.SIGN_UP -> AuthFormStage(
+                    isSignUpMode = currentStage == AuthStage.SIGN_UP,
+                    username = username,
+                    onUsernameChange = { raw ->
+                        username = raw.lowercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(24)
+                    },
+                    displayName = displayName,
+                    onDisplayNameChange = { displayName = it.take(60) },
+                    password = password,
+                    onPasswordChange = { password = it.take(128) },
+                    showPassword = showPassword,
+                    onTogglePassword = { showPassword = !showPassword },
+                    checkingUsername = checkingUsername,
+                    usernameAvailable = usernameAvailable,
+                    usernameHint = usernameHint,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    onSubmit = { submitAuth() },
+                    onBack = {
+                        errorMessage = null
+                        stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
+                    },
+                    onToggleAuthMode = {
+                        errorMessage = null
+                        stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.SIGN_UP
+                    },
+                    onOpenTerms = { openExternalLink(AUTH_TERMS_URL) },
+                    onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeLandingStage(
+    onContinue: () -> Unit,
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit
+) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -205,376 +338,563 @@ fun AuthScreen(
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(168.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp))
+            // Top Brand Headline with fresh Outfit font + burst rays
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(top = 18.dp)
+            ) {
+                Text(
+                    text = "Welcome to",
+                    fontFamily = AuthDisplayFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 31.sp,
+                    letterSpacing = (-0.5).sp,
+                    color = WelcomeGreenDeep
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_auth_hero),
-                        contentDescription = "UChat real-time messaging artwork",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    EmeraldBurstRays(mirrored = true)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "UChat",
+                        fontFamily = AuthDisplayFont,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 52.sp,
+                        letterSpacing = (-1.2).sp,
+                        color = WelcomeGreenVibrant
                     )
+                    Spacer(Modifier.width(10.dp))
+                    EmeraldBurstRays(mirrored = false)
+                }
+            }
+
+            // Centerpiece Animated Hero Scene (phone with original logo + animated bell & paper plane)
+            AnimatedUChatHeroScene(
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            // Bottom CONTINUE CTA + Single-Line Terms & Privacy Policy Links
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    EmeraldBurstRays(
+                        mirrored = true,
+                        modifier = Modifier.size(width = 22.dp, height = 28.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .height(58.dp)
+                            .shadow(
+                                elevation = 14.dp,
+                                shape = CircleShape,
+                                ambientColor = WelcomeGreenVibrant.copy(alpha = 0.45f),
+                                spotColor = WelcomeGreenVibrant.copy(alpha = 0.55f)
+                            )
+                            .clip(CircleShape)
                             .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                                Brush.horizontalGradient(
+                                    colors = listOf(WelcomeGreenBright, WelcomeGreenVibrant, Color(0xFF049245))
                                 )
                             )
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(16.dp)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                RoundedCornerShape(50)
-                            )
+                            .clickable(onClick = onContinue)
+                            .testTag("auth_welcome_continue_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(24.dp))
                             Text(
-                                text = if (SupabaseConfig.isConfigured && SupabaseConfig.hostDisplay.isNotBlank()) {
-                                    "Supabase Cloud Ready"
-                                } else {
-                                    "Supabase Realtime + WebRTC"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "CONTINUE",
+                                fontFamily = AuthDisplayFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp,
+                                letterSpacing = 1.4.sp,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Continue",
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
+                    Spacer(Modifier.width(24.dp))
                 }
 
                 Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "UChat",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground
+
+                SingleLineTermsAndPrivacyText(
+                    onOpenTerms = onOpenTerms,
+                    onOpenPrivacy = onOpenPrivacy
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Instant @username accounts, real-time messaging, cloud media storage, channels & WebRTC calls.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthFormStage(
+    isSignUpMode: Boolean,
+    username: String,
+    onUsernameChange: (String) -> Unit,
+    displayName: String,
+    onDisplayNameChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    showPassword: Boolean,
+    onTogglePassword: () -> Unit,
+    checkingUsername: Boolean,
+    usernameAvailable: Boolean?,
+    usernameHint: String?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onSubmit: () -> Unit,
+    onBack: () -> Unit,
+    onToggleAuthMode: () -> Unit,
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = WelcomeGreenVibrant,
+        unfocusedBorderColor = Color(0xFFCDE7D7),
+        focusedContainerColor = Color.White,
+        unfocusedContainerColor = Color.White.copy(alpha = 0.94f),
+        focusedTextColor = AuthInkDark,
+        unfocusedTextColor = AuthInkDark,
+        focusedLabelColor = WelcomeGreenDeep,
+        unfocusedLabelColor = AuthInkMuted,
+        focusedLeadingIconColor = WelcomeGreenVibrant,
+        unfocusedLeadingIconColor = AuthInkMuted,
+        focusedTrailingIconColor = AuthInkMuted,
+        unfocusedTrailingIconColor = AuthInkMuted,
+        cursorColor = WelcomeGreenVibrant
+    )
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Top bar with Back button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.92f),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, Color(0xFFD5EFE0), CircleShape)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("auth_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = WelcomeGreenDeep
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Original UChat Logo Badge
+            Box(
+                modifier = Modifier
+                    .size(78.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(24.dp),
+                        ambientColor = WelcomeGreenVibrant.copy(alpha = 0.35f),
+                        spotColor = WelcomeGreenVibrant.copy(alpha = 0.35f)
+                    )
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF0B2418))
+                    .border(2.dp, Color.White, RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "UChat logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(72.dp)
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 18.dp, bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = if (isSignUpMode) "Create Account" else "Welcome Back",
+                fontFamily = AuthDisplayFont,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 32.sp,
+                letterSpacing = (-0.6).sp,
+                color = WelcomeGreenDeep
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (isSignUpMode) {
+                    "Pick your @username to join UChat"
+                } else {
+                    "Log in with your @username & password"
+                },
+                fontFamily = AuthBodyFont,
+                fontSize = 14.sp,
+                color = AuthInkMuted,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            if (!SupabaseConfig.isConfigured) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = Color(0xFFFFEBEE),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        .padding(bottom = 14.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
                     ) {
-                        AuthModePill(
-                            label = "Create Account",
-                            selected = isSignUpMode,
-                            onClick = {
-                                isSignUpMode = true
-                                errorMessage = null
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("auth_mode_sign_up")
+                        Icon(
+                            imageVector = Icons.Filled.Error,
+                            contentDescription = null,
+                            tint = Color(0xFFD32F2F),
+                            modifier = Modifier.size(18.dp)
                         )
-                        AuthModePill(
-                            label = "Sign In",
-                            selected = !isSignUpMode,
-                            onClick = {
-                                isSignUpMode = false
-                                errorMessage = null
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("auth_mode_sign_in")
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Supabase secrets are not configured in this build.",
+                            fontFamily = AuthBodyFont,
+                            fontSize = 12.sp,
+                            color = Color(0xFFC62828)
                         )
                     }
                 }
+            }
 
-                Spacer(Modifier.height(14.dp))
-
-                if (!SupabaseConfig.isConfigured) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Error,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Supabase secrets are not set in this build. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets (or GitHub Actions Secrets) and rebuild.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { raw ->
-                        username = raw.lowercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(24)
-                    },
-                    label = { Text("Username") },
-                    leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Next
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                    ),
-                    supportingText = if (isSignUpMode) {
-                        {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (checkingUsername) {
-                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                Text(
-                                    text = usernameHint ?: "3–24 lowercase letters, numbers, or _",
-                                    color = when (usernameAvailable) {
-                                        true -> MaterialTheme.colorScheme.primary
-                                        false -> MaterialTheme.colorScheme.error
-                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    colors = fieldColors,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("auth_username_input")
-                )
-
-                if (isSignUpMode) {
-                    Spacer(Modifier.height(10.dp))
+            // Clean elevated white card holding inputs
+            Surface(
+                color = Color.White.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(26.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFFD8F0E2), RoundedCornerShape(26.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it.take(60) },
-                        label = { Text("Display name") },
-                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                        value = username,
+                        onValueChange = onUsernameChange,
+                        label = { Text("Username", fontFamily = AuthBodyFont) },
+                        leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
+                            keyboardType = KeyboardType.Ascii,
                             imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
                             onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         ),
+                        supportingText = if (isSignUpMode) {
+                            {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (checkingUsername) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(12.dp),
+                                            strokeWidth = 1.5.dp,
+                                            color = WelcomeGreenVibrant
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = usernameHint ?: "3–24 lowercase letters, numbers, or _",
+                                        fontFamily = AuthBodyFont,
+                                        color = when (usernameAvailable) {
+                                            true -> WelcomeGreenVibrant
+                                            false -> Color(0xFFD32F2F)
+                                            null -> AuthInkMuted
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         colors = fieldColors,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("auth_display_name_input")
+                            .testTag("auth_username_input")
                     )
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    if (isSignUpMode) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = onDisplayNameChange,
+                            label = { Text("Display Name", fontFamily = AuthBodyFont) },
+                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Next
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            ),
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_display_name_input")
+                        )
+                    }
 
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it.take(128) },
-                    label = { Text("Password (min 6 characters)") },
-                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (showPassword) "Hide password" else "Show password"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { submitAuth() }
-                    ),
-                    colors = fieldColors,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("auth_password_input")
-                )
-
-                if (errorMessage != null) {
                     Spacer(Modifier.height(12.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Error,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = onPasswordChange,
+                        label = {
                             Text(
-                                text = errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
+                                text = if (isSignUpMode) "Password (min 6 chars)" else "Password",
+                                fontFamily = AuthBodyFont
                             )
+                        },
+                        leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = onTogglePassword) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { onSubmit() }
+                        ),
+                        colors = fieldColors,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_password_input")
+                    )
+
+                    if (errorMessage != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = Color(0xFFFFEBEE),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Error,
+                                    contentDescription = null,
+                                    tint = Color(0xFFD32F2F),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = errorMessage,
+                                    fontFamily = AuthBodyFont,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFC62828)
+                                )
+                            }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(18.dp))
 
-                Button(
-                    onClick = { submitAuth() },
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("auth_submit_button")
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Text(
-                            text = if (isSignUpMode) "Create Account & Enter UChat" else "Sign In",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    // Vibrant emerald pill Login / Sign Up CTA
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = CircleShape,
+                                ambientColor = WelcomeGreenVibrant.copy(alpha = 0.40f),
+                                spotColor = WelcomeGreenVibrant.copy(alpha = 0.50f)
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(WelcomeGreenBright, WelcomeGreenVibrant, Color(0xFF049245))
+                                )
+                            )
+                            .clickable(enabled = !isLoading, onClick = onSubmit)
+                            .testTag("auth_submit_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        FeatureRow("Instant @username sign-up — no email or phone required")
-                        FeatureRow("Real-time 1:1, group chats & Supabase media storage")
-                        FeatureRow("Peer-to-peer WebRTC audio & video calls")
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Color.White,
+                                strokeWidth = 2.5.dp
+                            )
+                        } else {
+                            Text(
+                                text = if (isSignUpMode) "SIGN UP" else "LOG IN",
+                                fontFamily = AuthDisplayFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                letterSpacing = 1.2.sp,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun AuthModePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        shape = RoundedCornerShape(10.dp),
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+            Spacer(Modifier.height(20.dp))
+
+            // Bottom toggle: "Don't have an account? Sign Up" / "Already have an account? Log In"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onToggleAuthMode)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag(if (isSignUpMode) "auth_switch_to_login" else "auth_switch_to_signup")
+            ) {
+                Text(
+                    text = if (isSignUpMode) "Already have an account? " else "Don't have an account? ",
+                    fontFamily = AuthBodyFont,
+                    fontSize = 14.sp,
+                    color = AuthInkMuted
+                )
+                Text(
+                    text = if (isSignUpMode) "Log In" else "Sign Up",
+                    fontFamily = AuthDisplayFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = WelcomeGreenVibrant
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            SingleLineTermsAndPrivacyText(
+                onOpenTerms = onOpenTerms,
+                onOpenPrivacy = onOpenPrivacy
             )
+
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-private fun FeatureRow(text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = Icons.Filled.CheckCircle,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp)
+private fun SingleLineTermsAndPrivacyText(
+    onOpenTerms: () -> Unit,
+    onOpenPrivacy: () -> Unit
+) {
+    val linkStyle = TextLinkStyles(
+        style = SpanStyle(
+            color = WelcomeGreenVibrant,
+            fontWeight = FontWeight.Bold
+        ),
+        pressedStyle = SpanStyle(
+            color = WelcomeGreenDeep,
+            fontWeight = FontWeight.Bold
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onBackground
-        )
+    )
+
+    val annotated = buildAnnotatedString {
+        append("By continuing you agree to our ")
+        withLink(
+            LinkAnnotation.Clickable(
+                tag = "terms",
+                styles = linkStyle,
+                linkInteractionListener = { onOpenTerms() }
+            )
+        ) {
+            append("Terms")
+        }
+        append(" & ")
+        withLink(
+            LinkAnnotation.Clickable(
+                tag = "privacy",
+                styles = linkStyle,
+                linkInteractionListener = { onOpenPrivacy() }
+            )
+        ) {
+            append("Privacy Policy")
+        }
+        append(".")
     }
+
+    Text(
+        text = annotated,
+        fontFamily = AuthBodyFont,
+        fontSize = 11.5.sp,
+        letterSpacing = (-0.2).sp,
+        color = AuthInkMuted,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .testTag("auth_terms_privacy_single_line")
+    )
 }
 
 @Composable

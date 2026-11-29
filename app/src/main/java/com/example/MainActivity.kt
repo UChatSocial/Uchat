@@ -271,7 +271,6 @@ fun UChatAppRoot(
                         welcomeIsNewAccount = isSignUp
                     }
                 )
-                StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
             }
         }
     } else {
@@ -328,7 +327,6 @@ fun UChatAppRoot(
                                 )
                             }
                         }
-                        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                     }
                 }
             }
