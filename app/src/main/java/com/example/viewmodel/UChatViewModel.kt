@@ -1309,6 +1309,16 @@ class UChatViewModel(
     fun reactToChannelPost(channelId: String, post: ChannelPost, emoji: String) {
         viewModelScope.launch {
             channelRepo.reactToPost(channelId, post, emoji)
+                .onFailure { showStatus(it.message ?: "Unable to save reaction") }
+        }
+    }
+
+    fun deleteChannelPost(channel: Channel, post: ChannelPost) {
+        val me = (myProfileState.value as? UiState.Success)?.data
+        viewModelScope.launch {
+            channelRepo.deletePost(channel, post, isAppAdmin = me?.isAdminAccount() == true)
+                .onSuccess { showStatus("Broadcast deleted") }
+                .onFailure { showStatus(it.message ?: "Unable to delete broadcast") }
         }
     }
 

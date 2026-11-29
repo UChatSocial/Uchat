@@ -64,7 +64,7 @@ class ChannelRepository(
                 queryParams = listOf(
                     "channel_id" to "eq.$channelId",
                     "discoverable" to "eq.true",
-                    "order" to "created_at.desc"
+                    "order" to "created_at.asc"
                 )
             )
             List(rows.length()) { idx -> parsePost(rows.getJSONObject(idx)) }
@@ -252,9 +252,11 @@ class ChannelRepository(
 
     suspend fun reactToPost(channelId: String, post: ChannelPost, emoji: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val cleanEmoji = emoji.trim().take(16)
+        if (cleanEmoji.isBlank()) return Result.failure(IllegalArgumentException("Empty reaction."))
         return try {
             val next = post.reactions.toMutableMap()
-            if (next[uid] == emoji) next.remove(uid) else next[uid] = emoji
+            if (next[uid] == cleanEmoji) next.remove(uid) else next[uid] = cleanEmoji
             val body = JSONObject().apply {
                 put("reactions", mapToJsonObject(next))
                 put("updated_at", nowIso())
@@ -264,6 +266,68 @@ class ChannelRepository(
                 listOf("id" to "eq.${post.id}", "channel_id" to "eq.$channelId"),
                 body
             )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePost(
+        channel: Channel,
+        post: ChannelPost,
+        isAppAdmin: Boolean = false
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (channel.ownerId != uid && post.authorId != uid && !isAppAdmin) {
+            return Result.failure(IllegalAccessException("Only the channel admin can delete messages."))
+        }
+        return try {
+            supabase.restDelete(
+                table = "channel_posts",
+                queryParams = listOf("id" to "eq.${post.id}", "channel_id" to "eq.${channel.id}")
+            )
+            val remainingCheck = supabase.restGet(
+                table = "channel_posts",
+                queryParams = listOf("id" to "eq.${post.id}", "select" to "id")
+            )
+            if (remainingCheck.length() > 0) {
+                return Result.failure(
+                    IllegalStateException("Delete blocked by server policy. Run the channel_posts DELETE policy in Supabase SQL Editor.")
+                )
+            }
+            val mediaUrl = post.mediaBase64
+            if (!mediaUrl.isNullOrBlank() && (mediaUrl.startsWith("https://") || mediaUrl.startsWith("http://"))) {
+                runCatching { supabase.deleteStorageObjectByPublicUrl(mediaUrl) }
+            }
+            // Refresh channel preview with the latest remaining broadcast
+            runCatching {
+                val latestRows = supabase.restGet(
+                    table = "channel_posts",
+                    queryParams = listOf(
+                        "channel_id" to "eq.${channel.id}",
+                        "order" to "created_at.desc",
+                        "limit" to "1"
+                    )
+                )
+                val now = nowIso()
+                val chanUpdate = JSONObject().apply {
+                    if (latestRows.length() > 0) {
+                        val latest = parsePost(latestRows.getJSONObject(0))
+                        val preview = latest.text.trim().take(200)
+                            .ifBlank { if (!latest.mediaBase64.isNullOrBlank()) "📷 Image broadcast" else "" }
+                        put("last_post_text", preview)
+                        val ts = latestRows.getJSONObject(0).optString("created_at", "")
+                        if (ts.isNotBlank()) put("last_post_at", ts)
+                    } else {
+                        put("last_post_text", "")
+                        put("last_post_at", JSONObject.NULL)
+                    }
+                    put("updated_at", now)
+                }
+                supabase.restPatch("channels", listOf("id" to "eq.${channel.id}"), chanUpdate)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

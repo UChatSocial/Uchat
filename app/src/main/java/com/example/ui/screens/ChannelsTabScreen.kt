@@ -1,14 +1,19 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import coil.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +25,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,8 +44,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,8 +66,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,27 +79,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.data.model.Channel
 import com.example.data.model.ChannelPost
 import com.example.data.model.UiState
 import com.example.media.MediaUtils
+import com.example.media.StorageAccessManager
+import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.CustomEmojiInputDialog
+import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FullScreenImagePayload
+import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
-import com.example.ui.components.formatTimestampShort
+import com.example.ui.components.formatCompactCount
+import com.example.ui.components.formatDateSeparator
+import com.example.ui.components.formatFullViewerTimestamp
+import com.example.ui.components.formatTime12Hour
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-
-private val ChannelReactionEmojis = listOf("👍", "❤️", "🔥", "👏", "😮")
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -336,6 +367,7 @@ private fun ChannelRow(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChannelDetailScreen(
     channel: Channel,
@@ -350,18 +382,101 @@ fun ChannelDetailScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val postsState by viewModel.activeChannelPostsState.collectAsStateWithLifecycle()
+    val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val myProfile = (myProfileState as? UiState.Success)?.data
     val isOwner = channel.ownerId == viewModel.currentUserId
+    val canDeletePosts = isOwner || myProfile?.isAdminAccount() == true
 
     var postText by remember { mutableStateOf("") }
     var attachedImageBase64 by remember { mutableStateOf<String?>(null) }
     var showAdminPhotoSheet by remember(channel.id) { mutableStateOf(false) }
 
+    var activeActionPostId by remember(channel.id) { mutableStateOf<String?>(null) }
+    var customEmojiTargetPostId by remember(channel.id) { mutableStateOf<String?>(null) }
+    var deleteConfirmPost by remember(channel.id) { mutableStateOf<ChannelPost?>(null) }
+    var fullScreenPostId by remember(channel.id) { mutableStateOf<String?>(null) }
+    var pendingSaveImageBytes by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+
+    val postsList = remember(postsState) {
+        ((postsState as? UiState.Success)?.data ?: emptyList())
+            .sortedBy { it.createdAt?.epochMillis ?: 0L }
+    }
+
+    val listState = rememberLazyListState()
+    var hasInitiallyScrolled by remember(channel.id) { mutableStateOf(false) }
+    var lastSeenBottomPostId by remember(channel.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(channel.id, postsList.lastOrNull()?.id) {
+        val newestId = postsList.lastOrNull()?.id
+        if (postsList.isNotEmpty() && newestId != null) {
+            val targetIdx = postsList.lastIndex
+            if (!hasInitiallyScrolled) {
+                listState.scrollToItem(targetIdx)
+                hasInitiallyScrolled = true
+                lastSeenBottomPostId = newestId
+            } else if (newestId != lastSeenBottomPostId) {
+                listState.animateScrollToItem(targetIdx)
+                lastSeenBottomPostId = newestId
+            }
+        }
+    }
+
+    val createImageDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+        val pending = pendingSaveImageBytes
+        pendingSaveImageBytes = null
+        if (uri != null && pending != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(pending.second)
+                        } != null
+                    }.getOrDefault(false)
+                }
+                viewModel.showStatus(if (ok) "Saved ${pending.first} to device" else "Could not save photo.")
+            }
+        }
+    }
+
+    fun saveChannelImageToDevice(post: ChannelPost) {
+        val mediaVal = post.mediaBase64 ?: return
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (mediaVal.startsWith("https://") || mediaVal.startsWith("http://")) {
+                        URL(mediaVal).openStream().use { it.readBytes() }
+                    } else {
+                        val cleaned = mediaVal.substringAfter("base64,", mediaVal)
+                        Base64.decode(cleaned, Base64.DEFAULT)
+                    }
+                }.getOrNull()
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                viewModel.showStatus("Unable to download photo right now.")
+                return@launch
+            }
+            val fileName = "uchat_${channel.name.replace(Regex("[^A-Za-z0-9_]"), "_").take(20)}_${post.id.take(6)}.jpg"
+            if (StorageAccessManager.grantedTreeUri.value != null) {
+                val tmp = File(context.cacheDir, fileName)
+                withContext(Dispatchers.IO) { tmp.writeBytes(bytes) }
+                val res = StorageAccessManager.exportLocalFileToGrantedFolder(context, tmp, fileName, "image/jpeg")
+                runCatching { tmp.delete() }
+                res.onSuccess { savedName -> viewModel.showStatus("Saved $savedName to device storage") }
+                    .onFailure { err -> viewModel.showStatus(err.message ?: "Could not save photo.") }
+            } else {
+                pendingSaveImageBytes = fileName to bytes
+                createImageDocLauncher.launch(fileName)
+            }
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                attachedImageBase64 = MediaUtils.compressUriToBase64(context, uri, 760, 260_000)
+                attachedImageBase64 = MediaUtils.compressUriToBase64(context, uri, 900, 290_000)
             }
         }
     }
@@ -369,16 +484,19 @@ fun ChannelDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.surface)
             .imePadding()
     ) {
-        // Header
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        // WhatsApp-style Channel Top Bar
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 2.dp else 0.dp
+        ) {
             Column(modifier = Modifier.statusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (showBackButton) {
@@ -436,6 +554,7 @@ fun ChannelDetailScreen(
                             Text(
                                 text = channel.name,
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -451,12 +570,14 @@ fun ChannelDetailScreen(
                         Text(
                             text = when {
                                 isOwner && (channel.isVerified || channel.isOfficial) -> "${channel.followerCount} followers • Official Admin"
-                                isOwner -> "${channel.followerCount} followers • Admin"
+                                isOwner -> "${channel.followerCount} followers • Channel Admin"
                                 channel.isVerified || channel.isOfficial -> "${channel.followerCount} followers • Official Channel"
                                 else -> "${channel.followerCount} followers"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (isOwner) {
@@ -475,11 +596,17 @@ fun ChannelDetailScreen(
                             onClick = { viewModel.toggleFollowChannel(channel, following) },
                             shape = RoundedCornerShape(50),
                             colors = if (following) {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface)
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
                             } else {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                         ) {
                             Text(if (following) "Following" else "Follow", style = MaterialTheme.typography.labelMedium)
                         }
@@ -489,16 +616,31 @@ fun ChannelDetailScreen(
             }
         }
 
-        // Broadcast Posts Feed
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // WhatsApp-style Broadcast Feed (doodle confined strictly here, never behind bottom bar; newest messages at bottom)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(
+                    if (settings.wallpaperStyle == "doodle") {
+                        LocalUChatColors.current.chatCanvasBackground
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    }
+                )
+        ) {
             if (settings.wallpaperStyle == "doodle") {
                 ChatDoodleBackground(modifier = Modifier.fillMaxSize())
             }
             when (val state = postsState) {
                 is UiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                is UiState.Error -> Text(state.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(20.dp))
+                is UiState.Error -> Text(
+                    text = state.message,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp)
+                )
                 is UiState.Success -> {
-                    if (state.data.isEmpty()) {
+                    if (postsList.isEmpty()) {
                         EmptyStateCard(
                             icon = Icons.Filled.Campaign,
                             title = channel.name,
@@ -509,15 +651,43 @@ fun ChannelDetailScreen(
                         )
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().testTag("channel_posts_list"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(state.data, key = { it.id }) { post ->
-                                ChannelPostCard(
+                            itemsIndexed(postsList, key = { _, post -> post.id }) { index, post ->
+                                val dateLabel = formatDateSeparator(post.createdAt)
+                                val prevDateLabel = if (index > 0) formatDateSeparator(postsList[index - 1].createdAt) else null
+                                if (dateLabel != prevDateLabel) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                                            shape = RoundedCornerShape(50),
+                                            shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 1.dp else 0.dp
+                                        ) {
+                                            Text(
+                                                text = dateLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                ChannelPostBubble(
                                     post = post,
                                     myUid = viewModel.currentUserId,
-                                    onReact = { emoji -> viewModel.reactToChannelPost(channel.id, post, emoji) }
+                                    onOpenImage = { fullScreenPostId = post.id },
+                                    onOpenReactions = { activeActionPostId = post.id },
+                                    onLongPress = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        activeActionPostId = post.id
+                                    }
                                 )
                             }
                         }
@@ -526,81 +696,288 @@ fun ChannelDetailScreen(
             }
         }
 
-        // Admin-only broadcast composer
-        if (isOwner) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    if (attachedImageBase64 != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        ) {
-                            Text("Photo attached", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        // Bottom Bar: Admin broadcast composer OR Follower footer (opaque surface covers navigation bar cleanly)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 4.dp else 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                HorizontalDivider(color = LocalUChatColors.current.divider)
+                if (isOwner) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        if (attachedImageBase64 != null) {
+                            val previewBmp = remember(attachedImageBase64) {
+                                MediaUtils.decodeBase64ToImageBitmap(attachedImageBase64)
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    if (previewBmp != null) {
+                                        Image(
+                                            bitmap = previewBmp,
+                                            contentDescription = "Attached broadcast photo preview",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                    }
+                                    Text(
+                                        text = "Photo attached • Add a caption or send",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { attachedImageBase64 = null },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Remove attached photo",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                modifier = Modifier.testTag("channel_attach_image_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Image,
+                                    contentDescription = "Attach broadcast photo",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            OutlinedTextField(
+                                value = postText,
+                                onValueChange = { postText = it.take(2000) },
+                                placeholder = { Text("Write a channel update...") },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier.weight(1f).testTag("channel_post_input")
+                            )
                             Spacer(Modifier.width(8.dp))
-                            IconButton(onClick = { attachedImageBase64 = null }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove attached photo", modifier = Modifier.size(16.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (postText.isNotBlank() || attachedImageBase64 != null) {
+                                            viewModel.publishChannelPost(channel, postText, attachedImageBase64)
+                                            postText = ""
+                                            attachedImageBase64 = null
+                                        }
+                                    }
+                                    .testTag("channel_publish_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Publish broadcast",
+                                        tint = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            modifier = Modifier.testTag("channel_attach_image_button")
-                        ) {
-                            Icon(Icons.Filled.Image, contentDescription = "Attach broadcast photo", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        OutlinedTextField(
-                            value = postText,
-                            onValueChange = { postText = it.take(2000) },
-                            placeholder = { Text("Publish broadcast to followers...") },
-                            maxLines = 3,
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier.weight(1f).testTag("channel_post_input")
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "Only channel admins can send updates • Long-press any message to react",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clickable {
-                                    if (postText.isNotBlank() || attachedImageBase64 != null) {
-                                        viewModel.publishChannelPost(channel, postText, attachedImageBase64)
-                                        postText = ""
-                                        attachedImageBase64 = null
-                                    }
-                                }
-                                .testTag("channel_publish_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Publish broadcast",
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
                     }
                 }
             }
-        } else {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+        }
+    }
+
+    // Long-press Emoji Reaction & Admin Action Sheet
+    val actionPost = remember(activeActionPostId, postsList) {
+        activeActionPostId?.let { id -> postsList.firstOrNull { it.id == id } }
+    }
+    if (actionPost != null) {
+        ModalBottomSheet(
+            onDismissRequest = { activeActionPostId = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = "Only channel admins can publish updates. Tap an emoji to react.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(14.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    EmojiReactionBar(
+                        selectedEmoji = actionPost.reactions[viewModel.currentUserId],
+                        onSelectEmoji = { emoji ->
+                            viewModel.reactToChannelPost(channel.id, actionPost, emoji)
+                            activeActionPostId = null
+                        },
+                        onOpenCustomEmojiPicker = {
+                            val targetId = actionPost.id
+                            activeActionPostId = null
+                            customEmojiTargetPostId = targetId
+                        }
+                    )
+                }
+
+                HorizontalDivider(
+                    color = LocalUChatColors.current.divider,
+                    modifier = Modifier.padding(top = 6.dp)
                 )
+
+                if (!actionPost.mediaBase64.isNullOrBlank()) {
+                    ChannelActionSheetRow(
+                        icon = Icons.Filled.Fullscreen,
+                        label = "View photo full screen",
+                        onClick = {
+                            val targetId = actionPost.id
+                            activeActionPostId = null
+                            fullScreenPostId = targetId
+                        }
+                    )
+                    ChannelActionSheetRow(
+                        icon = Icons.Filled.Download,
+                        label = "Save photo to device",
+                        onClick = {
+                            activeActionPostId = null
+                            saveChannelImageToDevice(actionPost)
+                        }
+                    )
+                }
+
+                if (actionPost.text.isNotBlank()) {
+                    ChannelActionSheetRow(
+                        icon = Icons.Filled.ContentCopy,
+                        label = "Copy text",
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("UChat Channel Update", actionPost.text))
+                            viewModel.showStatus("Copied to clipboard")
+                            activeActionPostId = null
+                        }
+                    )
+                }
+
+                if (canDeletePosts) {
+                    ChannelActionSheetRow(
+                        icon = Icons.Filled.DeleteOutline,
+                        label = "Delete message",
+                        tint = MaterialTheme.colorScheme.error,
+                        testTag = "channel_delete_post_option",
+                        onClick = {
+                            activeActionPostId = null
+                            deleteConfirmPost = actionPost
+                        }
+                    )
+                }
             }
         }
+    }
+
+    // Custom Emoji Keyboard Input Dialog
+    val customEmojiPost = remember(customEmojiTargetPostId, postsList) {
+        customEmojiTargetPostId?.let { id -> postsList.firstOrNull { it.id == id } }
+    }
+    if (customEmojiPost != null) {
+        CustomEmojiInputDialog(
+            onDismiss = { customEmojiTargetPostId = null },
+            onEmojiSelected = { emoji ->
+                viewModel.reactToChannelPost(channel.id, customEmojiPost, emoji)
+                customEmojiTargetPostId = null
+            }
+        )
+    }
+
+    // Admin Delete Confirmation Dialog
+    deleteConfirmPost?.let { postToDelete ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmPost = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = { Text("Delete channel message?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This broadcast will be permanently deleted for all followers and removed from UChat servers."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteChannelPost(channel, postToDelete)
+                        deleteConfirmPost = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_channel_post_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmPost = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Full-Screen Image Viewer for Channel Broadcast Photos
+    val fullScreenPost = remember(fullScreenPostId, postsList) {
+        fullScreenPostId?.let { id -> postsList.firstOrNull { it.id == id } }
+    }
+    if (fullScreenPost != null && !fullScreenPost.mediaBase64.isNullOrBlank()) {
+        FullScreenImageViewer(
+            payload = FullScreenImagePayload(
+                title = channel.name,
+                subtitle = formatFullViewerTimestamp(fullScreenPost.createdAt),
+                caption = fullScreenPost.text,
+                mediaValue = fullScreenPost.mediaBase64,
+                reactions = fullScreenPost.reactions,
+                myUid = viewModel.currentUserId,
+                canReact = true,
+                onReact = { emoji -> viewModel.reactToChannelPost(channel.id, fullScreenPost, emoji) },
+                onSaveToDevice = { saveChannelImageToDevice(fullScreenPost) }
+            ),
+            onDismiss = { fullScreenPostId = null }
+        )
     }
 
     if (showAdminPhotoSheet && isOwner) {
@@ -612,89 +989,182 @@ fun ChannelDetailScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChannelPostCard(
+private fun ChannelPostBubble(
     post: ChannelPost,
     myUid: String,
-    onReact: (String) -> Unit
+    onOpenImage: () -> Unit,
+    onOpenReactions: () -> Unit,
+    onLongPress: () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(20.dp),
+    val extended = LocalUChatColors.current
+    val hasImage = !post.mediaBase64.isNullOrBlank()
+    val hasCaption = post.text.isNotBlank()
+    val bubbleShape = RoundedCornerShape(
+        topStart = 6.dp,
+        topEnd = 16.dp,
+        bottomStart = 16.dp,
+        bottomEnd = 16.dp
+    )
+    val reactionCounts = remember(post.reactions) {
+        post.reactions.values
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+    }
+    val hasReactions = reactionCounts.isNotEmpty()
+    val myReaction = post.reactions[myUid]
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            .padding(bottom = if (hasReactions) 4.dp else 0.dp),
+        horizontalAlignment = Alignment.Start
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(post.authorName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(formatTimestampShort(post.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (!post.mediaBase64.isNullOrBlank()) {
-                val mediaVal = post.mediaBase64
-                val isUrl = mediaVal.startsWith("https://") || mediaVal.startsWith("http://")
-                if (isUrl) {
-                    Spacer(Modifier.height(10.dp))
-                    AsyncImage(
-                        model = mediaVal,
-                        contentDescription = "Channel broadcast photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(210.dp)
-                            .clip(RoundedCornerShape(14.dp))
+        Surface(
+            color = extended.incomingBubble,
+            shape = bubbleShape,
+            shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
+            modifier = Modifier
+                .widthIn(min = 132.dp, max = 320.dp)
+                .border(1.dp, extended.incomingBubbleBorder, bubbleShape)
+                .clip(bubbleShape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongPress
+                )
+                .testTag("channel_post_bubble_${post.id}")
+        ) {
+            if (hasImage) {
+                Column(modifier = Modifier.padding(4.dp)) {
+                    AdaptiveBubbleImage(
+                        mediaValue = post.mediaBase64,
+                        contentDescription = post.text.ifBlank { "Channel broadcast photo" },
+                        cornerRadius = 12.dp,
+                        onClick = onOpenImage,
+                        onLongClick = onLongPress,
+                        modifier = Modifier.testTag("channel_post_image_${post.id}"),
+                        overlayFooter = if (!hasCaption) {
+                            {
+                                Text(
+                                    text = formatTime12Hour(post.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        }
                     )
-                } else {
-                    val bmp = remember(mediaVal) { MediaUtils.decodeBase64ToImageBitmap(mediaVal) }
-                    if (bmp != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = "Channel broadcast photo",
-                            contentScale = ContentScale.Crop,
+                    if (hasCaption) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(210.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
+                                .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 5.dp)
+                        ) {
+                            Text(
+                                text = post.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = extended.onIncomingBubble
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = formatTime12Hour(post.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.End)
+                            )
+                        }
                     }
                 }
-            }
-            if (post.text.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Text(post.text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val counts = post.reactions.values.groupingBy { it }.eachCount()
-                val myEmoji = post.reactions[myUid]
-                ChannelReactionEmojis.forEach { emoji ->
-                    val count = counts[emoji] ?: 0
-                    val active = myEmoji == emoji
-                    Surface(
-                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                RoundedCornerShape(50)
-                            )
-                            .clickable { onReact(emoji) }
-                    ) {
-                        Text(
-                            text = if (count > 0) "$emoji $count" else emoji,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
+            } else {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = post.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = extended.onIncomingBubble
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = formatTime12Hour(post.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.End)
+                    )
                 }
             }
         }
+
+        // WhatsApp-style compact reaction pill tucked cleanly under the bubble
+        if (hasReactions) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(50),
+                shadowElevation = if (!extended.isDarkTheme) 2.dp else 0.dp,
+                modifier = Modifier
+                    .padding(start = 10.dp)
+                    .offset(y = (-6).dp)
+                    .border(
+                        width = 1.dp,
+                        color = if (myReaction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = RoundedCornerShape(50)
+                    )
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onOpenReactions)
+                    .testTag("channel_post_reactions_pill_${post.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    reactionCounts.take(4).forEach { (emoji, _) ->
+                        Text(text = emoji, fontSize = 15.sp)
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = formatCompactCount(post.reactions.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (myReaction != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (myReaction != null) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelActionSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tint,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

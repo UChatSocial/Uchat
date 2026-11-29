@@ -1545,4 +1545,18 @@ grant execute on function public.uchat_admin_set_user_blocked(text, boolean) to 
 grant execute on function public.uchat_admin_delete_user(text) to anon, authenticated;
 grant execute on function public.uchat_admin_create_service_channel(text, text, text) to anon, authenticated;
 
+-- Allow channel owners (admins) and UChat app admins to permanently delete channel posts
+drop policy if exists "channel_posts_delete_owner_or_admin" on public.channel_posts;
+create policy "channel_posts_delete_owner_or_admin" on public.channel_posts
+  for delete to anon, authenticated
+  using (
+    public.uchat_uid() = author_id
+    or public.uchat_is_admin(public.uchat_uid())
+    or exists (
+      select 1 from public.channels c
+      where c.id = channel_posts.channel_id
+        and c.owner_id = public.uchat_uid()
+    )
+  );
+
 notify pgrst, 'reload schema';

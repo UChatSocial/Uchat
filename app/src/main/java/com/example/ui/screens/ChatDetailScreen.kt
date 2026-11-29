@@ -129,9 +129,14 @@ import com.example.media.StorageAccessManager
 import com.example.media.VoicePlaybackManager
 import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
+import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.AnimatedEmojiGlyph
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.CustomEmojiInputDialog
+import com.example.ui.components.EmojiReactionBar
+import com.example.ui.components.FullScreenImagePayload
+import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
@@ -141,6 +146,8 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractFirstUrl
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatDurationSec
+import com.example.ui.components.formatFullViewerTimestamp
+import com.example.ui.components.formatTime12Hour
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
@@ -150,8 +157,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-private val QuickEmojis = listOf("👍", "❤️", "😂", "😮", "😢", "🔥", "👏", "🎉")
+import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -214,6 +220,8 @@ fun ChatDetailScreen(
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingSaveMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var fullScreenImageMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
+    var customEmojiTargetMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -247,24 +255,71 @@ fun ChatDetailScreen(
         val msgToSave = pendingSaveMessage
         pendingSaveMessage = null
         if (targetUri != null && msgToSave != null) {
-            val localPath = msgToSave.localMediaPath
-            val src = localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-            if (src != null) {
-                scope.launch {
-                    val savedOk = withContext(Dispatchers.IO) {
-                        runCatching {
-                            context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                                src.inputStream().use { input -> input.copyTo(out) }
-                            } != null
-                        }.getOrDefault(false)
-                    }
-                    if (savedOk) {
-                        viewModel.showStatus("Saved ${msgToSave.mediaName ?: src.name} to device")
-                    } else {
-                        viewModel.showStatus("Could not save file to selected location.")
-                    }
+            scope.launch {
+                val localPath = msgToSave.localMediaPath
+                val src = localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                val savedOk = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes: ByteArray? = when {
+                            src != null -> src.readBytes()
+                            !msgToSave.mediaBase64.isNullOrBlank() &&
+                                (msgToSave.mediaBase64.startsWith("https://") || msgToSave.mediaBase64.startsWith("http://")) ->
+                                URL(msgToSave.mediaBase64).openStream().use { it.readBytes() }
+                            !msgToSave.mediaBase64.isNullOrBlank() ->
+                                android.util.Base64.decode(msgToSave.mediaBase64.substringAfter("base64,", msgToSave.mediaBase64), android.util.Base64.DEFAULT)
+                            else -> null
+                        }
+                        if (bytes == null || bytes.isEmpty()) false
+                        else context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                            out.write(bytes)
+                        } != null
+                    }.getOrDefault(false)
+                }
+                if (savedOk) {
+                    viewModel.showStatus("Saved ${msgToSave.mediaName ?: src?.name ?: "file"} to device")
+                } else {
+                    viewModel.showStatus("Could not save file to selected location.")
                 }
             }
+        }
+    }
+
+    fun saveChatImageToDevice(msg: ChatMessage) {
+        val localFile = msg.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        val fileName = AttachmentPolicy.ensureFileExtension(
+            msg.mediaName?.takeIf { it.isNotBlank() } ?: localFile?.name ?: "uchat_photo_${msg.id.take(6)}.jpg",
+            "image/jpeg"
+        )
+        if (StorageAccessManager.grantedTreeUri.value != null) {
+            scope.launch {
+                val res = if (localFile != null) {
+                    StorageAccessManager.exportLocalFileToGrantedFolder(context, localFile, fileName, "image/jpeg")
+                } else {
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val mv = msg.mediaBase64 ?: return@runCatching null
+                            if (mv.startsWith("https://") || mv.startsWith("http://")) {
+                                URL(mv).openStream().use { it.readBytes() }
+                            } else {
+                                android.util.Base64.decode(mv.substringAfter("base64,", mv), android.util.Base64.DEFAULT)
+                            }
+                        }.getOrNull()
+                    }
+                    if (bytes == null || bytes.isEmpty()) {
+                        Result.failure(IllegalStateException("Photo unavailable to save."))
+                    } else {
+                        val tmp = File(context.cacheDir, fileName)
+                        withContext(Dispatchers.IO) { tmp.writeBytes(bytes) }
+                        StorageAccessManager.exportLocalFileToGrantedFolder(context, tmp, fileName, "image/jpeg")
+                            .also { runCatching { tmp.delete() } }
+                    }
+                }
+                res.onSuccess { savedName -> viewModel.showStatus("Saved $savedName to device storage") }
+                    .onFailure { err -> viewModel.showStatus(err.message ?: "Failed to save photo.") }
+            }
+        } else {
+            pendingSaveMessage = msg
+            createDocumentLauncher.launch(fileName)
         }
     }
 
@@ -762,6 +817,7 @@ fun ChatDetailScreen(
                                                 viewModel.showStatus("No app found to open $displayName. Long-press to save it to your device.")
                                             }
                                         },
+                                        onOpenImage = { fullScreenImageMessageId = msg.id },
                                         onLongPress = { selectedMessage = msg }
                                     )
                                 }
@@ -1200,23 +1256,24 @@ fun ChatDetailScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(modifier = Modifier.padding(bottom = 28.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    QuickEmojis.forEach { emoji ->
-                        Text(
-                            text = emoji,
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    viewModel.reactToMessage(conversation.id, msg, emoji)
-                                    selectedMessage = null
-                                }
-                                .padding(6.dp)
-                        )
-                    }
+                    EmojiReactionBar(
+                        selectedEmoji = msg.reactions[myUid],
+                        onSelectEmoji = { emoji ->
+                            viewModel.reactToMessage(conversation.id, msg, emoji)
+                            selectedMessage = null
+                        },
+                        onOpenCustomEmojiPicker = {
+                            val targetId = msg.id
+                            selectedMessage = null
+                            customEmojiTargetMessageId = targetId
+                        }
+                    )
                 }
                 HorizontalDivider(color = LocalUChatColors.current.divider)
                 MessageActionOption(Icons.AutoMirrored.Filled.Reply, "Reply") {
@@ -1399,6 +1456,50 @@ fun ChatDetailScreen(
             }
         )
     }
+
+    // Custom Emoji Keyboard Input Dialog for Chat Reactions
+    val customEmojiMsg = remember(customEmojiTargetMessageId, messagesList) {
+        customEmojiTargetMessageId?.let { id -> messagesList.firstOrNull { it.id == id } }
+    }
+    if (customEmojiMsg != null) {
+        CustomEmojiInputDialog(
+            onDismiss = { customEmojiTargetMessageId = null },
+            onEmojiSelected = { emoji ->
+                viewModel.reactToMessage(conversation.id, customEmojiMsg, emoji)
+                customEmojiTargetMessageId = null
+            }
+        )
+    }
+
+    // Full-Screen Image Viewer for Chat Photos
+    val fullScreenMsg = remember(fullScreenImageMessageId, messagesList) {
+        fullScreenImageMessageId?.let { id -> messagesList.firstOrNull { it.id == id } }
+    }
+    if (fullScreenMsg != null && !fullScreenMsg.deleted) {
+        val localPhotoFile = remember(fullScreenMsg.localMediaPath) {
+            fullScreenMsg.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        }
+        val mediaVal = if (!fullScreenMsg.mediaClearedLocally) fullScreenMsg.mediaBase64 else null
+        if (localPhotoFile != null || !mediaVal.isNullOrBlank()) {
+            FullScreenImageViewer(
+                payload = FullScreenImagePayload(
+                    title = if (fullScreenMsg.senderId == myUid) "You" else fullScreenMsg.senderName,
+                    subtitle = formatFullViewerTimestamp(fullScreenMsg.createdAt),
+                    caption = fullScreenMsg.text,
+                    localFile = localPhotoFile,
+                    mediaValue = mediaVal,
+                    fileName = fullScreenMsg.mediaName,
+                    reactions = fullScreenMsg.reactions,
+                    myUid = myUid,
+                    canReact = true,
+                    onReact = { emoji -> viewModel.reactToMessage(conversation.id, fullScreenMsg, emoji) },
+                    onSaveToDevice = { saveChatImageToDevice(fullScreenMsg) },
+                    onForward = { forwardMessage = fullScreenMsg }
+                ),
+                onDismiss = { fullScreenImageMessageId = null }
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1416,6 +1517,7 @@ private fun MessageBubbleItem(
     onRedownloadMedia: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenDocument: (File, String) -> Unit,
+    onOpenImage: () -> Unit,
     onLongPress: () -> Unit
 ) {
     val extended = LocalUChatColors.current
@@ -1613,26 +1715,51 @@ private fun MessageBubbleItem(
                 }
             }
         } else {
+            val localImageFile = remember(message.messageType, message.localMediaPath, message.deleted) {
+                if (message.messageType == "image" && !message.deleted) {
+                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                } else {
+                    null
+                }
+            }
+            val availableImageMedia = remember(message.messageType, message.mediaBase64, message.mediaClearedLocally, message.deleted) {
+                if (message.messageType == "image" && !message.deleted && !message.mediaClearedLocally && !message.mediaBase64.isNullOrBlank()) {
+                    message.mediaBase64
+                } else {
+                    null
+                }
+            }
+            val isWhatsAppImageBubble = message.messageType == "image" && !message.deleted &&
+                (localImageFile != null || availableImageMedia != null)
+            val isCaptionlessImage = isWhatsAppImageBubble && message.text.isBlank()
+
             Surface(
                 color = bubbleColor,
                 shape = bubbleShape,
                 shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
                 modifier = Modifier
-                    .widthIn(min = 96.dp, max = 304.dp)
+                    .widthIn(min = if (isWhatsAppImageBubble) 180.dp else 96.dp, max = if (isWhatsAppImageBubble) 316.dp else 304.dp)
                     .border(1.dp, bubbleBorderColor, bubbleShape)
                     .clip(bubbleShape)
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .testTag("message_bubble_${message.id}")
             ) {
-                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                Column(
+                    modifier = if (isWhatsAppImageBubble) {
+                        Modifier.padding(4.dp)
+                    } else {
+                        Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                    }
+                ) {
                     if (isGroup && !isMine) {
                         Text(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = if (isWhatsAppImageBubble) Modifier.padding(horizontal = 8.dp, vertical = 3.dp) else Modifier
                         )
-                        Spacer(Modifier.height(2.dp))
+                        if (!isWhatsAppImageBubble) Spacer(Modifier.height(2.dp))
                     }
 
                     if (message.forwarded && !message.deleted) {
@@ -1640,9 +1767,10 @@ private fun MessageBubbleItem(
                             text = "Forwarded",
                             style = MaterialTheme.typography.labelSmall,
                             fontStyle = FontStyle.Italic,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = if (isWhatsAppImageBubble) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier
                         )
-                        Spacer(Modifier.height(3.dp))
+                        if (!isWhatsAppImageBubble) Spacer(Modifier.height(3.dp))
                     }
 
                     // Reply quote box
@@ -1650,7 +1778,13 @@ private fun MessageBubbleItem(
                         Surface(
                             color = bubbleSubtleSurface,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = if (isWhatsAppImageBubble) 4.dp else 0.dp,
+                                    end = if (isWhatsAppImageBubble) 4.dp else 0.dp,
+                                    bottom = 6.dp
+                                )
                         ) {
                             Row(modifier = Modifier.padding(8.dp)) {
                                 Box(
@@ -1690,48 +1824,71 @@ private fun MessageBubbleItem(
                     } else {
                         when (message.messageType) {
                             "image" -> {
-                                val localFile = remember(message.localMediaPath) {
-                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                                }
-                                val mediaVal = message.mediaBase64
-                                val isUrl = mediaVal != null && (mediaVal.startsWith("https://") || mediaVal.startsWith("http://"))
-                                if (localFile != null) {
-                                    AsyncImage(
-                                        model = localFile,
-                                        contentDescription = "Shared photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(200.dp)
-                                            .clip(RoundedCornerShape(13.dp))
+                                val isUrl = message.mediaBase64 != null &&
+                                    (message.mediaBase64.startsWith("https://") || message.mediaBase64.startsWith("http://"))
+                                if (isWhatsAppImageBubble) {
+                                    AdaptiveBubbleImage(
+                                        localFile = localImageFile,
+                                        mediaValue = availableImageMedia,
+                                        contentDescription = message.text.ifBlank { "Shared photo" },
+                                        cornerRadius = 14.dp,
+                                        onClick = onOpenImage,
+                                        onLongClick = onLongPress,
+                                        modifier = Modifier.testTag("chat_image_bubble_${message.id}"),
+                                        overlayFooter = if (isCaptionlessImage) {
+                                            {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (message.starredBy.isNotEmpty()) {
+                                                        Icon(
+                                                            Icons.Filled.Star,
+                                                            contentDescription = "Starred",
+                                                            tint = Color(0xFFFFB300),
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = formatTime12Hour(message.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White
+                                                    )
+                                                    if (isMine) {
+                                                        if (message.syncStatus == "failed") {
+                                                            Icon(
+                                                                Icons.Filled.Refresh,
+                                                                contentDescription = "Retry sending message",
+                                                                tint = Color(0xFFFF6B6B),
+                                                                modifier = Modifier
+                                                                    .size(14.dp)
+                                                                    .clickable(onClick = onRetrySend)
+                                                            )
+                                                        } else {
+                                                            MessageStatusTicks(
+                                                                deliveredCount = message.deliveredTo.size,
+                                                                readCount = message.readBy.size,
+                                                                showBlueRead = showReadReceipts,
+                                                                isSelfChat = isSelfChat,
+                                                                syncStatus = message.syncStatus
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        }
                                     )
-                                } else if (!message.mediaClearedLocally && isUrl) {
-                                    AsyncImage(
-                                        model = mediaVal,
-                                        contentDescription = "Shared photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(200.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                    )
-                                } else if (!message.mediaClearedLocally && !mediaVal.isNullOrBlank()) {
-                                    val bmp = remember(mediaVal) { MediaUtils.decodeBase64ToImageBitmap(mediaVal) }
-                                    if (bmp != null) {
-                                        Image(
-                                            bitmap = bmp,
-                                            contentDescription = "Shared photo",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(200.dp)
-                                                .clip(RoundedCornerShape(13.dp))
-                                        )
-                                    } else {
-                                        ClearedMediaPlaceholder(
-                                            label = "Photo unavailable on device",
-                                            canRedownload = isUrl,
-                                            onRedownload = onRedownloadMedia
+                                    if (message.text.isNotBlank()) {
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = bubbleTextColor,
+                                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 2.dp)
                                         )
                                     }
                                 } else {
@@ -1740,10 +1897,10 @@ private fun MessageBubbleItem(
                                         canRedownload = isUrl,
                                         onRedownload = onRedownloadMedia
                                     )
-                                }
-                                if (message.text.isNotBlank()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(message.text, style = MaterialTheme.typography.bodyLarge, color = bubbleTextColor)
+                                    if (message.text.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(message.text, style = MaterialTheme.typography.bodyLarge, color = bubbleTextColor)
+                                    }
                                 }
                             }
                             "video" -> {
@@ -2013,58 +2170,68 @@ private fun MessageBubbleItem(
                         }
                     }
 
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.align(Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (message.starredBy.isNotEmpty()) {
-                            Icon(
-                                Icons.Filled.Star,
-                                contentDescription = "Starred",
-                                tint = Color(0xFFFFB300),
-                                modifier = Modifier.size(12.dp)
+                    if (!isCaptionlessImage) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .then(
+                                    if (isWhatsAppImageBubble) {
+                                        Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (message.starredBy.isNotEmpty()) {
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = "Starred",
+                                    tint = Color(0xFFFFB300),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            if (message.edited && !message.deleted) {
+                                Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(
+                                text = formatTime12Hour(message.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        if (message.edited && !message.deleted) {
-                            Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(
-                            text = formatTimeOnly(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (isMine && !message.deleted) {
-                            if (message.syncStatus == "failed") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable(onClick = onRetrySend)
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Refresh,
-                                        contentDescription = "Retry sending message",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Text(
-                                        text = "Retry",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
+                            if (isMine && !message.deleted) {
+                                if (message.syncStatus == "failed") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(onClick = onRetrySend)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Refresh,
+                                            contentDescription = "Retry sending message",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(Modifier.width(2.dp))
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                } else {
+                                    MessageStatusTicks(
+                                        deliveredCount = message.deliveredTo.size,
+                                        readCount = message.readBy.size,
+                                        showBlueRead = showReadReceipts,
+                                        isSelfChat = isSelfChat,
+                                        syncStatus = message.syncStatus
                                     )
                                 }
-                            } else {
-                                MessageStatusTicks(
-                                    deliveredCount = message.deliveredTo.size,
-                                    readCount = message.readBy.size,
-                                    showBlueRead = showReadReceipts,
-                                    isSelfChat = isSelfChat,
-                                    syncStatus = message.syncStatus
-                                )
                             }
                         }
                     }

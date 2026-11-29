@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -88,13 +87,22 @@ fun AdminPasscodeScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
 
-    // Enforce FLAG_SECURE strictly while the passcode screen is active
-    DisposableEffect(context) {
+    // Enforce FLAG_SECURE and opaque dark system bars strictly while the passcode screen is active
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(context, view) {
         keyboardController?.hide()
         val activity = context.findHostActivity()
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val insetsController = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = insetsController?.isAppearanceLightStatusBars
+        val prevLightNav = insetsController?.isAppearanceLightNavigationBars
+        insetsController?.isAppearanceLightStatusBars = false
+        insetsController?.isAppearanceLightNavigationBars = false
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (prevLightStatus != null) insetsController.isAppearanceLightStatusBars = prevLightStatus
+            if (prevLightNav != null) insetsController.isAppearanceLightNavigationBars = prevLightNav
         }
     }
 
@@ -151,13 +159,15 @@ fun AdminPasscodeScreen(
     }
 
     val primary = MaterialTheme.colorScheme.primary
-    val bgTop = MaterialTheme.colorScheme.background
-    val bgBottom = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val opaqueBlack = Color.Black
+    val onBlackPrimary = Color.White
+    val onBlackSecondary = Color(0xFFA0A6B0)
+    val errorRed = Color(0xFFFF5252)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
+            .background(opaqueBlack)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("admin_passcode_screen")
@@ -178,13 +188,15 @@ fun AdminPasscodeScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Settings",
-                    tint = MaterialTheme.colorScheme.onBackground
+                    tint = onBlackPrimary
                 )
             }
             Surface(
-                color = primary.copy(alpha = 0.14f),
+                color = Color(0xFF14181D),
                 shape = RoundedCornerShape(50),
-                modifier = Modifier.padding(end = 10.dp)
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .border(1.dp, primary.copy(alpha = 0.4f), RoundedCornerShape(50))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -222,11 +234,11 @@ fun AdminPasscodeScreen(
                 modifier = Modifier.padding(top = 12.dp)
             ) {
                 Surface(
-                    color = primary.copy(alpha = 0.14f),
+                    color = Color(0xFF12161C),
                     shape = CircleShape,
                     modifier = Modifier
                         .size(72.dp)
-                        .border(1.5.dp, primary.copy(alpha = 0.35f), CircleShape)
+                        .border(1.5.dp, primary.copy(alpha = 0.55f), CircleShape)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -242,13 +254,13 @@ fun AdminPasscodeScreen(
                     text = "Admin Verification",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = onBlackPrimary
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "Enter your 6-digit admin passcode to unlock UChat Control Center",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = onBlackSecondary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(28.dp))
@@ -265,9 +277,9 @@ fun AdminPasscodeScreen(
                         val filled = idx < enteredDigits.length
                         val dotColor by animateColorAsState(
                             targetValue = when {
-                                errorMessage != null -> MaterialTheme.colorScheme.error
+                                errorMessage != null -> errorRed
                                 filled -> primary
-                                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                else -> Color(0xFF4B525E)
                             },
                             animationSpec = spring(),
                             label = "pin_dot_$idx"
@@ -300,7 +312,7 @@ fun AdminPasscodeScreen(
                                 Text(
                                     text = "Verifying passcode...",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = onBlackSecondary
                                 )
                             }
                         }
@@ -308,7 +320,7 @@ fun AdminPasscodeScreen(
                             Text(
                                 text = errorMessage.orEmpty(),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error,
+                                color = errorRed,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.testTag("admin_passcode_error")
                             )
@@ -318,14 +330,14 @@ fun AdminPasscodeScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Lock,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = onBlackSecondary,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = "Protected numeric keypad only",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = onBlackSecondary
                                 )
                             }
                         }
@@ -382,8 +394,8 @@ fun AdminPasscodeScreen(
                                 text = "Clear",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (enteredDigits.isNotEmpty()) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                color = if (enteredDigits.isNotEmpty()) primary
+                                else onBlackSecondary.copy(alpha = 0.5f)
                             )
                         }
                     }
@@ -408,8 +420,8 @@ fun AdminPasscodeScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Backspace,
                                 contentDescription = "Delete last digit",
-                                tint = if (enteredDigits.isNotEmpty()) MaterialTheme.colorScheme.onBackground
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                tint = if (enteredDigits.isNotEmpty()) onBlackPrimary
+                                else onBlackSecondary.copy(alpha = 0.45f),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -428,14 +440,12 @@ private fun NumberPadKey(
     onClick: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 1.dp,
+        color = Color(0xFF141416),
         shape = CircleShape,
         modifier = Modifier
             .size(72.dp)
             .clip(CircleShape)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape)
+            .border(1.dp, Color(0xFF2B2C30), CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag)
     ) {
@@ -444,7 +454,7 @@ private fun NumberPadKey(
                 text = label,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = Color.White
             )
         }
     }
