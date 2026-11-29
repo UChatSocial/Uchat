@@ -88,6 +88,7 @@ import com.example.data.local.LocalMediaStore
 import com.example.data.local.UChatDatabase
 import com.example.data.model.MainTab
 import com.example.data.model.UiState
+import com.example.data.repository.AdminRepository
 import com.example.data.repository.CallRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
@@ -107,6 +108,8 @@ import com.example.service.UChatRealtimeService
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.screens.ActiveCallOverlay
+import com.example.ui.screens.AdminPanelScreen
+import com.example.ui.screens.AdminPasscodeScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallsTabScreen
 import com.example.ui.screens.ChannelDetailScreen
@@ -326,7 +329,8 @@ private fun AuthenticatedUChatApp(
                     callRepo = CallRepository(supabase, localCache),
                     linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase),
                     localCache = localCache,
-                    updateChecker = updateChecker
+                    updateChecker = updateChecker,
+                    adminRepo = AdminRepository(supabase)
                 )
             }
         }
@@ -356,6 +360,8 @@ private fun AuthenticatedUChatApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     var pendingAutoAcceptCallId by remember { mutableStateOf<String?>(null) }
     var sendingIncomingShare by remember { mutableStateOf(false) }
+    // 0 = normal app, 1 = piracy-proof 6-digit passcode prompt, 2 = 3-tab Admin Panel
+    var adminOverlayStage by remember { mutableStateOf(0) }
     var showStorageAccessDialog by remember {
         mutableStateOf(
             grantedStorageUri == null && !StorageAccessManager.hasPromptedOnce(context)
@@ -646,7 +652,8 @@ private fun AuthenticatedUChatApp(
                                         TabMasterContent(
                                             selectedTab = selectedTab,
                                             viewModel = viewModel,
-                                            onSignOut = { performSignOut(markOffline = true) }
+                                            onSignOut = { performSignOut(markOffline = true) },
+                                            onOpenAdminPanel = { adminOverlayStage = 1 }
                                         )
                                     }
                                     VerticalDivider(color = LocalUChatColors.current.divider)
@@ -775,10 +782,42 @@ private fun AuthenticatedUChatApp(
                                     TabPageContent(
                                         tab = UChatTabs[page].tab,
                                         viewModel = viewModel,
-                                        onSignOut = { performSignOut(markOffline = true) }
+                                        onSignOut = { performSignOut(markOffline = true) },
+                                        onOpenAdminPanel = { adminOverlayStage = 1 }
                                     )
                                 }
                             }
+                        }
+
+                        // Piracy-Proof Admin Passcode Screen (FLAG_SECURE + Numeric Pad Only)
+                        if (adminOverlayStage == 1) {
+                            AdminPasscodeScreen(
+                                onVerifyPasscode = { pin, callback ->
+                                    viewModel.verifyAdminPasscode(pin, callback)
+                                },
+                                onUnlocked = {
+                                    adminOverlayStage = 2
+                                },
+                                onCancel = {
+                                    adminOverlayStage = 0
+                                }
+                            )
+                        }
+
+                        // 3-Tab UChat Admin Panel (Dashboard, Service Channels, All Members)
+                        if (adminOverlayStage == 2) {
+                            AdminPanelScreen(
+                                viewModel = viewModel,
+                                snackbarHostState = snackbarHostState,
+                                onOpenChannelInApp = { channelId ->
+                                    adminOverlayStage = 0
+                                    viewModel.selectTab(MainTab.CHANNELS)
+                                    viewModel.openChannel(channelId)
+                                },
+                                onExitAdmin = {
+                                    adminOverlayStage = 0
+                                }
+                            )
                         }
 
                         // Direct Share Sheet Receiver Overlay (Send PDFs, images, text, MP3/FLAC/WAV, ZIP, PPT, DOC to anyone)
@@ -907,7 +946,8 @@ private fun AuthenticatedUChatApp(
 private fun TabPageContent(
     tab: MainTab,
     viewModel: UChatViewModel,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenAdminPanel: () -> Unit
 ) {
     when (tab) {
         MainTab.CHATS -> ChatsTabScreen(
@@ -921,7 +961,8 @@ private fun TabPageContent(
         MainTab.CALLS -> CallsTabScreen(viewModel = viewModel)
         MainTab.SETTINGS -> SettingsTabScreen(
             viewModel = viewModel,
-            onSignOut = onSignOut
+            onSignOut = onSignOut,
+            onOpenAdminPanel = onOpenAdminPanel
         )
     }
 }
@@ -930,13 +971,15 @@ private fun TabPageContent(
 private fun TabMasterContent(
     selectedTab: MainTab,
     viewModel: UChatViewModel,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenAdminPanel: () -> Unit
 ) {
     Crossfade(targetState = selectedTab, label = "uchat_tabs") { tab ->
         TabPageContent(
             tab = tab,
             viewModel = viewModel,
-            onSignOut = onSignOut
+            onSignOut = onSignOut,
+            onOpenAdminPanel = onOpenAdminPanel
         )
     }
 }

@@ -827,7 +827,23 @@ fun ChatDetailScreen(
                         .navigationBarsPadding()
                 ) {
                     HorizontalDivider(color = LocalUChatColors.current.divider)
-                    if (recState.recording || recState.previewReady) {
+                    if (myProfile?.isBlocked == true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("chat_admin_blocked_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Your account has been restricted by an administrator. You cannot send messages.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    } else if (recState.recording || recState.previewReady) {
                         VoiceRecorderComposerBar(
                             recState = recState,
                             playbackState = playState,

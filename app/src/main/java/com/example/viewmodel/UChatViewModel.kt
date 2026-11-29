@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.cache.LocalChatCache
+import com.example.data.model.AdminDashboardStats
+import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AppTimestamp
 import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
@@ -22,6 +24,7 @@ import com.example.data.model.MainTab
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
+import com.example.data.repository.AdminRepository
 import com.example.data.repository.CallRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
@@ -76,7 +79,8 @@ class UChatViewModel(
     private val callRepo: CallRepository,
     private val linkedDeviceRepo: LinkedDeviceRepository? = null,
     private val localCache: LocalChatCache? = null,
-    private val updateChecker: AppUpdateChecker? = null
+    private val updateChecker: AppUpdateChecker? = null,
+    private val adminRepo: AdminRepository? = null
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(MainTab.CHATS)
@@ -105,6 +109,15 @@ class UChatViewModel(
 
     private val _configuredUpdateRepo = MutableStateFlow(updateChecker?.getConfiguredRepo().orEmpty())
     val configuredUpdateRepo: StateFlow<String> = _configuredUpdateRepo.asStateFlow()
+
+    private val _adminDashboardStats = MutableStateFlow<UiState<AdminDashboardStats>>(UiState.Loading)
+    val adminDashboardStats: StateFlow<UiState<AdminDashboardStats>> = _adminDashboardStats.asStateFlow()
+
+    private val _adminMembersState = MutableStateFlow<UiState<List<AdminMemberRecord>>>(UiState.Loading)
+    val adminMembersState: StateFlow<UiState<List<AdminMemberRecord>>> = _adminMembersState.asStateFlow()
+
+    private val _adminActionBusy = MutableStateFlow(false)
+    val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
 
     private var updateDownloadJob: Job? = null
     private var pendingInstallRelease: AppReleaseInfo? = null
@@ -808,6 +821,10 @@ class UChatViewModel(
         forwarded: Boolean = false
     ) {
         val me = (myProfileState.value as? UiState.Success)?.data
+        if (me?.isBlocked == true) {
+            showStatus("Your account has been restricted by an administrator. You cannot send messages.")
+            return
+        }
         val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
         val cleanText = text.trim().take(4000)
         if (AttachmentPolicy.isBlockedVideoType(messageType = messageType, fileName = mediaName)) {
@@ -857,6 +874,11 @@ class UChatViewModel(
         onComplete: () -> Unit
     ) {
         val me = (myProfileState.value as? UiState.Success)?.data ?: run {
+            onComplete()
+            return
+        }
+        if (me.isBlocked) {
+            showStatus("Your account has been restricted by an administrator. You cannot send messages.")
             onComplete()
             return
         }
@@ -1362,6 +1384,94 @@ class UChatViewModel(
             callRepo.clearCallHistory(calls)
                 .onSuccess { showStatus("Call history cleared") }
                 .onFailure { showStatus(it.message ?: "Could not clear call history") }
+        }
+    }
+
+    // =========================================================================
+    // ADMIN PANEL ACTIONS (Verified server-side for @UChat admin account)
+    // =========================================================================
+
+    fun verifyAdminPasscode(passcode: String, onResult: (Result<Boolean>) -> Unit) {
+        val repo = adminRepo ?: run {
+            onResult(Result.failure(IllegalStateException("Admin service unavailable.")))
+            return
+        }
+        viewModelScope.launch {
+            val result = repo.verifyPasscode(passcode)
+            onResult(result)
+        }
+    }
+
+    fun refreshAdminData() {
+        val repo = adminRepo ?: return
+        viewModelScope.launch {
+            if (_adminDashboardStats.value !is UiState.Success) {
+                _adminDashboardStats.value = UiState.Loading
+            }
+            if (_adminMembersState.value !is UiState.Success) {
+                _adminMembersState.value = UiState.Loading
+            }
+            repo.fetchDashboardStats()
+                .onSuccess { _adminDashboardStats.value = UiState.Success(it) }
+                .onFailure { _adminDashboardStats.value = UiState.Error(it.message ?: "Unable to load admin stats.") }
+
+            repo.fetchAllMembers()
+                .onSuccess { _adminMembersState.value = UiState.Success(it) }
+                .onFailure { _adminMembersState.value = UiState.Error(it.message ?: "Unable to load members list.") }
+        }
+    }
+
+    fun adminSetUserBlocked(member: AdminMemberRecord, blocked: Boolean) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.setUserBlocked(member.userId, blocked)
+                .onSuccess {
+                    showStatus(
+                        if (blocked) "@${member.username} blocked from sending messages"
+                        else "@${member.username} unblocked"
+                    )
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to update user restriction") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminDeleteUser(member: AdminMemberRecord) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.deleteUserAccount(member.userId)
+                .onSuccess {
+                    showStatus("Account @${member.username} deleted permanently")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to delete user account") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminCreateServiceChannel(
+        name: String,
+        description: String,
+        avatarBase64: String?,
+        onCreated: (Channel) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.createOfficialServiceChannel(name, description, avatarBase64)
+                .onSuccess { channel ->
+                    showStatus("Official channel \"${channel.name}\" created & added to Channels")
+                    refreshAdminData()
+                    onCreated(channel)
+                }
+                .onFailure { showStatus(it.message ?: "Failed to create official channel") }
+            _adminActionBusy.value = false
         }
     }
 }

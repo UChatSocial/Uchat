@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -95,7 +96,9 @@ import com.example.media.StorageAccessManager
 import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.AppUpdateSection
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.OfficialVerifiedBlue
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.ThemeMode
@@ -108,7 +111,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsTabScreen(
     viewModel: UChatViewModel,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenAdminPanel: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -203,11 +207,17 @@ fun SettingsTabScreen(
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile?.displayName ?: "Loading...",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = profile?.displayName ?: "Loading...",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (profile?.isAdminAccount() == true) {
+                                Spacer(Modifier.width(6.dp))
+                                VerifiedBlueBadge(size = 18.dp, contentDescription = "Official UChat Admin")
+                            }
+                        }
                         Text(
                             text = "@${profile?.username ?: ""}",
                             style = MaterialTheme.typography.titleSmall,
@@ -221,6 +231,61 @@ fun SettingsTabScreen(
                         )
                     }
                     Icon(Icons.Filled.Edit, contentDescription = "Edit profile", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        // Admin Panel Entry (exclusively visible on the official @UChat admin account)
+        if (profile?.isAdminAccount() == true) {
+            item {
+                Surface(
+                    color = OfficialVerifiedBlue.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OfficialVerifiedBlue.copy(alpha = 0.36f), RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenAdminPanel)
+                        .testTag("settings_admin_panel_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = OfficialVerifiedBlue,
+                            shape = CircleShape,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                    contentDescription = "Open Admin Panel",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Admin Panel",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                VerifiedBlueBadge(size = 16.dp, contentDescription = "Admin protected")
+                            }
+                            Text(
+                                text = "Dashboard, Official Service Channels & All Members • Passcode protected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }

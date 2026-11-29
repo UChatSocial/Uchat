@@ -77,6 +77,7 @@ import com.example.media.MediaUtils
 import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
@@ -274,13 +275,23 @@ private fun ChannelRow(
         )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = channel.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = channel.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (channel.isVerified || channel.isOfficial) {
+                    Spacer(Modifier.width(5.dp))
+                    VerifiedBlueBadge(
+                        size = 18.dp,
+                        modifier = Modifier.testTag("channel_verified_badge_${channel.id}")
+                    )
+                }
+            }
             Text(
                 text = channel.lastPostText.ifBlank { channel.description.ifBlank { "${channel.followerCount} followers" } },
                 style = MaterialTheme.typography.bodySmall,
@@ -289,7 +300,11 @@ private fun ChannelRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${channel.followerCount} followers • by ${channel.ownerName}",
+                text = if (channel.isVerified || channel.isOfficial) {
+                    "${channel.followerCount} followers • Official Channel"
+                } else {
+                    "${channel.followerCount} followers • by ${channel.ownerName}"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -417,9 +432,29 @@ fun ChannelDetailScreen(
                                 }
                             )
                     ) {
-                        Text(channel.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = channel.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (channel.isVerified || channel.isOfficial) {
+                                Spacer(Modifier.width(5.dp))
+                                VerifiedBlueBadge(
+                                    size = 18.dp,
+                                    modifier = Modifier.testTag("channel_detail_verified_badge")
+                                )
+                            }
+                        }
                         Text(
-                            text = if (isOwner) "${channel.followerCount} followers • Admin" else "${channel.followerCount} followers",
+                            text = when {
+                                isOwner && (channel.isVerified || channel.isOfficial) -> "${channel.followerCount} followers • Official Admin"
+                                isOwner -> "${channel.followerCount} followers • Admin"
+                                channel.isVerified || channel.isOfficial -> "${channel.followerCount} followers • Official Channel"
+                                else -> "${channel.followerCount} followers"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )

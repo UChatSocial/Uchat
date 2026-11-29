@@ -439,6 +439,8 @@ class ProfileRepository(
             showAbout = obj.optBoolean("show_about", true),
             readReceipts = obj.optBoolean("read_receipts", true),
             discoverable = obj.optBoolean("discoverable", true),
+            isAdmin = obj.optBoolean("is_admin", false) || obj.optString("username_lower", "").equals("uchat", ignoreCase = true),
+            isBlocked = obj.optBoolean("is_blocked", false),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),
             updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
         )

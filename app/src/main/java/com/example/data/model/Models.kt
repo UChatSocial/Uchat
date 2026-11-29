@@ -69,9 +69,14 @@ data class UserProfile(
     val showAbout: Boolean = true,
     val readReceipts: Boolean = true,
     val discoverable: Boolean = true,
+    val isAdmin: Boolean = false,
+    val isBlocked: Boolean = false,
     val createdAt: AppTimestamp? = null,
     val updatedAt: AppTimestamp? = null
 ) {
+    fun isAdminAccount(): Boolean =
+        isAdmin || usernameLower.equals("uchat", ignoreCase = true) || username.equals("uchat", ignoreCase = true)
+
     fun isCurrentlyOnline(nowMillis: Long = System.currentTimeMillis()): Boolean {
         if (!online || !showOnline) return false
         val lastSeenMs = lastSeen?.toDate()?.time ?: return true
@@ -273,6 +278,8 @@ data class Channel(
     val avatarBase64: String? = null,
     val followerCount: Long = 1L,
     val discoverable: Boolean = true,
+    val isVerified: Boolean = false,
+    val isOfficial: Boolean = false,
     val lastPostText: String = "",
     val lastPostAt: AppTimestamp? = null,
     val createdAt: AppTimestamp? = null,
@@ -363,3 +370,37 @@ data class ScannedQrLink(
     val deviceName: String = "UChat Web Browser",
     val platform: String = "Web"
 )
+
+enum class AdminTab {
+    DASHBOARD, SERVICE_CHANNELS, ALL_MEMBERS
+}
+
+data class AdminDashboardStats(
+    val totalUsers: Long = 0L,
+    val activeUsers: Long = 0L,
+    val createdLast24h: Long = 0L,
+    val deactiveUsers: Long = 0L,
+    val blockedUsers: Long = 0L,
+    val officialChannels: Long = 0L
+)
+
+data class AdminMemberRecord(
+    val userId: String,
+    val username: String,
+    val usernameLower: String,
+    val displayName: String,
+    val about: String = "",
+    val avatarUrl: String? = null,
+    val online: Boolean = false,
+    val lastSeen: AppTimestamp? = null,
+    val isAdmin: Boolean = false,
+    val isBlocked: Boolean = false,
+    val createdAt: AppTimestamp? = null
+) {
+    fun isRecentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isBlocked) return false
+        if (online) return true
+        val seen = lastSeen?.epochMillis ?: return false
+        return (nowMs - seen) <= 7L * 24L * 60L * 60L * 1000L
+    }
+}

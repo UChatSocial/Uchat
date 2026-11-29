@@ -1071,4 +1071,478 @@ $fn$;
 grant execute on function public.uchat_push_history_sync_batch(uuid, int, int, jsonb) to anon, authenticated;
 grant execute on function public.uchat_pull_history_sync_batches() to anon, authenticated;
 grant execute on function public.uchat_ack_history_sync_batches(uuid[]) to anon, authenticated;
+
+-- ============================================================================
+-- ADMIN PANEL, VERIFIED SERVICE CHANNELS & USER MODERATION
+-- ============================================================================
+
+create extension if not exists pgcrypto;
+set search_path = public, extensions;
+
+alter table public.profiles add column if not exists is_admin boolean not null default false;
+alter table public.profiles add column if not exists is_blocked boolean not null default false;
+
+alter table public.channels add column if not exists is_verified boolean not null default false;
+alter table public.channels add column if not exists is_official boolean not null default false;
+
+alter table public.user_sessions add column if not exists admin_verified_until timestamptz;
+
+create table if not exists public.admin_config (
+  id text primary key,
+  passcode_hash text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.admin_config enable row level security;
+
+-- Seed bcrypt-hashed 6-digit admin passcode on server only (no direct table access via RLS)
+insert into public.admin_config (id, passcode_hash, updated_at)
+values ('default', crypt('565400', gen_salt('bf', 10)), now())
+on conflict (id) do update
+  set passcode_hash = excluded.passcode_hash,
+      updated_at = now();
+
+-- Seed official @UChat admin account idempotently
+do $seed_admin$
+declare
+  v_admin_uid text;
+  v_now timestamptz := now();
+begin
+  select user_id into v_admin_uid
+  from public.user_accounts
+  where username_lower = 'uchat'
+  limit 1;
+
+  if v_admin_uid is null then
+    select id into v_admin_uid
+    from public.profiles
+    where username_lower = 'uchat'
+    limit 1;
+  end if;
+
+  if v_admin_uid is null then
+    v_admin_uid := 'usr_uchat_admin';
+  end if;
+
+  insert into public.user_accounts (user_id, username_lower, password_hash, created_at)
+  values (v_admin_uid, 'uchat', crypt('@Pritam2009', gen_salt('bf', 10)), v_now)
+  on conflict (username_lower) do update
+    set password_hash = excluded.password_hash;
+
+  insert into public.profiles (
+    id, username, username_lower, display_name, display_name_lower,
+    about, online, last_seen, is_admin, is_blocked, discoverable, created_at, updated_at
+  ) values (
+    v_admin_uid, 'UChat', 'uchat', 'UChat', 'uchat',
+    'Official UChat Administration', false, v_now, true, false, true, v_now, v_now
+  )
+  on conflict (id) do update
+    set username = 'UChat',
+        username_lower = 'uchat',
+        display_name = coalesce(nullif(public.profiles.display_name, ''), 'UChat'),
+        display_name_lower = lower(coalesce(nullif(public.profiles.display_name, ''), 'UChat')),
+        is_admin = true,
+        is_blocked = false,
+        updated_at = v_now;
+
+  insert into public.user_settings (user_id, created_at, updated_at)
+  values (v_admin_uid, v_now, v_now)
+  on conflict (user_id) do nothing;
+end $seed_admin$;
+
+-- Helper checks for admin and blocked status
+create or replace function public.uchat_is_admin(p_uid text default public.uchat_uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = p_uid
+      and (p.is_admin = true or p.username_lower = 'uchat')
+  );
+$fn$;
+
+create or replace function public.uchat_is_user_blocked(p_uid text default public.uchat_uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = p_uid
+      and p.is_blocked = true
+  );
+$fn$;
+
+create or replace function public.uchat_require_verified_admin()
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_token text := nullif((nullif(current_setting('request.headers', true), '')::jsonb) ->> 'x-uchat-token', '');
+  v_verified_until timestamptz;
+begin
+  if v_uid is null or v_token is null then
+    raise exception 'Please sign in first.';
+  end if;
+  if not public.uchat_is_admin(v_uid) then
+    raise exception 'Admin privileges are required.';
+  end if;
+  select s.admin_verified_until into v_verified_until
+  from public.user_sessions s
+  where s.token_hash = encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex')
+    and s.user_id = v_uid
+    and s.expires_at > now()
+  limit 1;
+  if v_verified_until is null or v_verified_until <= now() then
+    raise exception 'Admin passcode verification required.';
+  end if;
+  return v_uid;
+end;
+$fn$;
+
+-- Protect admin/blocked columns on profiles from non-admin self-modification
+create or replace function public.uchat_protect_profile_admin_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+begin
+  if current_setting('uchat.bypass_admin_guard', true) = '1' then
+    return new;
+  end if;
+  if new.is_admin is distinct from old.is_admin then
+    new.is_admin := old.is_admin;
+  end if;
+  if new.is_blocked is distinct from old.is_blocked then
+    new.is_blocked := old.is_blocked;
+  end if;
+  return new;
+end;
+$fn$;
+
+drop trigger if exists trg_protect_profile_admin_fields on public.profiles;
+create trigger trg_protect_profile_admin_fields
+before update on public.profiles
+for each row execute function public.uchat_protect_profile_admin_fields();
+
+-- Protect official/verified flags on channels from forgery via standard REST inserts/updates
+create or replace function public.uchat_protect_channel_verified_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+begin
+  if current_setting('uchat.bypass_admin_guard', true) = '1' then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.is_verified := false;
+    new.is_official := false;
+  elsif tg_op = 'UPDATE' then
+    new.is_verified := old.is_verified;
+    new.is_official := old.is_official;
+  end if;
+  return new;
+end;
+$fn$;
+
+drop trigger if exists trg_protect_channel_verified_fields on public.channels;
+create trigger trg_protect_channel_verified_fields
+before insert or update on public.channels
+for each row execute function public.uchat_protect_channel_verified_fields();
+
+-- Enforce that blocked users CANNOT send messages to anyone
+drop policy if exists "messages_insert_member" on public.messages;
+create policy "messages_insert_member" on public.messages
+  for insert to anon, authenticated
+  with check (
+    public.uchat_uid() = sender_id
+    and public.uchat_uid() = any(member_uids)
+    and not public.uchat_is_user_blocked(public.uchat_uid())
+  );
+
+-- Verify 6-digit admin passcode server-side
+create or replace function public.uchat_admin_verify_passcode(p_passcode text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_token text := nullif((nullif(current_setting('request.headers', true), '')::jsonb) ->> 'x-uchat-token', '');
+  v_hash text;
+  v_clean text := trim(coalesce(p_passcode, ''));
+begin
+  if v_uid is null or v_token is null then
+    raise exception 'Please sign in first.';
+  end if;
+  if not public.uchat_is_admin(v_uid) then
+    raise exception 'Only the official @UChat admin account can access the Admin Panel.';
+  end if;
+  if v_clean !~ '^[0-9]{6}$' then
+    return false;
+  end if;
+
+  select passcode_hash into v_hash from public.admin_config where id = 'default' limit 1;
+  if v_hash is null or v_hash <> crypt(v_clean, v_hash) then
+    return false;
+  end if;
+
+  update public.user_sessions
+  set admin_verified_until = now() + interval '12 hours'
+  where token_hash = encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex')
+    and user_id = v_uid
+    and expires_at > now();
+
+  return true;
+end;
+$fn$;
+
+-- Dashboard analytics RPC
+create or replace function public.uchat_admin_dashboard_stats()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_total bigint := 0;
+  v_active bigint := 0;
+  v_last_24h bigint := 0;
+  v_blocked bigint := 0;
+  v_deactive bigint := 0;
+  v_official_channels bigint := 0;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select count(*) into v_total from public.profiles;
+
+  select count(*) into v_blocked
+  from public.profiles
+  where is_blocked = true;
+
+  select count(*) into v_last_24h
+  from public.profiles
+  where created_at >= now() - interval '24 hours';
+
+  select count(*) into v_active
+  from public.profiles p
+  where p.is_blocked = false
+    and (
+      p.online = true
+      or p.last_seen >= now() - interval '7 days'
+    );
+
+  v_deactive := greatest(0, v_total - v_active);
+
+  select count(*) into v_official_channels
+  from public.channels
+  where is_verified = true or is_official = true;
+
+  return jsonb_build_object(
+    'total_users', v_total,
+    'active_users', v_active,
+    'created_last_24h', v_last_24h,
+    'deactive_users', v_deactive,
+    'blocked_users', v_blocked,
+    'official_channels', v_official_channels
+  );
+end;
+$fn$;
+
+-- All Members list RPC
+create or replace function public.uchat_admin_list_members()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', p.id,
+        'username', p.username,
+        'username_lower', p.username_lower,
+        'display_name', p.display_name,
+        'about', p.about,
+        'avatar_url', p.avatar_url,
+        'online', p.online,
+        'last_seen', p.last_seen,
+        'is_admin', (p.is_admin or p.username_lower = 'uchat'),
+        'is_blocked', p.is_blocked,
+        'created_at', p.created_at
+      )
+      order by p.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.profiles p;
+
+  return v_result;
+end;
+$fn$;
+
+-- Block or unblock a user from sending messages
+create or replace function public.uchat_admin_set_user_blocked(p_target_user_id text, p_blocked boolean)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  if v_target = '' then
+    raise exception 'Target user ID is required.';
+  end if;
+  if v_target = v_admin_uid or public.uchat_is_admin(v_target) then
+    raise exception 'Cannot block the official admin account.';
+  end if;
+
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+  update public.profiles
+  set is_blocked = coalesce(p_blocked, false),
+      updated_at = now()
+  where id = v_target;
+
+  if not found then
+    raise exception 'User account not found.';
+  end if;
+  return true;
+end;
+$fn$;
+
+-- Permanently delete a user account and revoke all active sessions
+create or replace function public.uchat_admin_delete_user(p_target_user_id text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  if v_target = '' then
+    raise exception 'Target user ID is required.';
+  end if;
+  if v_target = v_admin_uid or public.uchat_is_admin(v_target) then
+    raise exception 'Cannot delete the official admin account.';
+  end if;
+
+  delete from public.history_sync_batches where user_id = v_target;
+  delete from public.qr_link_requests where approved_user_id = v_target;
+  delete from public.user_sessions where user_id = v_target;
+  delete from public.contacts where owner_id = v_target or contact_uid = v_target;
+  delete from public.blocked_users where owner_id = v_target or blocked_uid = v_target;
+  delete from public.chat_prefs where owner_id = v_target;
+  delete from public.followed_channels where owner_id = v_target;
+  delete from public.user_settings where user_id = v_target;
+  delete from public.reports where reporter_id = v_target or target_uid = v_target;
+  delete from public.profiles where id = v_target;
+  delete from public.user_accounts where user_id = v_target;
+
+  return true;
+end;
+$fn$;
+
+-- Create an official verified service channel directly added to admin's Channels page
+create or replace function public.uchat_admin_create_service_channel(
+  p_name text,
+  p_description text default '',
+  p_avatar_url text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_admin_name text;
+  v_clean_name text := trim(coalesce(p_name, ''));
+  v_clean_desc text := left(trim(coalesce(p_description, '')), 300);
+  v_clean_avatar text := nullif(trim(coalesce(p_avatar_url, '')), '');
+  v_now timestamptz := now();
+  v_row public.channels%rowtype;
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  if v_clean_name = '' then
+    raise exception 'Service channel name is required.';
+  end if;
+  v_clean_name := left(v_clean_name, 80);
+
+  select coalesce(nullif(display_name, ''), username, 'UChat') into v_admin_name
+  from public.profiles
+  where id = v_admin_uid
+  limit 1;
+
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+  insert into public.channels (
+    name, description, owner_id, owner_name, avatar_url,
+    follower_count, discoverable, is_verified, is_official,
+    last_post_text, created_at, updated_at
+  ) values (
+    v_clean_name, v_clean_desc, v_admin_uid, coalesce(v_admin_name, 'UChat'), v_clean_avatar,
+    1, true, true, true,
+    '', v_now, v_now
+  )
+  returning * into v_row;
+
+  insert into public.followed_channels (owner_id, channel_id, channel_name, created_at)
+  values (v_admin_uid, v_row.id, v_clean_name, v_now)
+  on conflict (owner_id, channel_id) do nothing;
+
+  return jsonb_build_object(
+    'id', v_row.id,
+    'name', v_row.name,
+    'description', v_row.description,
+    'owner_id', v_row.owner_id,
+    'owner_name', v_row.owner_name,
+    'avatar_url', v_row.avatar_url,
+    'follower_count', v_row.follower_count,
+    'discoverable', v_row.discoverable,
+    'is_verified', v_row.is_verified,
+    'is_official', v_row.is_official,
+    'last_post_text', v_row.last_post_text,
+    'last_post_at', v_row.last_post_at,
+    'created_at', v_row.created_at,
+    'updated_at', v_row.updated_at
+  );
+end;
+$fn$;
+
+grant execute on function public.uchat_is_admin(text) to anon, authenticated;
+grant execute on function public.uchat_is_user_blocked(text) to anon, authenticated;
+grant execute on function public.uchat_admin_verify_passcode(text) to anon, authenticated;
+grant execute on function public.uchat_admin_dashboard_stats() to anon, authenticated;
+grant execute on function public.uchat_admin_list_members() to anon, authenticated;
+grant execute on function public.uchat_admin_set_user_blocked(text, boolean) to anon, authenticated;
+grant execute on function public.uchat_admin_delete_user(text) to anon, authenticated;
+grant execute on function public.uchat_admin_create_service_channel(text, text, text) to anon, authenticated;
+
 notify pgrst, 'reload schema';

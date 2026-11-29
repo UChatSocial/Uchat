@@ -282,6 +282,8 @@ class ChannelRepository(
             avatarBase64 = optNullableString(obj, "avatar_url"),
             followerCount = obj.optLong("follower_count", 1L),
             discoverable = obj.optBoolean("discoverable", true),
+            isVerified = obj.optBoolean("is_verified", false),
+            isOfficial = obj.optBoolean("is_official", false),
             lastPostText = obj.optString("last_post_text", ""),
             lastPostAt = AppTimestamp.parseIso(optNullableString(obj, "last_post_at")),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),

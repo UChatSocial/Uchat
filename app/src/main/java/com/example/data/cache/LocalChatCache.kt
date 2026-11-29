@@ -269,6 +269,8 @@ class LocalChatCache(private val appContext: Context) {
         put("showAbout", p.showAbout)
         put("readReceipts", p.readReceipts)
         put("discoverable", p.discoverable)
+        put("isAdmin", p.isAdmin)
+        put("isBlocked", p.isBlocked)
         p.createdAt?.epochMillis?.let { put("createdAt", it) }
         p.updatedAt?.epochMillis?.let { put("updatedAt", it) }
     }
@@ -289,6 +291,8 @@ class LocalChatCache(private val appContext: Context) {
         showAbout = o.optBoolean("showAbout", true),
         readReceipts = o.optBoolean("readReceipts", true),
         discoverable = o.optBoolean("discoverable", true),
+        isAdmin = o.optBoolean("isAdmin", false),
+        isBlocked = o.optBoolean("isBlocked", false),
         createdAt = if (o.has("createdAt") && !o.isNull("createdAt")) AppTimestamp(o.optLong("createdAt")) else null,
         updatedAt = if (o.has("updatedAt") && !o.isNull("updatedAt")) AppTimestamp(o.optLong("updatedAt")) else null
     )
@@ -482,6 +486,8 @@ class LocalChatCache(private val appContext: Context) {
         trimMediaForDisk(c.avatarBase64, forDisk)?.let { put("avatarBase64", it) }
         put("followerCount", c.followerCount)
         put("discoverable", c.discoverable)
+        put("isVerified", c.isVerified)
+        put("isOfficial", c.isOfficial)
         put("lastPostText", c.lastPostText)
         c.lastPostAt?.epochMillis?.let { put("lastPostAt", it) }
         c.createdAt?.epochMillis?.let { put("createdAt", it) }
@@ -497,6 +503,8 @@ class LocalChatCache(private val appContext: Context) {
         avatarBase64 = optNullableString(o, "avatarBase64"),
         followerCount = o.optLong("followerCount", 1L),
         discoverable = o.optBoolean("discoverable", true),
+        isVerified = o.optBoolean("isVerified", false),
+        isOfficial = o.optBoolean("isOfficial", false),
         lastPostText = o.optString("lastPostText", ""),
         lastPostAt = if (o.has("lastPostAt") && !o.isNull("lastPostAt")) AppTimestamp(o.optLong("lastPostAt")) else null,
         createdAt = if (o.has("createdAt") && !o.isNull("createdAt")) AppTimestamp(o.optLong("createdAt")) else null,

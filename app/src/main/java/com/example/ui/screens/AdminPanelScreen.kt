@@ -1,0 +1,1113 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AdminDashboardStats
+import com.example.data.model.AdminMemberRecord
+import com.example.data.model.AdminTab
+import com.example.data.model.Channel
+import com.example.data.model.UiState
+import com.example.media.MediaUtils
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.OfficialVerifiedBlue
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBlueBadge
+import com.example.ui.components.formatTimestampShort
+import com.example.ui.theme.LocalUChatColors
+import com.example.viewmodel.UChatViewModel
+import kotlinx.coroutines.launch
+
+private data class AdminTabSpec(
+    val tab: AdminTab,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+private val AdminTabs = listOf(
+    AdminTabSpec(AdminTab.DASHBOARD, "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    AdminTabSpec(AdminTab.SERVICE_CHANNELS, "Service Channels", Icons.Filled.Verified, Icons.Outlined.Verified),
+    AdminTabSpec(AdminTab.ALL_MEMBERS, "All Members", Icons.Filled.Group, Icons.Outlined.Group)
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdminPanelScreen(
+    viewModel: UChatViewModel,
+    snackbarHostState: SnackbarHostState,
+    onOpenChannelInApp: (String) -> Unit,
+    onExitAdmin: () -> Unit
+) {
+    BackHandler(onBack = onExitAdmin)
+
+    var selectedTab by remember { mutableStateOf(AdminTab.DASHBOARD) }
+    var showCreateServiceChannelSheet by remember { mutableStateOf(false) }
+
+    val statsState by viewModel.adminDashboardStats.collectAsStateWithLifecycle()
+    val membersState by viewModel.adminMembersState.collectAsStateWithLifecycle()
+    val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
+    val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshAdminData()
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                Column(modifier = Modifier.statusBarsPadding()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onExitAdmin,
+                            modifier = Modifier.testTag("admin_exit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Exit Admin Panel"
+                            )
+                        }
+                        Surface(
+                            color = OfficialVerifiedBlue.copy(alpha = 0.14f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = OfficialVerifiedBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "UChat Admin Panel",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when (selectedTab) {
+                                    AdminTab.DASHBOARD -> "Live platform overview"
+                                    AdminTab.SERVICE_CHANNELS -> "Official verified channels"
+                                    AdminTab.ALL_MEMBERS -> "User moderation & accounts"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.refreshAdminData() },
+                            modifier = Modifier.testTag("admin_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh admin data",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = LocalUChatColors.current.divider)
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                windowInsets = WindowInsets.navigationBars
+            ) {
+                AdminTabs.forEach { spec ->
+                    val selected = selectedTab == spec.tab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { selectedTab = spec.tab },
+                        icon = {
+                            Icon(
+                                imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                contentDescription = spec.label
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = spec.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier.testTag("admin_bottom_nav_${spec.tab.name.lowercase()}")
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            if (selectedTab == AdminTab.SERVICE_CHANNELS) {
+                FloatingActionButton(
+                    onClick = { showCreateServiceChannelSheet = true },
+                    containerColor = OfficialVerifiedBlue,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.testTag("admin_create_service_channel_fab")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Create official channel")
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .testTag("admin_panel_content")
+        ) {
+            when (selectedTab) {
+                AdminTab.DASHBOARD -> AdminDashboardPage(
+                    statsState = statsState,
+                    onRetry = { viewModel.refreshAdminData() },
+                    onNavigateTab = { selectedTab = it }
+                )
+                AdminTab.SERVICE_CHANNELS -> AdminServiceChannelsPage(
+                    channelsState = channelsState,
+                    adminUid = viewModel.currentUserId,
+                    onCreateOfficialChannel = { showCreateServiceChannelSheet = true },
+                    onOpenChannel = onOpenChannelInApp
+                )
+                AdminTab.ALL_MEMBERS -> AdminAllMembersPage(
+                    membersState = membersState,
+                    busy = busy,
+                    onRetry = { viewModel.refreshAdminData() },
+                    onToggleBlock = { member, blocked ->
+                        viewModel.adminSetUserBlocked(member, blocked)
+                    },
+                    onDeleteMember = { member ->
+                        viewModel.adminDeleteUser(member)
+                    }
+                )
+            }
+        }
+    }
+
+    if (showCreateServiceChannelSheet) {
+        CreateServiceChannelSheet(
+            busy = busy,
+            onDismiss = { if (!busy) showCreateServiceChannelSheet = false },
+            onCreate = { name, desc, avatar ->
+                viewModel.adminCreateServiceChannel(name, desc, avatar) { created ->
+                    showCreateServiceChannelSheet = false
+                    if (created.id.isNotBlank()) {
+                        onOpenChannelInApp(created.id)
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminDashboardPage(
+    statsState: UiState<AdminDashboardStats>,
+    onRetry: () -> Unit,
+    onNavigateTab: (AdminTab) -> Unit
+) {
+    when (statsState) {
+        is UiState.Loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        is UiState.Error -> {
+            EmptyStateCard(
+                icon = Icons.Filled.Dashboard,
+                title = "Dashboard unavailable",
+                body = statsState.message,
+                action = {
+                    Button(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                        Text("Retry")
+                    }
+                }
+            )
+        }
+        is UiState.Success -> {
+            val s = statsState.data
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "@UChat Control Center",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    VerifiedBlueBadge(size = 18.dp)
+                                }
+                                Text(
+                                    text = "Real-time account analytics, verified channels & moderation",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2x2 Metrics Grid
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AdminMetricCard(
+                            title = "Total Users",
+                            value = s.totalUsers.toString(),
+                            subtitle = "All registered accounts",
+                            icon = Icons.Filled.Group,
+                            accent = Color(0xFF1D9BF0),
+                            modifier = Modifier.weight(1f).testTag("admin_metric_total_users")
+                        )
+                        AdminMetricCard(
+                            title = "Active Users",
+                            value = s.activeUsers.toString(),
+                            subtitle = "Active in last 7 days",
+                            icon = Icons.Filled.CheckCircle,
+                            accent = Color(0xFF25D366),
+                            modifier = Modifier.weight(1f).testTag("admin_metric_active_users")
+                        )
+                    }
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AdminMetricCard(
+                            title = "Last 24 Hours",
+                            value = s.createdLast24h.toString(),
+                            subtitle = "New accounts created",
+                            icon = Icons.Filled.PersonAdd,
+                            accent = Color(0xFF7C4DFF),
+                            modifier = Modifier.weight(1f).testTag("admin_metric_last_24h")
+                        )
+                        AdminMetricCard(
+                            title = "Deactive Users",
+                            value = s.deactiveUsers.toString(),
+                            subtitle = "${s.blockedUsers} blocked • inactive",
+                            icon = Icons.Filled.PersonOff,
+                            accent = Color(0xFFFF7043),
+                            modifier = Modifier.weight(1f).testTag("admin_metric_deactive_users")
+                        )
+                    }
+                }
+
+                // Quick Navigation Summary Card
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Quick Actions",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onNavigateTab(AdminTab.SERVICE_CHANNELS) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    VerifiedBlueBadge(size = 16.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("${s.officialChannels} Official", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { onNavigateTab(AdminTab.ALL_MEMBERS) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Manage Users", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminMetricCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Surface(
+                color = accent.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminServiceChannelsPage(
+    channelsState: UiState<List<Channel>>,
+    adminUid: String,
+    onCreateOfficialChannel: () -> Unit,
+    onOpenChannel: (String) -> Unit
+) {
+    when (channelsState) {
+        is UiState.Loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        is UiState.Error -> {
+            EmptyStateCard(Icons.Filled.Campaign, "Unable to load channels", channelsState.message)
+        }
+        is UiState.Success -> {
+            val officialChannels = remember(channelsState.data, adminUid) {
+                channelsState.data.filter { it.isVerified || it.isOfficial }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Surface(
+                        color = OfficialVerifiedBlue.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OfficialVerifiedBlue.copy(alpha = 0.3f), RoundedCornerShape(20.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                VerifiedBlueBadge(size = 22.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Official Service Channels",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Channels created here receive a blue verification badge and are added straight to your Channels page so you can broadcast text, images, and channel profile photos.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = onCreateOfficialChannel,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OfficialVerifiedBlue,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("admin_create_official_channel_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Create Official Verified Channel", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (officialChannels.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Filled.Verified,
+                            title = "No official service channels yet",
+                            body = "Tap \"Create Official Verified Channel\" above to launch your first blue-badge UChat channel."
+                        )
+                    }
+                } else {
+                    items(officialChannels, key = { it.id }) { ch ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                                .clickable { onOpenChannel(ch.id) }
+                                .testTag("admin_service_channel_${ch.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                UserAvatar(
+                                    name = ch.name,
+                                    avatarBase64 = ch.avatarBase64,
+                                    size = 52.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = ch.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        VerifiedBlueBadge(size = 18.dp)
+                                    }
+                                    Text(
+                                        text = ch.lastPostText.ifBlank { ch.description.ifBlank { "Official UChat channel" } },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${ch.followerCount} followers • Tap to upload",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OfficialVerifiedBlue
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = { onOpenChannel(ch.id) },
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open channel",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Open", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class MemberFilter { ALL, ACTIVE, BLOCKED }
+
+@Composable
+private fun AdminAllMembersPage(
+    membersState: UiState<List<AdminMemberRecord>>,
+    busy: Boolean,
+    onRetry: () -> Unit,
+    onToggleBlock: (AdminMemberRecord, Boolean) -> Unit,
+    onDeleteMember: (AdminMemberRecord) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(MemberFilter.ALL) }
+    var pendingDeleteMember by remember { mutableStateOf<AdminMemberRecord?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search accounts by name or @username") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotBlank()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("admin_members_search_input")
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = filter == MemberFilter.ALL,
+                onClick = { filter = MemberFilter.ALL },
+                label = { Text("All") }
+            )
+            FilterChip(
+                selected = filter == MemberFilter.ACTIVE,
+                onClick = { filter = MemberFilter.ACTIVE },
+                label = { Text("Active") }
+            )
+            FilterChip(
+                selected = filter == MemberFilter.BLOCKED,
+                onClick = { filter = MemberFilter.BLOCKED },
+                label = { Text("Blocked") }
+            )
+        }
+
+        when (membersState) {
+            is UiState.Loading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            is UiState.Error -> {
+                EmptyStateCard(
+                    icon = Icons.Filled.Group,
+                    title = "Unable to load members",
+                    body = membersState.message,
+                    action = {
+                        Button(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                            Text("Retry")
+                        }
+                    }
+                )
+            }
+            is UiState.Success -> {
+                val q = searchQuery.trim().lowercase().removePrefix("@")
+                val filtered = remember(membersState.data, q, filter) {
+                    membersState.data.filter { m ->
+                        val matchesQuery = q.isBlank() ||
+                            m.displayName.lowercase().contains(q) ||
+                            m.usernameLower.contains(q)
+                        val matchesFilter = when (filter) {
+                            MemberFilter.ALL -> true
+                            MemberFilter.ACTIVE -> m.isRecentlyActive()
+                            MemberFilter.BLOCKED -> m.isBlocked
+                        }
+                        matchesQuery && matchesFilter
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    EmptyStateCard(
+                        icon = Icons.Filled.Group,
+                        title = "No matching members",
+                        body = "Try adjusting your search or filter."
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = "${filtered.size} account(s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                        items(filtered, key = { it.userId }) { member ->
+                            AdminMemberCard(
+                                member = member,
+                                busy = busy,
+                                onToggleBlock = { onToggleBlock(member, !member.isBlocked) },
+                                onRequestDelete = { pendingDeleteMember = member }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeleteMember?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMember = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete @${target.username}?") },
+            text = {
+                Text(
+                    text = "This permanently deletes ${target.displayName}'s account, active sessions, profile, and settings. This action cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteMember = null
+                        onDeleteMember(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("admin_confirm_delete_member")
+                ) {
+                    Text("Delete Account")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMember = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminMemberCard(
+    member: AdminMemberRecord,
+    busy: Boolean,
+    onToggleBlock: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .testTag("admin_member_card_${member.userId}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                UserAvatar(
+                    name = member.displayName.ifBlank { member.username },
+                    avatarBase64 = member.avatarUrl,
+                    size = 46.dp,
+                    online = member.online && !member.isBlocked,
+                    showOfflineDot = true
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = member.displayName.ifBlank { member.username },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (member.isAdmin) {
+                            Spacer(Modifier.width(5.dp))
+                            VerifiedBlueBadge(size = 16.dp, contentDescription = "Admin account")
+                        }
+                    }
+                    Text(
+                        text = "@${member.username} • Joined ${formatTimestampShort(member.createdAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Status pill
+                val (pillText, pillColor) = when {
+                    member.isAdmin -> "Admin" to OfficialVerifiedBlue
+                    member.isBlocked -> "Blocked" to MaterialTheme.colorScheme.error
+                    member.isRecentlyActive() -> "Active" to Color(0xFF25D366)
+                    else -> "Deactive" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    color = pillColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pillColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (!member.isAdmin) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onToggleBlock,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("admin_block_btn_${member.userId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = null,
+                            tint = if (member.isBlocked) MaterialTheme.colorScheme.primary else Color(0xFFFF7043),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (member.isBlocked) "Unblock" else "Block",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (member.isBlocked) MaterialTheme.colorScheme.primary else Color(0xFFFF7043)
+                        )
+                    }
+                    Button(
+                        onClick = onRequestDelete,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("admin_delete_btn_${member.userId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateServiceChannelSheet(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String?) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var avatarBase64 by remember { mutableStateOf<String?>(null) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                avatarBase64 = MediaUtils.compressUriToBase64(context, uri, 320, 140_000)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Create Official Channel", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.width(8.dp))
+                VerifiedBlueBadge(size = 22.dp)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Includes official blue verification badge and opens on your Channels page.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .clickable(onClickLabel = "Upload official channel photo") {
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .testTag("admin_channel_avatar_picker")
+                    ) {
+                        UserAvatar(name = name.ifBlank { "U" }, avatarBase64 = avatarBase64, size = 62.dp)
+                        Surface(
+                            color = OfficialVerifiedBlue,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(22.dp)
+                                .border(1.5.dp, MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Add channel photo",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (avatarBase64 == null) "Add photo" else "Change",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OfficialVerifiedBlue
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(80) },
+                    label = { Text("Official channel name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("admin_channel_name_input")
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it.take(300) },
+                label = { Text("Channel description") },
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_channel_desc_input")
+            )
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = { onCreate(name, description, avatarBase64) },
+                enabled = name.isNotBlank() && !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OfficialVerifiedBlue,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("admin_channel_submit_button")
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Text("Create Verified Service Channel", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
