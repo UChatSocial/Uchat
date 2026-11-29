@@ -103,8 +103,12 @@ import com.example.media.WebRtcCallState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WebRtcVideoRenderer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatTimestampShort
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.delay
@@ -161,6 +165,9 @@ fun CallsTabScreen(
         }
     }
 
+    val strings = LocalAppStrings.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (inSelectionMode) {
@@ -171,7 +178,7 @@ fun CallsTabScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 8.dp),
+                            .padding(start = 8.dp, end = 8.dp, top = statusBarTop + 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -222,11 +229,11 @@ fun CallsTabScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+                        .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Calls", style = MaterialTheme.typography.headlineMedium)
+                    Text(strings.tabCalls, style = MaterialTheme.typography.headlineMedium)
                     IconButton(
                         onClick = { confirmClearHistory = true },
                         modifier = Modifier.testTag("calls_clear_history_button")

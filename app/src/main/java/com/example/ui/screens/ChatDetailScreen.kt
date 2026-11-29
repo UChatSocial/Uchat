@@ -138,6 +138,7 @@ import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
 import com.example.ui.components.UChatAnimatedEmojiPacks
@@ -148,6 +149,7 @@ import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.formatTime12Hour
+import com.example.ui.theme.UChatUiPreferences
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
@@ -672,17 +674,11 @@ fun ChatDetailScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(
-                        if (settings.wallpaperStyle == "doodle") {
-                            LocalUChatColors.current.chatCanvasBackground
-                        } else {
-                            MaterialTheme.colorScheme.background
-                        }
-                    )
             ) {
-                if (settings.wallpaperStyle == "doodle") {
-                    ChatDoodleBackground(modifier = Modifier.fillMaxSize())
-                }
+                ChatDoodleBackground(
+                    wallpaperStyle = settings.wallpaperStyle,
+                    modifier = Modifier.fillMaxSize()
+                )
                 when (messagesState) {
                     is UiState.Loading -> {
                         CircularProgressIndicator(
@@ -1119,6 +1115,7 @@ fun ChatDetailScreen(
                 }
             }
         }
+        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     // Attachment Picker Sheet
@@ -1529,11 +1526,13 @@ private fun MessageBubbleItem(
     } else {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
     }
+    val cornerRadiusDp by UChatUiPreferences.bubbleCornerDp.collectAsStateWithLifecycle()
+    val tailCorner = (cornerRadiusDp / 4).coerceIn(3, 6).dp
     val bubbleShape = RoundedCornerShape(
-        topStart = 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (isMine) 20.dp else 5.dp,
-        bottomEnd = if (isMine) 5.dp else 20.dp
+        topStart = cornerRadiusDp.dp,
+        topEnd = cornerRadiusDp.dp,
+        bottomStart = if (isMine) cornerRadiusDp.dp else tailCorner,
+        bottomEnd = if (isMine) tailCorner else cornerRadiusDp.dp
     )
 
     val resolvedSticker = remember(message.messageType, message.text, message.deleted) {

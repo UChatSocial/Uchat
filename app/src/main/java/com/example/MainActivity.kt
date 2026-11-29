@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -105,8 +106,14 @@ import com.example.media.NotificationHelper
 import com.example.media.StorageAccessManager
 import com.example.service.UChatAppVisibility
 import com.example.service.UChatRealtimeService
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.CircleShape
+import com.example.data.supabase.UChatSession
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Ps5WelcomeOverlay
+import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AdminPasscodeScreen
@@ -120,9 +127,12 @@ import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.screens.ShareTargetPickerScreen
 import com.example.ui.theme.AppIconManager
+import com.example.ui.theme.AppLanguageManager
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatTheme
+import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
@@ -157,6 +167,8 @@ class MainActivity : ComponentActivity() {
         ThemeModeManager.initialize(this)
         AppIconManager.initialize(this)
         StorageAccessManager.initialize(this)
+        UChatUiPreferences.init(this)
+        AppLanguageManager.init(this)
         NotificationHelper.ensureChannels(this)
         captureIncomingIntent(intent)
         setContent {
@@ -212,16 +224,20 @@ fun UChatAppRoot(
     val supabase = remember(authManager) { SupabaseClient(authManager) }
 
     val session by authManager.session.collectAsStateWithLifecycle()
+    val savedAccounts by authManager.savedAccounts.collectAsStateWithLifecycle()
     val initializing by authManager.initializing.collectAsStateWithLifecycle()
+    val rootScope = rememberCoroutineScope()
     var sawLoggedOutState by remember { mutableStateOf(false) }
     var showWelcomeOverlay by remember { mutableStateOf(false) }
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
+    var showAddAccountOverlay by remember { mutableStateOf(false) }
 
     LaunchedEffect(initializing, session) {
         if (!initializing) {
             if (session == null) {
                 sawLoggedOutState = true
                 showWelcomeOverlay = false
+                showAddAccountOverlay = false
             } else if (sawLoggedOutState) {
                 sawLoggedOutState = false
                 showWelcomeOverlay = true
@@ -240,16 +256,19 @@ fun UChatAppRoot(
         }
     } else if (session == null) {
         UChatTheme {
-            AuthScreen(
-                authManager = authManager,
-                onAuthSuccess = { isNew ->
-                    welcomeIsNewAccount = isNew
-                    showWelcomeOverlay = true
-                },
-                onAuthModeChanged = { isSignUp ->
-                    welcomeIsNewAccount = isSignUp
-                }
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                AuthScreen(
+                    authManager = authManager,
+                    onAuthSuccess = { isNew ->
+                        welcomeIsNewAccount = isNew
+                        showWelcomeOverlay = true
+                    },
+                    onAuthModeChanged = { isSignUp ->
+                        welcomeIsNewAccount = isSignUp
+                    }
+                )
+                StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+            }
         }
     } else {
         val activeSession = session!!
@@ -260,11 +279,54 @@ fun UChatAppRoot(
                     suggestedDisplayName = activeSession.displayName,
                     suggestedUsername = activeSession.username,
                     supabase = supabase,
+                    savedAccounts = savedAccounts,
+                    onSwitchAccount = { target ->
+                        rootScope.launch {
+                            authManager.switchAccount(target)
+                        }
+                    },
+                    onAddAccount = { showAddAccountOverlay = true },
                     pendingIntentFlow = pendingIntentFlow,
                     onConsumePendingIntent = onConsumePendingIntent,
                     pendingShareFlow = pendingShareFlow,
                     onConsumePendingShare = onConsumePendingShare
                 )
+            }
+            if (showAddAccountOverlay) {
+                UChatTheme {
+                    BackHandler { showAddAccountOverlay = false }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AuthScreen(
+                            authManager = authManager,
+                            onAuthSuccess = { isNew ->
+                                showAddAccountOverlay = false
+                                welcomeIsNewAccount = isNew
+                                showWelcomeOverlay = true
+                            },
+                            onAuthModeChanged = { isSignUp ->
+                                welcomeIsNewAccount = isSignUp
+                            }
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(14.dp)
+                                .size(42.dp)
+                        ) {
+                            IconButton(onClick = { showAddAccountOverlay = false }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel add account",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+                    }
+                }
             }
             if (showWelcomeOverlay) {
                 UChatTheme {
@@ -300,6 +362,9 @@ private fun AuthenticatedUChatApp(
     suggestedDisplayName: String,
     suggestedUsername: String,
     supabase: SupabaseClient,
+    savedAccounts: List<UChatSession>,
+    onSwitchAccount: (UChatSession) -> Unit,
+    onAddAccount: () -> Unit,
     pendingIntentFlow: StateFlow<Intent?>,
     onConsumePendingIntent: () -> Unit,
     pendingShareFlow: StateFlow<IncomingSharePayload?>,
@@ -579,6 +644,15 @@ private fun AuthenticatedUChatApp(
                     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val isExpanded = maxWidth >= 700.dp
 
+                        val appStrings = LocalAppStrings.current
+                        val isDark = LocalUChatColors.current.isDarkTheme
+                        fun localizedTabLabel(tab: MainTab): String = when (tab) {
+                            MainTab.CHATS -> appStrings.tabChats
+                            MainTab.CHANNELS -> appStrings.tabChannels
+                            MainTab.CALLS -> appStrings.tabCalls
+                            MainTab.SETTINGS -> appStrings.tabSettings
+                        }
+
                         if (!isExpanded && activeConversation != null) {
                             // Full-screen Chat Detail on compact mobile
                             ChatDetailScreen(
@@ -600,91 +674,95 @@ private fun AuthenticatedUChatApp(
                             // Tablet / Foldable Expanded Adaptive Layout: NavigationRail + List-Detail
                             Scaffold(
                                 containerColor = MaterialTheme.colorScheme.background,
-                                snackbarHost = { SnackbarHost(snackbarHostState) }
+                                snackbarHost = { SnackbarHost(snackbarHostState) },
+                                contentWindowInsets = WindowInsets(0, 0, 0, 0)
                             ) { innerPadding ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(innerPadding)
-                                        .statusBarsPadding()
-                                ) {
-                                    NavigationRail(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.onSurface
-                                    ) {
-                                        UChatTabs.forEach { spec ->
-                                            val selected = selectedTab == spec.tab
-                                            NavigationRailItem(
-                                                selected = selected,
-                                                onClick = { viewModel.selectTab(spec.tab) },
-                                                icon = {
-                                                    val showDot = spec.tab == MainTab.SETTINGS && hasAppUpdate
-                                                    BadgedBox(
-                                                        badge = {
-                                                            if (showDot) {
-                                                                Badge(
-                                                                    containerColor = MaterialTheme.colorScheme.primary,
-                                                                    modifier = Modifier.size(8.dp)
-                                                                )
+                                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        NavigationRail(
+                                            containerColor = if (isDark) Color(0xFF0E121A).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.88f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.statusBarsPadding()
+                                        ) {
+                                            UChatTabs.forEach { spec ->
+                                                val selected = selectedTab == spec.tab
+                                                val tabLabel = localizedTabLabel(spec.tab)
+                                                NavigationRailItem(
+                                                    selected = selected,
+                                                    onClick = { viewModel.selectTab(spec.tab) },
+                                                    icon = {
+                                                        val showDot = spec.tab == MainTab.SETTINGS && hasAppUpdate
+                                                        BadgedBox(
+                                                            badge = {
+                                                                if (showDot) {
+                                                                    Badge(
+                                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                                        modifier = Modifier.size(8.dp)
+                                                                    )
+                                                                }
                                                             }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                                                contentDescription = tabLabel
+                                                            )
                                                         }
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
-                                                            contentDescription = spec.label
-                                                        )
-                                                    }
-                                                },
-                                                label = { Text(spec.label) },
-                                                colors = NavigationRailItemDefaults.colors(
-                                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                                ),
-                                                modifier = Modifier.testTag("nav_rail_${spec.tab.name.lowercase()}")
+                                                    },
+                                                    label = { Text(tabLabel) },
+                                                    colors = NavigationRailItemDefaults.colors(
+                                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    ),
+                                                    modifier = Modifier.testTag("nav_rail_${spec.tab.name.lowercase()}")
+                                                )
+                                            }
+                                        }
+                                        VerticalDivider(color = LocalUChatColors.current.divider)
+                                        Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
+                                            TabMasterContent(
+                                                selectedTab = selectedTab,
+                                                viewModel = viewModel,
+                                                onSignOut = { performSignOut(markOffline = true) },
+                                                onOpenAdminPanel = { adminOverlayStage = 1 },
+                                                savedAccounts = savedAccounts,
+                                                onSwitchAccount = onSwitchAccount,
+                                                onAddAccount = onAddAccount
                                             )
                                         }
-                                    }
-                                    VerticalDivider(color = LocalUChatColors.current.divider)
-                                    Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
-                                        TabMasterContent(
-                                            selectedTab = selectedTab,
-                                            viewModel = viewModel,
-                                            onSignOut = { performSignOut(markOffline = true) },
-                                            onOpenAdminPanel = { adminOverlayStage = 1 }
-                                        )
-                                    }
-                                    VerticalDivider(color = LocalUChatColors.current.divider)
-                                    Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                                        when {
-                                            selectedTab == MainTab.CHATS && activeConversation != null -> {
-                                                ChatDetailScreen(
-                                                    conversation = activeConversation,
-                                                    viewModel = viewModel,
-                                                    showBackButton = false,
-                                                    onBack = { viewModel.openConversation(null) }
-                                                )
-                                            }
-                                            selectedTab == MainTab.CHANNELS && activeChannel != null -> {
-                                                ChannelDetailScreen(
-                                                    channel = activeChannel,
-                                                    following = activeChannel.id in followedChannelIds,
-                                                    viewModel = viewModel,
-                                                    showBackButton = false,
-                                                    onBack = { viewModel.openChannel(null) }
-                                                )
-                                            }
-                                            else -> {
-                                                EmptyStateCard(
-                                                    icon = Icons.AutoMirrored.Filled.Chat,
-                                                    title = "UChat Workspace",
-                                                    body = "Select a conversation or channel on the left to start messaging in real time."
-                                                )
+                                        VerticalDivider(color = LocalUChatColors.current.divider)
+                                        Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
+                                            when {
+                                                selectedTab == MainTab.CHATS && activeConversation != null -> {
+                                                    ChatDetailScreen(
+                                                        conversation = activeConversation,
+                                                        viewModel = viewModel,
+                                                        showBackButton = false,
+                                                        onBack = { viewModel.openConversation(null) }
+                                                    )
+                                                }
+                                                selectedTab == MainTab.CHANNELS && activeChannel != null -> {
+                                                    ChannelDetailScreen(
+                                                        channel = activeChannel,
+                                                        following = activeChannel.id in followedChannelIds,
+                                                        viewModel = viewModel,
+                                                        showBackButton = false,
+                                                        onBack = { viewModel.openChannel(null) }
+                                                    )
+                                                }
+                                                else -> {
+                                                    EmptyStateCard(
+                                                        icon = Icons.AutoMirrored.Filled.Chat,
+                                                        title = "UChat Workspace",
+                                                        body = "Select a conversation or channel on the left to start messaging in real time."
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                    StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                                 }
                             }
                         } else {
@@ -717,12 +795,13 @@ private fun AuthenticatedUChatApp(
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                 bottomBar = {
                                     NavigationBar(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        tonalElevation = 2.dp,
+                                        containerColor = if (isDark) Color(0xFF0E121B).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.92f),
+                                        tonalElevation = 0.dp,
                                         windowInsets = WindowInsets.navigationBars
                                     ) {
                                         UChatTabs.forEachIndexed { index, spec ->
                                             val selected = pagerState.currentPage == index
+                                            val tabLabel = localizedTabLabel(spec.tab)
                                             NavigationBarItem(
                                                 selected = selected,
                                                 onClick = {
@@ -748,11 +827,11 @@ private fun AuthenticatedUChatApp(
                                                     ) {
                                                         Icon(
                                                             imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
-                                                            contentDescription = spec.label
+                                                            contentDescription = tabLabel
                                                         )
                                                     }
                                                 },
-                                                label = { Text(spec.label, style = MaterialTheme.typography.labelSmall) },
+                                                label = { Text(tabLabel, style = MaterialTheme.typography.labelSmall) },
                                                 colors = NavigationBarItemDefaults.colors(
                                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -766,25 +845,33 @@ private fun AuthenticatedUChatApp(
                                     }
                                 }
                             ) { innerPadding ->
-                                HorizontalPager(
-                                    state = pagerState,
-                                    beyondViewportPageCount = 1,
-                                    flingBehavior = PagerDefaults.flingBehavior(
-                                        state = pagerState,
-                                        snapPositionalThreshold = 0.20f
-                                    ),
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(innerPadding)
-                                        .statusBarsPadding()
-                                        .testTag("main_tabs_pager")
-                                ) { page ->
-                                    TabPageContent(
-                                        tab = UChatTabs[page].tab,
-                                        viewModel = viewModel,
-                                        onSignOut = { performSignOut(markOffline = true) },
-                                        onOpenAdminPanel = { adminOverlayStage = 1 }
-                                    )
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        beyondViewportPageCount = 1,
+                                        flingBehavior = PagerDefaults.flingBehavior(
+                                            state = pagerState,
+                                            snapPositionalThreshold = 0.20f
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("main_tabs_pager")
+                                    ) { page ->
+                                        TabPageContent(
+                                            tab = UChatTabs[page].tab,
+                                            viewModel = viewModel,
+                                            onSignOut = { performSignOut(markOffline = true) },
+                                            onOpenAdminPanel = { adminOverlayStage = 1 },
+                                            savedAccounts = savedAccounts,
+                                            onSwitchAccount = onSwitchAccount,
+                                            onAddAccount = onAddAccount
+                                        )
+                                    }
+                                    StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                                 }
                             }
                         }
@@ -947,7 +1034,10 @@ private fun TabPageContent(
     tab: MainTab,
     viewModel: UChatViewModel,
     onSignOut: () -> Unit,
-    onOpenAdminPanel: () -> Unit
+    onOpenAdminPanel: () -> Unit,
+    savedAccounts: List<UChatSession>,
+    onSwitchAccount: (UChatSession) -> Unit,
+    onAddAccount: () -> Unit
 ) {
     when (tab) {
         MainTab.CHATS -> ChatsTabScreen(
@@ -962,7 +1052,10 @@ private fun TabPageContent(
         MainTab.SETTINGS -> SettingsTabScreen(
             viewModel = viewModel,
             onSignOut = onSignOut,
-            onOpenAdminPanel = onOpenAdminPanel
+            onOpenAdminPanel = onOpenAdminPanel,
+            savedAccounts = savedAccounts,
+            onSwitchAccount = onSwitchAccount,
+            onAddAccount = onAddAccount
         )
     }
 }
@@ -972,14 +1065,20 @@ private fun TabMasterContent(
     selectedTab: MainTab,
     viewModel: UChatViewModel,
     onSignOut: () -> Unit,
-    onOpenAdminPanel: () -> Unit
+    onOpenAdminPanel: () -> Unit,
+    savedAccounts: List<UChatSession>,
+    onSwitchAccount: (UChatSession) -> Unit,
+    onAddAccount: () -> Unit
 ) {
     Crossfade(targetState = selectedTab, label = "uchat_tabs") { tab ->
         TabPageContent(
             tab = tab,
             viewModel = viewModel,
             onSignOut = onSignOut,
-            onOpenAdminPanel = onOpenAdminPanel
+            onOpenAdminPanel = onOpenAdminPanel,
+            savedAccounts = savedAccounts,
+            onSwitchAccount = onSwitchAccount,
+            onAddAccount = onAddAccount
         )
     }
 }

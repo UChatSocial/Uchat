@@ -19,6 +19,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
@@ -60,8 +61,15 @@ class UChatAuthManager(private val appContext: Context) {
         appContext.getSharedPreferences("uchat_session_fast", Context.MODE_PRIVATE)
     }
 
+    private val accountsPrefs by lazy {
+        appContext.getSharedPreferences("uchat_saved_accounts_v1", Context.MODE_PRIVATE)
+    }
+
     private val _session = MutableStateFlow<UChatSession?>(readFastSession())
     val session: StateFlow<UChatSession?> = _session.asStateFlow()
+
+    private val _savedAccounts = MutableStateFlow<List<UChatSession>>(readSavedAccounts())
+    val savedAccounts: StateFlow<List<UChatSession>> = _savedAccounts.asStateFlow()
 
     private val _initializing = MutableStateFlow(_session.value == null)
     val initializing: StateFlow<Boolean> = _initializing.asStateFlow()
@@ -69,6 +77,7 @@ class UChatAuthManager(private val appContext: Context) {
     init {
         val fastRestored = _session.value
         if (fastRestored != null) {
+            upsertSavedAccount(fastRestored)
             scope.launch { verifyRestoredSession(fastRestored.sessionToken) }
         } else {
             scope.launch {
@@ -294,19 +303,80 @@ class UChatAuthManager(private val appContext: Context) {
     }
 
     suspend fun clearLocalSession() {
+        val currentUid = _session.value?.userId
         _session.value = null
         fastPrefs.edit().clear().apply()
         appContext.uchatSessionStore.edit { it.clear() }
+        if (!currentUid.isNullOrBlank()) {
+            removeSavedAccount(currentUid)
+        }
+    }
+
+    suspend fun switchAccount(target: UChatSession) {
+        saveSession(target)
+    }
+
+    fun removeSavedAccount(userId: String) {
+        val updated = _savedAccounts.value.filterNot { it.userId == userId }
+        _savedAccounts.value = updated
+        persistSavedAccounts(updated)
     }
 
     private suspend fun saveSession(session: UChatSession) {
         _session.value = session
         writeFastSession(session)
+        upsertSavedAccount(session)
         appContext.uchatSessionStore.edit { prefs ->
             prefs[keyUserId] = session.userId
             prefs[keyUsername] = session.username
             prefs[keyDisplayName] = session.displayName
             prefs[keySessionToken] = session.sessionToken
+        }
+    }
+
+    private fun upsertSavedAccount(session: UChatSession) {
+        val next = listOf(session) + _savedAccounts.value.filterNot { it.userId == session.userId }
+        _savedAccounts.value = next.take(5)
+        persistSavedAccounts(_savedAccounts.value)
+    }
+
+    private fun readSavedAccounts(): List<UChatSession> {
+        return runCatching {
+            val raw = accountsPrefs.getString("accounts_json", "[]").orEmpty()
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uid = obj.optString("user_id", "")
+                    val token = obj.optString("session_token", "")
+                    if (uid.isNotBlank() && token.isNotBlank()) {
+                        add(
+                            UChatSession(
+                                userId = uid,
+                                username = obj.optString("username", ""),
+                                displayName = obj.optString("display_name", ""),
+                                sessionToken = token
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistSavedAccounts(list: List<UChatSession>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { acc ->
+                arr.put(
+                    JSONObject()
+                        .put("user_id", acc.userId)
+                        .put("username", acc.username)
+                        .put("display_name", acc.displayName)
+                        .put("session_token", acc.sessionToken)
+                )
+            }
+            accountsPrefs.edit().putString("accounts_json", arr.toString()).apply()
         }
     }
 

@@ -124,6 +124,25 @@ fun LinkedDevicesSheet(
     viewModel: UChatViewModel,
     onDismiss: () -> Unit
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        LinkedDevicesBody(
+            viewModel = viewModel,
+            topPadding = 4.dp,
+            showHeader = true
+        )
+    }
+}
+
+@Composable
+fun LinkedDevicesBody(
+    viewModel: UChatViewModel,
+    topPadding: androidx.compose.ui.unit.Dp = 4.dp,
+    showHeader: Boolean = false
+) {
     val context = LocalContext.current
     val devices by viewModel.linkedDevicesState.collectAsStateWithLifecycle()
     val loading by viewModel.linkedDevicesLoading.collectAsStateWithLifecycle()
@@ -153,19 +172,15 @@ fun LinkedDevicesSheet(
 
     val webDevices = remember(devices) { devices.filter { it.deviceType == "web" } }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // Top bar
+        // Top bar (only shown inside ModalBottomSheet)
+        if (showHeader) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -193,8 +208,9 @@ fun LinkedDevicesSheet(
                     }
                 }
             }
+        }
 
-            // Hero Banner (WhatsApp Web style)
+        // Hero Banner (WhatsApp Web style)
             item {
                 val primary = MaterialTheme.colorScheme.primary
                 Surface(
@@ -459,7 +475,6 @@ fun LinkedDevicesSheet(
                         onSyncHistory = { viewModel.syncHistoryToDevice(device) },
                         onRevoke = { viewModel.revokeLinkedDevice(device) }
                     )
-                }
             }
         }
     }

@@ -100,15 +100,21 @@ import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.EmptyStateCard
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatCompactCount
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.formatTime12Hour
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -125,6 +131,8 @@ fun ChannelsTabScreen(
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val followedIds by viewModel.followedChannelIdsState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.channelSearchQuery.collectAsStateWithLifecycle()
+    val strings = LocalAppStrings.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var showCreateSheet by remember { mutableStateOf(false) }
 
@@ -133,11 +141,11 @@ fun ChannelsTabScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Channels", style = MaterialTheme.typography.headlineMedium)
+                Text(strings.tabChannels, style = MaterialTheme.typography.headlineMedium)
                 IconButton(
                     onClick = { showCreateSheet = true },
                     modifier = Modifier.testTag("header_create_channel_button")
@@ -481,12 +489,13 @@ fun ChannelDetailScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .imePadding()
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         // WhatsApp-style Channel Top Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -621,17 +630,11 @@ fun ChannelDetailScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(
-                    if (settings.wallpaperStyle == "doodle") {
-                        LocalUChatColors.current.chatCanvasBackground
-                    } else {
-                        MaterialTheme.colorScheme.background
-                    }
-                )
         ) {
-            if (settings.wallpaperStyle == "doodle") {
-                ChatDoodleBackground(modifier = Modifier.fillMaxSize())
-            }
+            ChatDoodleBackground(
+                wallpaperStyle = settings.wallpaperStyle,
+                modifier = Modifier.fillMaxSize()
+            )
             when (val state = postsState) {
                 is UiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 is UiState.Error -> Text(
@@ -819,6 +822,8 @@ fun ChannelDetailScreen(
                 }
             }
         }
+        }
+        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     // Long-press Emoji Reaction & Admin Action Sheet
@@ -999,13 +1004,14 @@ private fun ChannelPostBubble(
     onLongPress: () -> Unit
 ) {
     val extended = LocalUChatColors.current
+    val cornerRadiusDp by UChatUiPreferences.bubbleCornerDp.collectAsStateWithLifecycle()
     val hasImage = !post.mediaBase64.isNullOrBlank()
     val hasCaption = post.text.isNotBlank()
     val bubbleShape = RoundedCornerShape(
-        topStart = 6.dp,
-        topEnd = 16.dp,
-        bottomStart = 16.dp,
-        bottomEnd = 16.dp
+        topStart = (cornerRadiusDp / 3).coerceIn(4, 8).dp,
+        topEnd = cornerRadiusDp.dp,
+        bottomStart = cornerRadiusDp.dp,
+        bottomEnd = cornerRadiusDp.dp
     )
     val reactionCounts = remember(post.reactions) {
         post.reactions.values

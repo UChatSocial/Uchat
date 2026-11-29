@@ -53,6 +53,7 @@ fun UChatTheme(
     content: @Composable () -> Unit
 ) {
     val savedMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
+    val currentLanguage by AppLanguageManager.language.collectAsStateWithLifecycle()
     val effectiveMode = themeModeOverride ?: savedMode
     val isDark = when (effectiveMode) {
         ThemeMode.LIGHT -> false
@@ -68,7 +69,8 @@ fun UChatTheme(
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !isDark
+                // Always keep crisp light status bar icons over the translucent black-blur status scrim
+                controller.isAppearanceLightStatusBars = false
                 controller.isAppearanceLightNavigationBars = !isDark
             }
         }
@@ -169,7 +171,12 @@ fun UChatTheme(
         )
     }
 
-    CompositionLocalProvider(LocalUChatColors provides extended) {
+    val localizedStrings = stringsForLanguage(currentLanguage)
+
+    CompositionLocalProvider(
+        LocalUChatColors provides extended,
+        LocalAppStrings provides localizedStrings
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = buildUChatTypography(fontScale),

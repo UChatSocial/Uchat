@@ -87,12 +87,25 @@ import com.example.data.model.Conversation
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.media.MediaUtils
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
+import com.example.ui.theme.ChatSwipeAction
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
 
@@ -122,6 +135,11 @@ fun ChatsTabScreen(
         }
     }
 
+    val swipeAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
+    val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showNewGroupSheet by remember { mutableStateOf(false) }
     var contextConversation by remember { mutableStateOf<Conversation?>(null) }
@@ -129,11 +147,11 @@ fun ChatsTabScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Brand Header
+            // Top Brand Header (clears transparent black-blurred status bar)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -180,7 +198,7 @@ fun ChatsTabScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = viewModel::setChatSearchQuery,
-                placeholder = { Text("Search chats or @username", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                placeholder = { Text(strings.searchChats, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 trailingIcon = {
                     if (searchQuery.isNotBlank()) {
@@ -210,10 +228,10 @@ fun ChatsTabScreen(
             ) {
                 val archivedCount = chatPrefs.values.count { it.archived && !it.hidden }
                 val chips = listOf(
-                    ChatFilter.ALL to "All",
-                    ChatFilter.UNREAD to "Unread",
-                    ChatFilter.GROUPS to "Groups",
-                    ChatFilter.ARCHIVED to if (archivedCount > 0) "Archived ($archivedCount)" else "Archived"
+                    ChatFilter.ALL to strings.filterAll,
+                    ChatFilter.UNREAD to strings.filterUnread,
+                    ChatFilter.GROUPS to strings.filterGroups,
+                    ChatFilter.ARCHIVED to if (archivedCount > 0) "${strings.filterArchived} ($archivedCount)" else strings.filterArchived
                 )
                 items(chips) { (chipFilter, label) ->
                     val selected = filter == chipFilter
@@ -337,15 +355,70 @@ fun ChatsTabScreen(
                             items(visibleConversations, key = { it.id }) { conv ->
                                 val pref = chatPrefs[conv.id]
                                 val peerProfile = conv.peerUid(myUid)?.let { profileByUid[it] }
-                                ConversationRow(
-                                    conversation = conv,
-                                    myUid = myUid,
-                                    pref = pref,
-                                    peerProfile = peerProfile,
-                                    presenceNowMs = presenceNowMs,
-                                    onClick = { onOpenConversation(conv.id) },
-                                    onLongClick = { contextConversation = conv }
+                                val (swipeLabel, swipeIcon, swipeBg) = when (swipeAction) {
+                                    ChatSwipeAction.ARCHIVE -> Triple(strings.swipeArchive, Icons.Filled.Archive, Color(0xFF0EA5E9))
+                                    ChatSwipeAction.DELETE -> Triple(strings.swipeDelete, Icons.Filled.Delete, Color(0xFFEF4444))
+                                    ChatSwipeAction.PIN -> Triple(strings.swipePin, Icons.Filled.PushPin, Color(0xFF22C55E))
+                                    ChatSwipeAction.READ -> Triple(strings.swipeRead, Icons.Filled.MarkChatRead, Color(0xFF8B5CF6))
+                                }
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { target ->
+                                        if (target == SwipeToDismissBoxValue.EndToStart) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            when (swipeAction) {
+                                                ChatSwipeAction.ARCHIVE -> viewModel.toggleArchive(conv.id, pref?.archived == true)
+                                                ChatSwipeAction.DELETE -> viewModel.hideConversation(conv.id)
+                                                ChatSwipeAction.PIN -> viewModel.togglePin(conv.id, pref?.pinned == true)
+                                                ChatSwipeAction.READ -> viewModel.toggleReadUnread(conv.id, pref?.unreadCount ?: 0L)
+                                            }
+                                        }
+                                        false
+                                    }
                                 )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = false,
+                                    enableDismissFromEndToStart = true,
+                                    backgroundContent = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(swipeBg)
+                                                .padding(horizontal = 24.dp),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = swipeLabel,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                                Icon(
+                                                    imageVector = swipeIcon,
+                                                    contentDescription = swipeLabel,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Box(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
+                                        ConversationRow(
+                                            conversation = conv,
+                                            myUid = myUid,
+                                            pref = pref,
+                                            peerProfile = peerProfile,
+                                            presenceNowMs = presenceNowMs,
+                                            onClick = { onOpenConversation(conv.id) },
+                                            onLongClick = { contextConversation = conv }
+                                        )
+                                    }
+                                }
                                 HorizontalDivider(
                                     color = LocalUChatColors.current.divider.copy(alpha = 0.55f),
                                     modifier = Modifier.padding(start = 82.dp, end = 16.dp)

@@ -1242,6 +1242,14 @@ class UChatViewModel(
         }
     }
 
+    fun toggleReadUnread(conversationId: String, currentUnreadCount: Long) {
+        viewModelScope.launch {
+            val nextUnread = if (currentUnreadCount > 0L) 0L else 1L
+            chatRepo.updateChatPref(conversationId, unreadCount = nextUnread)
+            showStatus(if (nextUnread == 0L) "Marked as read" else "Marked as unread")
+        }
+    }
+
     fun hideConversation(conversationId: String) {
         viewModelScope.launch {
             chatRepo.updateChatPref(conversationId, hidden = true)
