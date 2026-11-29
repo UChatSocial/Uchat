@@ -50,9 +50,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.data.model.AppTimestamp
 import com.example.media.MediaUtils
-import com.example.media.WebRtcTextureViewRenderer
 import com.example.ui.theme.LocalUChatColors
 import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -359,15 +360,16 @@ fun WebRtcVideoRenderer(
     videoTrack: VideoTrack?,
     eglBaseContext: EglBase.Context,
     mirror: Boolean,
-    @Suppress("UNUSED_PARAMETER") zOrderMediaOverlay: Boolean = false,
+    zOrderMediaOverlay: Boolean = false,
     onFirstFrameRendered: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val latestOnFirstFrame = androidx.compose.runtime.rememberUpdatedState(onFirstFrameRendered)
-    val attachedTrackHolder = remember(eglBaseContext) { arrayOfNulls<VideoTrack>(1) }
-    val rendererHolder = remember(eglBaseContext) { arrayOfNulls<WebRtcTextureViewRenderer>(1) }
+    val attachedTrackHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<VideoTrack>(1) }
+    val rendererHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<SurfaceViewRenderer>(1) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
-    DisposableEffect(eglBaseContext) {
+    DisposableEffect(eglBaseContext, zOrderMediaOverlay) {
         onDispose {
             val view = rendererHolder[0]
             val prevTrack = attachedTrackHolder[0]
@@ -376,6 +378,7 @@ fun WebRtcVideoRenderer(
             }
             attachedTrackHolder[0] = null
             if (view != null) {
+                runCatching { view.clearImage() }
                 runCatching { view.release() }
             }
             rendererHolder[0] = null
@@ -384,15 +387,36 @@ fun WebRtcVideoRenderer(
 
     AndroidView(
         factory = { ctx ->
-            WebRtcTextureViewRenderer(ctx).apply {
+            SurfaceViewRenderer(ctx).apply {
                 layoutParams = android.view.ViewGroup.LayoutParams(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                setMirror(mirror)
-                init(eglBaseContext) {
-                    latestOnFirstFrame.value?.invoke()
+                setZOrderMediaOverlay(zOrderMediaOverlay)
+                if (zOrderMediaOverlay) {
+                    val radiusPx = (18f * ctx.resources.displayMetrics.density)
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                        }
+                    }
+                    clipToOutline = true
                 }
+                init(
+                    eglBaseContext,
+                    object : RendererCommon.RendererEvents {
+                        override fun onFirstFrameRendered() {
+                            mainHandler.post {
+                                latestOnFirstFrame.value?.invoke()
+                            }
+                        }
+
+                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
+                    }
+                )
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setEnableHardwareScaler(true)
+                setMirror(mirror)
                 rendererHolder[0] = this
                 if (videoTrack != null) {
                     runCatching {
@@ -405,14 +429,12 @@ fun WebRtcVideoRenderer(
         },
         update = { view ->
             view.setMirror(mirror)
-            view.setOnFirstFrameRenderedListener {
-                latestOnFirstFrame.value?.invoke()
-            }
             val currentAttached = attachedTrackHolder[0]
             if (currentAttached !== videoTrack) {
                 if (currentAttached != null) {
                     runCatching { currentAttached.removeSink(view) }
                 }
+                runCatching { view.clearImage() }
                 if (videoTrack != null) {
                     runCatching {
                         videoTrack.setEnabled(true)
@@ -421,7 +443,6 @@ fun WebRtcVideoRenderer(
                     }
                 } else {
                     attachedTrackHolder[0] = null
-                    runCatching { view.clearImage() }
                 }
             }
         },

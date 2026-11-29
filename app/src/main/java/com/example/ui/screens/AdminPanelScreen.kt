@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
@@ -42,12 +43,16 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
+import com.example.data.model.AdminReportRecord
 import com.example.data.model.AdminTab
 import com.example.data.model.Channel
 import com.example.data.model.UiState
@@ -113,8 +119,9 @@ private data class AdminTabSpec(
 
 private val AdminTabs = listOf(
     AdminTabSpec(AdminTab.DASHBOARD, "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
-    AdminTabSpec(AdminTab.SERVICE_CHANNELS, "Service Channels", Icons.Filled.Verified, Icons.Outlined.Verified),
-    AdminTabSpec(AdminTab.ALL_MEMBERS, "All Members", Icons.Filled.Group, Icons.Outlined.Group)
+    AdminTabSpec(AdminTab.SERVICE_CHANNELS, "Channels", Icons.Filled.Verified, Icons.Outlined.Verified),
+    AdminTabSpec(AdminTab.ALL_MEMBERS, "Members", Icons.Filled.Group, Icons.Outlined.Group),
+    AdminTabSpec(AdminTab.REPORTS, "Reports", Icons.Filled.BugReport, Icons.Outlined.BugReport)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -132,8 +139,13 @@ fun AdminPanelScreen(
 
     val statsState by viewModel.adminDashboardStats.collectAsStateWithLifecycle()
     val membersState by viewModel.adminMembersState.collectAsStateWithLifecycle()
+    val reportsState by viewModel.adminReportsState.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+    val openReportsCount = remember(reportsState, statsState) {
+        val fromList = (reportsState as? UiState.Success)?.data?.count { !it.isResolved }
+        fromList ?: ((statsState as? UiState.Success)?.data?.openReports?.toInt() ?: 0)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshAdminData()
@@ -187,6 +199,7 @@ fun AdminPanelScreen(
                                     AdminTab.DASHBOARD -> "Live platform overview"
                                     AdminTab.SERVICE_CHANNELS -> "Official verified channels"
                                     AdminTab.ALL_MEMBERS -> "User moderation & accounts"
+                                    AdminTab.REPORTS -> "Submitted issues & user reports"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -219,10 +232,28 @@ fun AdminPanelScreen(
                         selected = selected,
                         onClick = { selectedTab = spec.tab },
                         icon = {
-                            Icon(
-                                imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
-                                contentDescription = spec.label
-                            )
+                            if (spec.tab == AdminTab.REPORTS && openReportsCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(containerColor = MaterialTheme.colorScheme.error) {
+                                            Text(
+                                                text = if (openReportsCount > 99) "99+" else openReportsCount.toString(),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                        contentDescription = spec.label
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                    contentDescription = spec.label
+                                )
+                            }
                         },
                         label = {
                             Text(
@@ -285,6 +316,17 @@ fun AdminPanelScreen(
                     },
                     onDeleteMember = { member ->
                         viewModel.adminDeleteUser(member)
+                    }
+                )
+                AdminTab.REPORTS -> AdminReportsPage(
+                    reportsState = reportsState,
+                    busy = busy,
+                    onRetry = { viewModel.refreshAdminData() },
+                    onToggleResolved = { report ->
+                        viewModel.adminToggleReportResolved(report)
+                    },
+                    onDeleteReport = { report ->
+                        viewModel.adminDeleteReport(report)
                     }
                 )
             }
@@ -472,6 +514,27 @@ private fun AdminDashboardPage(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Manage Users", maxLines = 1)
                                 }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { onNavigateTab(AdminTab.REPORTS) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_dashboard_open_reports_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.BugReport,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF7043),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Issue Reports (${s.openReports} open • ${s.totalReports} total)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -1106,6 +1169,355 @@ private fun CreateServiceChannelSheet(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
                 } else {
                     Text("Create Verified Service Channel", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private enum class ReportFilter { ALL, OPEN, RESOLVED }
+
+@Composable
+private fun AdminReportsPage(
+    reportsState: UiState<List<AdminReportRecord>>,
+    busy: Boolean,
+    onRetry: () -> Unit,
+    onToggleResolved: (AdminReportRecord) -> Unit,
+    onDeleteReport: (AdminReportRecord) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(ReportFilter.ALL) }
+    var pendingDelete by remember { mutableStateOf<AdminReportRecord?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search reports by @username or issue") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotBlank()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("admin_reports_search_input")
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = filter == ReportFilter.ALL,
+                onClick = { filter = ReportFilter.ALL },
+                label = { Text("All") }
+            )
+            FilterChip(
+                selected = filter == ReportFilter.OPEN,
+                onClick = { filter = ReportFilter.OPEN },
+                label = { Text("Open") }
+            )
+            FilterChip(
+                selected = filter == ReportFilter.RESOLVED,
+                onClick = { filter = ReportFilter.RESOLVED },
+                label = { Text("Resolved") }
+            )
+        }
+
+        when (reportsState) {
+            is UiState.Loading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            is UiState.Error -> {
+                EmptyStateCard(
+                    icon = Icons.Filled.BugReport,
+                    title = "Unable to load reports",
+                    body = reportsState.message,
+                    action = {
+                        Button(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                            Text("Retry")
+                        }
+                    }
+                )
+            }
+            is UiState.Success -> {
+                val q = searchQuery.trim().lowercase().removePrefix("@")
+                val filtered = remember(reportsState.data, q, filter) {
+                    reportsState.data.filter { r ->
+                        val matchesQuery = q.isBlank() ||
+                            r.details.lowercase().contains(q) ||
+                            r.category.lowercase().contains(q) ||
+                            r.reporterUsername.lowercase().contains(q) ||
+                            r.reporterDisplayName.lowercase().contains(q) ||
+                            (r.targetUsername?.lowercase()?.contains(q) == true)
+                        val matchesFilter = when (filter) {
+                            ReportFilter.ALL -> true
+                            ReportFilter.OPEN -> !r.isResolved
+                            ReportFilter.RESOLVED -> r.isResolved
+                        }
+                        matchesQuery && matchesFilter
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    EmptyStateCard(
+                        icon = Icons.Filled.BugReport,
+                        title = if (reportsState.data.isEmpty()) "No submitted reports yet" else "No matching reports",
+                        body = if (reportsState.data.isEmpty()) {
+                            "Issues submitted from Settings → Report a Problem or user reports will appear here automatically."
+                        } else {
+                            "Try clearing your search or switching filters."
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = "${filtered.size} report(s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                        items(filtered, key = { it.id }) { report ->
+                            AdminReportCard(
+                                report = report,
+                                busy = busy,
+                                onToggleResolved = { onToggleResolved(report) },
+                                onRequestDelete = { pendingDelete = report }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete this report?") },
+            text = {
+                Text(
+                    text = "This permanently removes the submitted issue from the Admin Panel.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteReport(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("admin_confirm_delete_report")
+                ) {
+                    Text("Delete Report")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminReportCard(
+    report: AdminReportRecord,
+    busy: Boolean,
+    onToggleResolved: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val categoryLabel = when (report.category.lowercase()) {
+        "app_feedback" -> "Issue / Feedback"
+        "user_report" -> "User Report"
+        else -> report.category.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+    val statusColor = if (report.isResolved) Color(0xFF25D366) else Color(0xFFFF7043)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .testTag("admin_report_card_${report.id}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                UserAvatar(
+                    name = report.reporterDisplayName.ifBlank { report.reporterUsername.ifBlank { "U" } },
+                    avatarBase64 = report.reporterAvatarUrl,
+                    size = 42.dp
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = report.reporterDisplayName.ifBlank {
+                            if (report.reporterUsername.isNotBlank()) "@${report.reporterUsername}" else "User"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            if (report.reporterUsername.isNotBlank()) append("@${report.reporterUsername} • ")
+                            append(formatTimestampShort(report.createdAt).ifBlank { "Just now" })
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    color = statusColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = if (report.isResolved) "Resolved" else "Open",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = OfficialVerifiedBlue.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = categoryLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = OfficialVerifiedBlue,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                if (!report.targetUsername.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Target: @${report.targetUsername}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Surface(
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = report.details,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onToggleResolved,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag("admin_report_toggle_${report.id}")
+                ) {
+                    Icon(
+                        imageVector = if (report.isResolved) Icons.Filled.Restore else Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = if (report.isResolved) MaterialTheme.colorScheme.primary else Color(0xFF25D366),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (report.isResolved) "Reopen" else "Resolve",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (report.isResolved) MaterialTheme.colorScheme.primary else Color(0xFF25D366)
+                    )
+                }
+                Button(
+                    onClick = onRequestDelete,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag("admin_report_delete_${report.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteForever,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

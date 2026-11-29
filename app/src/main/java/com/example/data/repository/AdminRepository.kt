@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
+import com.example.data.model.AdminReportRecord
 import com.example.data.model.AppTimestamp
 import com.example.data.model.Channel
 import com.example.data.supabase.SupabaseClient
@@ -45,7 +46,9 @@ class AdminRepository(
                     createdLast24h = obj.optLong("created_last_24h", 0L),
                     deactiveUsers = obj.optLong("deactive_users", 0L),
                     blockedUsers = obj.optLong("blocked_users", 0L),
-                    officialChannels = obj.optLong("official_channels", 0L)
+                    officialChannels = obj.optLong("official_channels", 0L),
+                    openReports = obj.optLong("open_reports", 0L),
+                    totalReports = obj.optLong("total_reports", 0L)
                 )
             )
         } catch (e: CancellationException) {
@@ -163,6 +166,99 @@ class AdminRepository(
             )
             supabase.notifyLocalChange("channels", "followed_channels")
             Result.success(channel)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAllReports(): Result<List<AdminReportRecord>> {
+        return try {
+            val arr = try {
+                val raw = supabase.restRpc("uchat_admin_list_reports", JSONObject())
+                JSONArray(raw)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Graceful fallback if the admin reports RPC hasn't been executed yet in Supabase
+                supabase.restGet(
+                    table = "reports",
+                    queryParams = listOf(
+                        "order" to "created_at.desc",
+                        "limit" to "200"
+                    )
+                )
+            }
+            val list = List(arr.length()) { idx ->
+                val obj = arr.getJSONObject(idx)
+                AdminReportRecord(
+                    id = obj.optString("id", ""),
+                    reporterId = obj.optString("reporter_id", ""),
+                    reporterUsername = obj.optString("reporter_username", ""),
+                    reporterDisplayName = obj.optString("reporter_display_name", ""),
+                    reporterAvatarUrl = optNullableString(obj, "reporter_avatar_url"),
+                    targetUid = optNullableString(obj, "target_uid"),
+                    targetUsername = optNullableString(obj, "target_username"),
+                    category = obj.optString("category", "general"),
+                    details = obj.optString("details", ""),
+                    status = obj.optString("status", "open").ifBlank { "open" },
+                    createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at"))
+                )
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateReportStatus(reportId: String, status: String): Result<Unit> {
+        val cleanId = reportId.trim()
+        val normalized = if (status.equals("resolved", ignoreCase = true)) "resolved" else "open"
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid report ID."))
+        return try {
+            try {
+                val payload = JSONObject()
+                    .put("p_report_id", cleanId)
+                    .put("p_status", normalized)
+                supabase.restRpc("uchat_admin_update_report_status", payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                supabase.restPatch(
+                    table = "reports",
+                    queryParams = listOf("id" to "eq.$cleanId"),
+                    body = JSONObject().put("status", normalized)
+                )
+            }
+            supabase.notifyLocalChange("reports")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReport(reportId: String): Result<Unit> {
+        val cleanId = reportId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid report ID."))
+        return try {
+            try {
+                val payload = JSONObject().put("p_report_id", cleanId)
+                supabase.restRpc("uchat_admin_delete_report", payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                supabase.restDelete(
+                    table = "reports",
+                    queryParams = listOf("id" to "eq.$cleanId")
+                )
+            }
+            supabase.notifyLocalChange("reports")
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

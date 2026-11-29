@@ -284,17 +284,25 @@ fun GlassSubpageTopBar(
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
     val strings = LocalAppStrings.current
-    val glassBg = if (isDark) {
-        Color(0xFF0C1018).copy(alpha = 0.72f)
+    val glassBrush = if (isDark) {
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.35f to Color(0xFF0C1018).copy(alpha = 0.56f),
+            1.0f to Color(0xFF0C1018).copy(alpha = 0.72f)
+        )
     } else {
-        Color.White.copy(alpha = 0.78f)
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.35f to Color.White.copy(alpha = 0.62f),
+            1.0f to Color.White.copy(alpha = 0.78f)
+        )
     }
     val dividerColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(glassBg)
+            .background(glassBrush)
     ) {
         Row(
             modifier = Modifier

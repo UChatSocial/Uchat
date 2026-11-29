@@ -244,8 +244,10 @@ create table if not exists public.reports (
   target_uid text,
   category text not null default 'general',
   details text not null,
+  status text not null default 'open',
   created_at timestamptz not null default now()
 );
+alter table public.reports add column if not exists status text not null default 'open';
 
 create or replace function public.uchat_uid()
 returns text
@@ -528,6 +530,16 @@ create policy "ice_insert_sender" on public.call_ice_candidates
 drop policy if exists "reports_insert_own" on public.reports;
 create policy "reports_insert_own" on public.reports
   for insert to anon, authenticated with check (public.uchat_uid() = reporter_id);
+drop policy if exists "reports_admin_select" on public.reports;
+create policy "reports_admin_select" on public.reports
+  for select to anon, authenticated using (public.uchat_is_admin(public.uchat_uid()));
+drop policy if exists "reports_admin_update" on public.reports;
+create policy "reports_admin_update" on public.reports
+  for update to anon, authenticated using (public.uchat_is_admin(public.uchat_uid()))
+  with check (public.uchat_is_admin(public.uchat_uid()));
+drop policy if exists "reports_admin_delete" on public.reports;
+create policy "reports_admin_delete" on public.reports
+  for delete to anon, authenticated using (public.uchat_is_admin(public.uchat_uid()));
 
 do $rt$
 declare
@@ -1325,6 +1337,8 @@ declare
   v_blocked bigint := 0;
   v_deactive bigint := 0;
   v_official_channels bigint := 0;
+  v_open_reports bigint := 0;
+  v_total_reports bigint := 0;
 begin
   perform public.uchat_require_verified_admin();
 
@@ -1352,13 +1366,18 @@ begin
   from public.channels
   where is_verified = true or is_official = true;
 
+  select count(*) into v_total_reports from public.reports;
+  select count(*) into v_open_reports from public.reports where coalesce(status, 'open') <> 'resolved';
+
   return jsonb_build_object(
     'total_users', v_total,
     'active_users', v_active,
     'created_last_24h', v_last_24h,
     'deactive_users', v_deactive,
     'blocked_users', v_blocked,
-    'official_channels', v_official_channels
+    'official_channels', v_official_channels,
+    'open_reports', v_open_reports,
+    'total_reports', v_total_reports
   );
 end;
 $fn$;
@@ -1544,6 +1563,87 @@ grant execute on function public.uchat_admin_list_members() to anon, authenticat
 grant execute on function public.uchat_admin_set_user_blocked(text, boolean) to anon, authenticated;
 grant execute on function public.uchat_admin_delete_user(text) to anon, authenticated;
 grant execute on function public.uchat_admin_create_service_channel(text, text, text) to anon, authenticated;
+
+-- List all submitted user reports & app issues for Admin Panel
+create or replace function public.uchat_admin_list_reports()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', r.id,
+        'reporter_id', r.reporter_id,
+        'reporter_username', coalesce(rp.username, ''),
+        'reporter_display_name', coalesce(nullif(rp.display_name, ''), rp.username, 'Unknown User'),
+        'reporter_avatar_url', rp.avatar_url,
+        'target_uid', r.target_uid,
+        'target_username', tp.username,
+        'category', r.category,
+        'details', r.details,
+        'status', coalesce(r.status, 'open'),
+        'created_at', r.created_at
+      )
+      order by r.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.reports r
+  left join public.profiles rp on rp.id = r.reporter_id
+  left join public.profiles tp on tp.id = r.target_uid;
+
+  return v_result;
+end;
+$fn$;
+
+-- Mark a report as open or resolved
+create or replace function public.uchat_admin_update_report_status(p_report_id uuid, p_status text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_status text := case when lower(trim(coalesce(p_status, ''))) = 'resolved' then 'resolved' else 'open' end;
+begin
+  perform public.uchat_require_verified_admin();
+
+  update public.reports
+  set status = v_status
+  where id = p_report_id;
+
+  if not found then
+    raise exception 'Report not found.';
+  end if;
+  return true;
+end;
+$fn$;
+
+-- Permanently delete a report from Admin Panel
+create or replace function public.uchat_admin_delete_report(p_report_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+begin
+  perform public.uchat_require_verified_admin();
+
+  delete from public.reports where id = p_report_id;
+  return true;
+end;
+$fn$;
+
+grant execute on function public.uchat_admin_list_reports() to anon, authenticated;
+grant execute on function public.uchat_admin_update_report_status(uuid, text) to anon, authenticated;
+grant execute on function public.uchat_admin_delete_report(uuid) to anon, authenticated;
 
 -- Allow channel owners (admins) and UChat app admins to permanently delete channel posts
 drop policy if exists "channel_posts_delete_owner_or_admin" on public.channel_posts;

@@ -372,7 +372,7 @@ data class ScannedQrLink(
 )
 
 enum class AdminTab {
-    DASHBOARD, SERVICE_CHANNELS, ALL_MEMBERS
+    DASHBOARD, SERVICE_CHANNELS, ALL_MEMBERS, REPORTS
 }
 
 data class AdminDashboardStats(
@@ -381,8 +381,26 @@ data class AdminDashboardStats(
     val createdLast24h: Long = 0L,
     val deactiveUsers: Long = 0L,
     val blockedUsers: Long = 0L,
-    val officialChannels: Long = 0L
+    val officialChannels: Long = 0L,
+    val openReports: Long = 0L,
+    val totalReports: Long = 0L
 )
+
+data class AdminReportRecord(
+    val id: String,
+    val reporterId: String,
+    val reporterUsername: String = "",
+    val reporterDisplayName: String = "",
+    val reporterAvatarUrl: String? = null,
+    val targetUid: String? = null,
+    val targetUsername: String? = null,
+    val category: String = "general",
+    val details: String = "",
+    val status: String = "open",
+    val createdAt: AppTimestamp? = null
+) {
+    val isResolved: Boolean get() = status.equals("resolved", ignoreCase = true)
+}
 
 data class AdminMemberRecord(
     val userId: String,

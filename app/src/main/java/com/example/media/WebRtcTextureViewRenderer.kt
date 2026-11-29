@@ -41,7 +41,7 @@ class WebRtcTextureViewRenderer(
     private var onFirstFrameCallback: (() -> Unit)? = null
 
     init {
-        isOpaque = false
+        isOpaque = true
         surfaceTextureListener = this
     }
 

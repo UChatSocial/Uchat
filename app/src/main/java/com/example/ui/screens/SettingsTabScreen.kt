@@ -81,7 +81,6 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassIconTile
-import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
@@ -527,8 +526,6 @@ private fun SettingsMainOverview(
                 }
             }
         }
-
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 

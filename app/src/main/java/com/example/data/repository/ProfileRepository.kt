@@ -413,6 +413,7 @@ class ProfileRepository(
                 put("details", cleanDetails)
             }
             supabase.restPost("reports", payload)
+            supabase.notifyLocalChange("reports")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

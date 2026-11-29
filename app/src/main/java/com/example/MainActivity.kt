@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -65,14 +66,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -646,6 +650,19 @@ private fun AuthenticatedUChatApp(
 
                         val appStrings = LocalAppStrings.current
                         val isDark = LocalUChatColors.current.isDarkTheme
+                        val hostView = LocalView.current
+                        val isSettingsForeground = selectedTab == MainTab.SETTINGS &&
+                            activeConversation == null &&
+                            activeChannel == null &&
+                            adminOverlayStage == 0 &&
+                            activeCall == null
+                        SideEffect {
+                            val window = (hostView.context as? Activity)?.window
+                            if (window != null) {
+                                WindowCompat.getInsetsController(window, hostView)
+                                    .isAppearanceLightStatusBars = if (isSettingsForeground) !isDark else false
+                            }
+                        }
                         fun localizedTabLabel(tab: MainTab): String = when (tab) {
                             MainTab.CHATS -> appStrings.tabChats
                             MainTab.CHANNELS -> appStrings.tabChannels
@@ -762,7 +779,9 @@ private fun AuthenticatedUChatApp(
                                             }
                                         }
                                     }
-                                    StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+                                    if (selectedTab != MainTab.SETTINGS) {
+                                        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+                                    }
                                 }
                             }
                         } else {
@@ -871,7 +890,9 @@ private fun AuthenticatedUChatApp(
                                             onAddAccount = onAddAccount
                                         )
                                     }
-                                    StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+                                    if (pagerState.currentPage != MainTab.SETTINGS.ordinal && selectedTab != MainTab.SETTINGS) {
+                                        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+                                    }
                                 }
                             }
                         }

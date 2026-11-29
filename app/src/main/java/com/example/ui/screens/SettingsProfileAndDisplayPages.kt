@@ -103,7 +103,6 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassSubpageTopBar
-import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UChatWallpaperPresets
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppIconManager
@@ -554,7 +553,6 @@ fun MyProfileSubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     if (showBirthdayPicker) {
@@ -1312,7 +1310,6 @@ fun ChatAndDisplaySubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 

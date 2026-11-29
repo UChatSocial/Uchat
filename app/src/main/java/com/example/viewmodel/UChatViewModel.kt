@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.cache.LocalChatCache
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
+import com.example.data.model.AdminReportRecord
 import com.example.data.model.AppTimestamp
 import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
@@ -115,6 +116,9 @@ class UChatViewModel(
 
     private val _adminMembersState = MutableStateFlow<UiState<List<AdminMemberRecord>>>(UiState.Loading)
     val adminMembersState: StateFlow<UiState<List<AdminMemberRecord>>> = _adminMembersState.asStateFlow()
+
+    private val _adminReportsState = MutableStateFlow<UiState<List<AdminReportRecord>>>(UiState.Loading)
+    val adminReportsState: StateFlow<UiState<List<AdminReportRecord>>> = _adminReportsState.asStateFlow()
 
     private val _adminActionBusy = MutableStateFlow(false)
     val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
@@ -737,7 +741,12 @@ class UChatViewModel(
     fun submitReport(category: String, details: String, targetUid: String? = null) {
         viewModelScope.launch {
             profileRepo.submitReport(category, details, targetUid)
-                .onSuccess { showStatus("Report submitted. Thank you.") }
+                .onSuccess {
+                    showStatus("Report submitted to UChat Admin Panel. Thank you.")
+                    if (adminRepo != null && _adminReportsState.value is UiState.Success) {
+                        refreshAdminData()
+                    }
+                }
                 .onFailure { showStatus(it.message ?: "Could not submit report") }
         }
     }
@@ -1429,6 +1438,9 @@ class UChatViewModel(
             if (_adminMembersState.value !is UiState.Success) {
                 _adminMembersState.value = UiState.Loading
             }
+            if (_adminReportsState.value !is UiState.Success) {
+                _adminReportsState.value = UiState.Loading
+            }
             repo.fetchDashboardStats()
                 .onSuccess { _adminDashboardStats.value = UiState.Success(it) }
                 .onFailure { _adminDashboardStats.value = UiState.Error(it.message ?: "Unable to load admin stats.") }
@@ -1436,6 +1448,10 @@ class UChatViewModel(
             repo.fetchAllMembers()
                 .onSuccess { _adminMembersState.value = UiState.Success(it) }
                 .onFailure { _adminMembersState.value = UiState.Error(it.message ?: "Unable to load members list.") }
+
+            repo.fetchAllReports()
+                .onSuccess { _adminReportsState.value = UiState.Success(it) }
+                .onFailure { _adminReportsState.value = UiState.Error(it.message ?: "Unable to load submitted reports.") }
         }
     }
 
@@ -1489,6 +1505,37 @@ class UChatViewModel(
                     onCreated(channel)
                 }
                 .onFailure { showStatus(it.message ?: "Failed to create official channel") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminToggleReportResolved(report: AdminReportRecord) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        val nextStatus = if (report.isResolved) "open" else "resolved"
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.updateReportStatus(report.id, nextStatus)
+                .onSuccess {
+                    showStatus(if (nextStatus == "resolved") "Report marked resolved" else "Report reopened")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to update report status") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminDeleteReport(report: AdminReportRecord) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.deleteReport(report.id)
+                .onSuccess {
+                    showStatus("Report deleted")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to delete report") }
             _adminActionBusy.value = false
         }
     }

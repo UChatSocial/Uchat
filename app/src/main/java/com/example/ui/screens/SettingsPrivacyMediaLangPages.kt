@@ -87,7 +87,6 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassSubpageTopBar
-import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppLanguageManager
@@ -264,7 +263,6 @@ fun PrivacyAndSafetySubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     if (showBlockedDialog) {
@@ -574,7 +572,6 @@ fun AlertsAndSoundsSubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -815,7 +812,6 @@ fun MediaAndStorageSubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     if (showStorageSheet) {
@@ -902,7 +898,6 @@ fun LinkedDevicesSubpage(
                 }
             }
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -990,7 +985,6 @@ fun AppLanguageSubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -1096,7 +1090,6 @@ fun HelpAndLegalSubpage(
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
         )
-        StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
     }
 
     if (showHelpDialog) {

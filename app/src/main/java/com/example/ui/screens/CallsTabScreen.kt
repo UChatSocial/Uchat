@@ -92,6 +92,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.CallRecord
 import com.example.data.model.IceCandidateRecord
@@ -538,7 +541,7 @@ fun ActiveCallOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isOutgoing = call.outgoing(myUid)
-    val isVideo = call.callType == "video"
+    val isVideo = call.callType.equals("video", ignoreCase = true)
 
     var micMuted by remember(call.id) { mutableStateOf(false) }
     var speakerOn by remember(call.id) { mutableStateOf(isVideo) }
@@ -594,6 +597,20 @@ fun ActiveCallOverlay(
         } else {
             permissionsChecked = true
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, call.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val audioNow = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val cameraNow = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (audioNow) hasAudioPermission = true
+                if (cameraNow) hasCameraPermission = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(call.id) {
@@ -662,6 +679,7 @@ fun ActiveCallOverlay(
     // Start local camera immediately if CAMERA permission was granted after engine startup
     LaunchedEffect(rtcEngine, hasCameraPermission, isVideo) {
         if (rtcEngine != null && isVideo && hasCameraPermission) {
+            cameraOn = true
             rtcEngine.enableCameraAfterPermissionGranted()
         }
     }
@@ -763,8 +781,8 @@ fun ActiveCallOverlay(
     }
 
     val hasRemoteVideoTrack = isVideo && rtcEngine != null && rtcState.remoteVideoTrack != null
-    val hasRemoteVideo = hasRemoteVideoTrack && remoteFirstFrameRendered
-    val hasLocalVideo = isVideo && rtcEngine != null && rtcState.localVideoTrack != null && cameraOn
+    val hasRemoteVideo = hasRemoteVideoTrack && (rtcState.remoteFirstFrameReady || remoteFirstFrameRendered)
+    val hasLocalVideo = isVideo && rtcEngine != null && rtcState.localVideoTrack != null && cameraOn && hasCameraPermission
     val isFrontCamera = rtcState.isFrontCamera
 
     // Edge-to-edge full-screen root Box (NO statusBarsPadding here so video renders right behind the transparent status bar!)
@@ -785,43 +803,39 @@ fun ActiveCallOverlay(
             }
             .testTag("active_call_overlay")
     ) {
-        // Full-bleed edge-to-edge WebRTC video layer (TextureView-backed for flicker-free Compose layering)
+        // Full-bleed edge-to-edge WebRTC video layer (single full-screen SurfaceViewRenderer avoids z-order collisions)
         if (isVideo && rtcEngine != null) {
             val remoteTrack = rtcState.remoteVideoTrack
             val localTrack = rtcState.localVideoTrack
-
-            // Remote video mounts as soon as remoteTrack exists so the very first decoded frame renders immediately
-            if (remoteTrack != null) {
-                key("remote_video_${call.id}") {
-                    WebRtcVideoRenderer(
-                        videoTrack = remoteTrack,
-                        eglBaseContext = rtcEngine.eglBase.eglBaseContext,
-                        mirror = false,
-                        onFirstFrameRendered = { remoteFirstFrameRendered = true },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("webrtc_remote_video_view")
-                    )
-                }
+            val primaryTrack = when {
+                hasRemoteVideo && remoteTrack != null -> remoteTrack
+                hasLocalVideo && localTrack != null -> localTrack
+                else -> null
             }
+            val primaryIsRemote = hasRemoteVideo && remoteTrack != null
 
-            // Full-screen local preview stays cleanly on top until the first actual remote frame renders, then moves to PiP
-            if (localTrack != null && cameraOn && !hasRemoteVideo) {
-                key("local_full_preview_${call.id}") {
+            if (primaryTrack != null) {
+                key("primary_video_${call.id}") {
                     WebRtcVideoRenderer(
-                        videoTrack = localTrack,
+                        videoTrack = primaryTrack,
                         eglBaseContext = rtcEngine.eglBase.eglBaseContext,
-                        mirror = isFrontCamera,
+                        mirror = if (primaryIsRemote) false else isFrontCamera,
+                        zOrderMediaOverlay = false,
+                        onFirstFrameRendered = {
+                            if (primaryIsRemote) remoteFirstFrameRendered = true
+                        },
                         modifier = Modifier
                             .fillMaxSize()
-                            .testTag("webrtc_local_preview_view")
+                            .testTag(if (primaryIsRemote) "webrtc_remote_video_view" else "webrtc_local_preview_view")
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.22f))
-                )
+                if (!primaryIsRemote) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.22f))
+                    )
+                }
             }
 
             // Subtle top & bottom gradients so transparent status bar icons and controls stay crystal-clear over bright video
@@ -1012,8 +1026,29 @@ fun ActiveCallOverlay(
                 }
                 if (!hasAudioPermission && permissionsChecked) {
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { requestMissingCallPermissions() }) {
+                    Button(
+                        onClick = { requestMissingCallPermissions() },
+                        modifier = Modifier.testTag("call_allow_mic_button")
+                    ) {
                         Text("Allow Microphone")
+                    }
+                }
+                if (isVideo && !hasCameraPermission && permissionsChecked) {
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { requestMissingCallPermissions() },
+                        modifier = Modifier.testTag("call_allow_camera_button")
+                    ) {
+                        Text("Allow Camera")
+                    }
+                }
+                if (isVideo && hasCameraPermission && rtcState.cameraError != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { rtcEngine?.retryCamera() },
+                        modifier = Modifier.testTag("call_retry_camera_button")
+                    ) {
+                        Text(rtcState.cameraError ?: "Retry Camera")
                     }
                 }
                 if (rtcState.errorMessage != null) {
@@ -1106,8 +1141,12 @@ fun ActiveCallOverlay(
                             iconTint = if (cameraOn) Color.White else Color.Black,
                             buttonSizeDp = 52,
                             onClick = {
-                                cameraOn = !cameraOn
-                                rtcEngine?.setCameraEnabled(cameraOn)
+                                if (!hasCameraPermission) {
+                                    requestMissingCallPermissions()
+                                } else {
+                                    cameraOn = !cameraOn
+                                    rtcEngine?.setCameraEnabled(cameraOn)
+                                }
                             },
                             testTag = "call_camera_toggle_button"
                         )
