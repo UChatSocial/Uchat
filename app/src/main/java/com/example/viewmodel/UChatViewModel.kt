@@ -326,15 +326,42 @@ class UChatViewModel(
         _profileRetryTick.flatMapLatest { chatRepo.observeConversations(currentUserId) }
             .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
 
+    private val _optimisticChatPrefs = MutableStateFlow<Map<String, ChatPref>>(emptyMap())
+
     val chatPrefsState: StateFlow<Map<String, ChatPref>> =
-        _profileRetryTick.flatMapLatest {
-            chatRepo.observeChatPrefs(currentUserId)
-                .catch { emit(localCache?.getChatPrefs(currentUserId) ?: emptyMap()) }
+        combine(
+            _profileRetryTick.flatMapLatest {
+                chatRepo.observeChatPrefs(currentUserId)
+                    .catch { emit(localCache?.getChatPrefs(currentUserId) ?: emptyMap()) }
+            },
+            _optimisticChatPrefs
+        ) { remote, optimistic ->
+            if (optimistic.isEmpty()) remote else remote + optimistic
         }.stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
             localCache?.getChatPrefs(currentUserId) ?: emptyMap()
         )
+
+    private fun applyOptimisticChatPref(
+        conversationId: String,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+        muted: Boolean? = null,
+        hidden: Boolean? = null,
+        unreadCount: Long? = null
+    ) {
+        val current = chatPrefsState.value[conversationId] ?: ChatPref(conversationId = conversationId)
+        val updated = current.copy(
+            pinned = pinned ?: current.pinned,
+            archived = archived ?: current.archived,
+            muted = muted ?: current.muted,
+            hidden = hidden ?: current.hidden,
+            unreadCount = unreadCount?.coerceAtLeast(0L) ?: current.unreadCount
+        )
+        _optimisticChatPrefs.update { it + (conversationId to updated) }
+        localCache?.putChatPrefs(currentUserId, chatPrefsState.value + (conversationId to updated))
+    }
 
     val activeConversationTotalMessages: StateFlow<Int> =
         _activeConversationId
@@ -418,6 +445,7 @@ class UChatViewModel(
         _messagePageLimit.value = 60
         _activeConversationId.value = conversationId
         if (!conversationId.isNullOrBlank()) {
+            applyOptimisticChatPref(conversationId, unreadCount = 0L, hidden = false)
             viewModelScope.launch {
                 chatRepo.updateChatPref(conversationId, unreadCount = 0L, hidden = false)
             }
@@ -765,6 +793,7 @@ class UChatViewModel(
         viewModelScope.launch {
             chatRepo.getOrCreateDirectConversation(me, peer)
                 .onSuccess { convId ->
+                    applyOptimisticChatPref(convId, hidden = false)
                     _selectedTab.value = MainTab.CHATS
                     _activeConversationId.value = convId
                 }
@@ -777,6 +806,7 @@ class UChatViewModel(
         viewModelScope.launch {
             chatRepo.getOrCreateDirectConversation(me, me)
                 .onSuccess { convId ->
+                    applyOptimisticChatPref(convId, hidden = false, archived = false)
                     _selectedTab.value = MainTab.CHATS
                     _activeConversationId.value = convId
                 }
@@ -1243,38 +1273,46 @@ class UChatViewModel(
     }
 
     fun togglePin(conversationId: String, current: Boolean) {
+        val next = !current
+        applyOptimisticChatPref(conversationId, pinned = next)
         viewModelScope.launch {
-            chatRepo.updateChatPref(conversationId, pinned = !current)
+            chatRepo.updateChatPref(conversationId, pinned = next)
         }
     }
 
     fun toggleArchive(conversationId: String, current: Boolean) {
+        val next = !current
+        applyOptimisticChatPref(conversationId, archived = next)
         viewModelScope.launch {
-            chatRepo.updateChatPref(conversationId, archived = !current)
+            chatRepo.updateChatPref(conversationId, archived = next)
         }
     }
 
     fun toggleMute(conversationId: String, current: Boolean) {
+        val next = !current
+        applyOptimisticChatPref(conversationId, muted = next)
         viewModelScope.launch {
-            chatRepo.updateChatPref(conversationId, muted = !current)
+            chatRepo.updateChatPref(conversationId, muted = next)
         }
     }
 
     fun toggleReadUnread(conversationId: String, currentUnreadCount: Long) {
+        val nextUnread = if (currentUnreadCount > 0L) 0L else 1L
+        applyOptimisticChatPref(conversationId, unreadCount = nextUnread)
+        showStatus(if (nextUnread == 0L) "Marked as read" else "Marked as unread")
         viewModelScope.launch {
-            val nextUnread = if (currentUnreadCount > 0L) 0L else 1L
             chatRepo.updateChatPref(conversationId, unreadCount = nextUnread)
-            showStatus(if (nextUnread == 0L) "Marked as read" else "Marked as unread")
         }
     }
 
     fun hideConversation(conversationId: String) {
+        applyOptimisticChatPref(conversationId, hidden = true)
+        if (_activeConversationId.value == conversationId) {
+            _activeConversationId.value = null
+        }
+        showStatus("Conversation removed from your chat list")
         viewModelScope.launch {
             chatRepo.updateChatPref(conversationId, hidden = true)
-            if (_activeConversationId.value == conversationId) {
-                _activeConversationId.value = null
-            }
-            showStatus("Conversation removed from your chat list")
         }
     }
 

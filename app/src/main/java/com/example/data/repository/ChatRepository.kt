@@ -1068,6 +1068,7 @@ class ChatRepository(
                 }
                 supabase.restPost("chat_prefs", payload, upsert = true, onConflict = "owner_id,conversation_id")
             }
+            supabase.notifyLocalChange("chat_prefs")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

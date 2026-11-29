@@ -1,18 +1,10 @@
 package com.example.ui.screens
 
-import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +19,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -39,20 +30,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Wallpaper
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,7 +58,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,10 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -130,6 +113,8 @@ fun MyProfileSubpage(
     onSwitchAccount: (UChatSession) -> Unit,
     onAddAccount: () -> Unit,
     onSignOut: () -> Unit,
+    onSignOutAccount: (UChatSession) -> Unit = {},
+    onSignOutAllAccounts: () -> Unit = onSignOut,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -148,6 +133,7 @@ fun MyProfileSubpage(
     var saving by remember { mutableStateOf(false) }
     var showBirthdayPicker by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showOtherAccountsPicker by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -176,13 +162,12 @@ fun MyProfileSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_my_profile_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -552,25 +537,169 @@ fun MyProfileSubpage(
     }
 
     if (showSignOutConfirm) {
+        val otherAccounts = remember(savedAccounts, profile?.userId) {
+            savedAccounts.filterNot { it.userId == profile?.userId }
+        }
+        val hasMultipleAccounts = otherAccounts.isNotEmpty()
         AlertDialog(
-            onDismissRequest = { showSignOutConfirm = false },
+            onDismissRequest = {
+                showSignOutConfirm = false
+                showOtherAccountsPicker = false
+            },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text(strings.logOutConfirmTitle) },
-            text = { Text(strings.logOutConfirmBody) },
+            title = {
+                Text(
+                    text = if (hasMultipleAccounts) "Log out of UChat" else strings.logOutConfirmTitle,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                if (!hasMultipleAccounts) {
+                    Text(strings.logOutConfirmBody)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "You have ${savedAccounts.size} accounts signed in on this device. Choose how you want to log out:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        // 1. Log out current account (auto-switches to another saved account)
+                        OutlinedButton(
+                            onClick = {
+                                showSignOutConfirm = false
+                                showOtherAccountsPicker = false
+                                onSignOut()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("logout_current_account_button")
+                        ) {
+                            Text(
+                                text = "Log out @${profile?.username ?: "current"}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        // 2. Log out another account
+                        OutlinedButton(
+                            onClick = { showOtherAccountsPicker = !showOtherAccountsPicker },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("logout_another_account_button")
+                        ) {
+                            Text(
+                                text = if (showOtherAccountsPicker) "Hide other accounts" else "Log out another account",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        if (showOtherAccountsPicker) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                otherAccounts.forEach { acc ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        UserAvatar(
+                                            name = acc.displayName.ifBlank { acc.username },
+                                            avatarBase64 = null,
+                                            size = 34.dp
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = acc.displayName.ifBlank { acc.username },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "@${acc.username}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                onSignOutAccount(acc)
+                                                if (otherAccounts.size <= 1) {
+                                                    showOtherAccountsPicker = false
+                                                    showSignOutConfirm = false
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("logout_other_${acc.username}")
+                                        ) {
+                                            Text(
+                                                text = strings.logOut,
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Log out all accounts
+                        Button(
+                            onClick = {
+                                showSignOutConfirm = false
+                                showOtherAccountsPicker = false
+                                onSignOutAllAccounts()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("logout_all_accounts_button")
+                        ) {
+                            Text(
+                                text = "Log out all accounts (${savedAccounts.size})",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutConfirm = false
-                        onSignOut()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
-                    )
-                ) { Text(strings.logOut) }
+                if (!hasMultipleAccounts) {
+                    Button(
+                        onClick = {
+                            showSignOutConfirm = false
+                            onSignOut()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("confirm_single_logout_button")
+                    ) { Text(strings.logOut) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) { Text(strings.cancel) }
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        showOtherAccountsPicker = false
+                    }
+                ) { Text(strings.cancel) }
             }
         )
     }
@@ -610,13 +739,12 @@ fun ChatAndDisplaySubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_chat_display_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

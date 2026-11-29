@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,7 +96,6 @@ import com.example.ui.theme.AppStrings
 import com.example.ui.theme.ChatSwipeAction
 import com.example.ui.theme.LocalUChatColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -265,39 +263,46 @@ fun ChatSwipeGesturePickerCard(
     }
 
     val options = ChatSwipeAction.entries
-    val initialIndex = remember { options.indexOf(selectedAction).coerceAtLeast(0) }
-    val wheelState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val optionCount = options.size
+    val loopCycles = 2000
+    val totalVirtualItems = optionCount * loopCycles
+    val centerBase = (loopCycles / 2) * optionCount
+    val initialVirtualIndex = remember {
+        centerBase + options.indexOf(selectedAction).coerceAtLeast(0)
+    }
+    val wheelState = rememberLazyListState(initialFirstVisibleItemIndex = initialVirtualIndex)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = wheelState)
 
     val itemHeight = 44.dp
     val accentLineColor = if (isDark) Color(0xFF569CD6) else MaterialTheme.colorScheme.primary
     val titleAccentColor = if (isDark) Color(0xFF6AB2F2) else MaterialTheme.colorScheme.primary
 
-    // Determine whichever wheel option is closest to the center rail
-    val centeredIndex by remember {
+    // Determine whichever virtual wheel slot is closest to the center rail
+    val centeredVirtualIndex by remember {
         derivedStateOf {
             val layoutInfo = wheelState.layoutInfo
             val visible = layoutInfo.visibleItemsInfo
             if (visible.isEmpty()) {
-                wheelState.firstVisibleItemIndex.coerceIn(0, options.lastIndex)
+                wheelState.firstVisibleItemIndex.coerceIn(0, totalVirtualItems - 1)
             } else {
                 val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
                 visible.minByOrNull { item ->
                     abs((item.offset + item.size / 2) - viewportCenter)
-                }?.index?.coerceIn(0, options.lastIndex)
-                    ?: wheelState.firstVisibleItemIndex.coerceIn(0, options.lastIndex)
+                }?.index?.coerceIn(0, totalVirtualItems - 1)
+                    ?: wheelState.firstVisibleItemIndex.coerceIn(0, totalVirtualItems - 1)
             }
         }
     }
+    val centeredOptionIndex = ((centeredVirtualIndex % optionCount) + optionCount) % optionCount
 
-    // Track last announced index so we only play tick/haptic when scrolling between options
-    var lastNotifiedIndex by remember { mutableIntStateOf(initialIndex) }
+    // Track last announced virtual index so every crown step plays crisp haptic + tick sound infinitely
+    var lastNotifiedVirtualIndex by remember { mutableIntStateOf(initialVirtualIndex) }
     val previewBounce = remember { Animatable(0f) }
 
-    LaunchedEffect(centeredIndex) {
-        if (centeredIndex != lastNotifiedIndex) {
-            lastNotifiedIndex = centeredIndex
-            val nextAction = options[centeredIndex]
+    LaunchedEffect(centeredVirtualIndex) {
+        if (centeredVirtualIndex != lastNotifiedVirtualIndex) {
+            lastNotifiedVirtualIndex = centeredVirtualIndex
+            val nextAction = options[((centeredVirtualIndex % optionCount) + optionCount) % optionCount]
             triggerCrownHapticTick(context, haptic, heavy = false)
             scope.launch(Dispatchers.Default) {
                 soundPlayer.playTick(view)
@@ -314,16 +319,20 @@ fun ChatSwipeGesturePickerCard(
         }
     }
 
-    // Sync wheel if external preference changes while on screen
+    // Sync wheel if external preference changes while on screen (shortest circular delta)
     LaunchedEffect(selectedAction) {
-        val targetIdx = options.indexOf(selectedAction).coerceAtLeast(0)
-        if (targetIdx != centeredIndex && !wheelState.isScrollInProgress) {
-            lastNotifiedIndex = targetIdx
-            wheelState.animateScrollToItem(targetIdx)
+        val targetMod = options.indexOf(selectedAction).coerceAtLeast(0)
+        if (targetMod != centeredOptionIndex && !wheelState.isScrollInProgress) {
+            var delta = targetMod - centeredOptionIndex
+            if (delta > optionCount / 2) delta -= optionCount
+            if (delta < -optionCount / 2) delta += optionCount
+            val targetVirtual = (centeredVirtualIndex + delta).coerceIn(0, totalVirtualItems - 1)
+            lastNotifiedVirtualIndex = targetVirtual
+            wheelState.animateScrollToItem(targetVirtual)
         }
     }
 
-    val currentVisual = swipeActionVisualFor(options[centeredIndex], strings)
+    val currentVisual = swipeActionVisualFor(options[centeredOptionIndex], strings)
     val animatedTileColor by animateColorAsState(
         targetValue = currentVisual.color,
         animationSpec = tween(220),
@@ -366,8 +375,8 @@ fun ChatSwipeGesturePickerCard(
                     .background(animatedTileColor)
                     .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
                     .clickable {
-                        val nextIdx = (centeredIndex + 1) % options.size
-                        scope.launch { wheelState.animateScrollToItem(nextIdx) }
+                        val nextVirtual = (centeredVirtualIndex + 1).coerceAtMost(totalVirtualItems - 1)
+                        scope.launch { wheelState.animateScrollToItem(nextVirtual) }
                     }
                     .testTag("swipe_gesture_preview_tile")
             ) {
@@ -498,16 +507,17 @@ fun ChatSwipeGesturePickerCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(options, key = { _, action -> action.id }) { index, option ->
+                    items(count = totalVirtualItems, key = { it }) { virtualIdx ->
+                        val option = options[((virtualIdx % optionCount) + optionCount) % optionCount]
                         val visual = swipeActionVisualFor(option, strings)
                         // Continuous 3D crown curvature computed from live scroll offset
                         val distanceFromCenter by remember {
                             derivedStateOf {
                                 val layoutInfo = wheelState.layoutInfo
                                 val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
-                                val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                                val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == virtualIdx }
                                 if (itemInfo == null || itemInfo.size == 0) {
-                                    (index - centeredIndex).toFloat().coerceIn(-1.5f, 1.5f)
+                                    (virtualIdx - centeredVirtualIndex).toFloat().coerceIn(-1.5f, 1.5f)
                                 } else {
                                     val itemCenter = itemInfo.offset + itemInfo.size / 2f
                                     ((itemCenter - viewportCenter) / itemInfo.size.toFloat()).coerceIn(-1.5f, 1.5f)
@@ -526,7 +536,7 @@ fun ChatSwipeGesturePickerCard(
                                     indication = null
                                 ) {
                                     scope.launch {
-                                        wheelState.animateScrollToItem(index)
+                                        wheelState.animateScrollToItem(virtualIdx)
                                     }
                                 }
                                 .graphicsLayer {
@@ -537,7 +547,9 @@ fun ChatSwipeGesturePickerCard(
                                     scaleY = (1f - absDist * 0.18f).coerceIn(0.72f, 1f)
                                     alpha = (1f - absDist * 0.58f).coerceIn(0.28f, 1f)
                                 }
-                                .testTag("swipe_action_${option.id}"),
+                                .testTag(
+                                    if (isCenter) "swipe_action_${option.id}" else "swipe_action_${option.id}_$virtualIdx"
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -781,26 +793,19 @@ fun WipeSwipeChatRow(
                                         wipeSheen.animateTo(1.3f, tween(300, easing = FastOutSlowInEasing))
                                     }
                                     if (latestRemovesRow) {
-                                        // Full-width wipe-out before executing Archive/Delete
+                                        // Crisp full-width wipe-out then remove instantaneously with zero linger or snap-back
                                         offsetX.animateTo(
                                             targetValue = -rowWidthPx,
-                                            animationSpec = tween(230, easing = FastOutSlowInEasing)
+                                            animationSpec = tween(150, easing = FastOutSlowInEasing)
                                         )
                                         latestOnTrigger()
-                                        delay(140L)
-                                        // Reset safely in case item remains visible (e.g. error)
-                                        offsetX.snapTo(0f)
-                                        wipeFill.snapTo(0f)
-                                        wipeSheen.snapTo(-0.4f)
-                                        armedPastMiddle = false
-                                        isWipingOut = false
                                     } else {
-                                        // Tactile wipe pulse & bouncy spring back for Pin/Mute
-                                        offsetX.animateTo(
-                                            targetValue = -rowWidthPx * 0.66f,
-                                            animationSpec = tween(120, easing = FastOutSlowInEasing)
-                                        )
+                                        // Execute Pin/Mute immediately on release while finishing tactile wipe pulse
                                         latestOnTrigger()
+                                        offsetX.animateTo(
+                                            targetValue = -rowWidthPx * 0.64f,
+                                            animationSpec = tween(90, easing = FastOutSlowInEasing)
+                                        )
                                         offsetX.animateTo(
                                             targetValue = 0f,
                                             animationSpec = spring(
@@ -808,7 +813,7 @@ fun WipeSwipeChatRow(
                                                 stiffness = Spring.StiffnessMedium
                                             )
                                         )
-                                        wipeFill.animateTo(0f, tween(160))
+                                        wipeFill.animateTo(0f, tween(140))
                                         wipeSheen.snapTo(-0.4f)
                                         armedPastMiddle = false
                                         isWipingOut = false

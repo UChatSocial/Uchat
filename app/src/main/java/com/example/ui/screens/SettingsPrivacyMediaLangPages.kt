@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -146,13 +145,12 @@ fun PrivacyAndSafetySubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_privacy_safety_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -435,13 +433,12 @@ fun AlertsAndSoundsSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_alerts_sounds_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -619,13 +616,12 @@ fun MediaAndStorageSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_media_storage_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -920,13 +916,12 @@ fun AppLanguageSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_app_language_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1021,13 +1016,12 @@ fun HelpAndLegalSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
                 .testTag("settings_help_legal_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 42.dp
+                bottom = 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

@@ -112,6 +112,8 @@ private data class SettingsMenuEntry(
 fun SettingsTabScreen(
     viewModel: UChatViewModel,
     onSignOut: () -> Unit,
+    onSignOutAccount: (UChatSession) -> Unit = {},
+    onSignOutAllAccounts: () -> Unit = onSignOut,
     onOpenAdminPanel: () -> Unit = {},
     savedAccounts: List<UChatSession> = emptyList(),
     onSwitchAccount: (UChatSession) -> Unit = {},
@@ -152,6 +154,8 @@ fun SettingsTabScreen(
                 onSwitchAccount = onSwitchAccount,
                 onAddAccount = onAddAccount,
                 onSignOut = onSignOut,
+                onSignOutAccount = onSignOutAccount,
+                onSignOutAllAccounts = onSignOutAllAccounts,
                 onBack = { activeSubpage = null }
             )
             SettingsSubpage.CHAT_AND_DISPLAY -> ChatAndDisplaySubpage(

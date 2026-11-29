@@ -289,6 +289,38 @@ fun UChatAppRoot(
                         }
                     },
                     onAddAccount = { showAddAccountOverlay = true },
+                    onSignOutCurrentAccount = { beforeCleanup ->
+                        rootScope.launch {
+                            UChatRealtimeService.stop(context)
+                            UChatAppVisibility.activeConversationId = null
+                            UChatAppVisibility.activeCallId = null
+                            supabase.disconnectRealtime()
+                            authManager.signOutCurrentAccount(
+                                switchToNextIfAvailable = true,
+                                beforeSignOut = beforeCleanup
+                            )
+                        }
+                    },
+                    onSignOutSpecificAccount = { target, beforeCleanupIfCurrent ->
+                        rootScope.launch {
+                            if (target.userId == activeSession.userId) {
+                                UChatRealtimeService.stop(context)
+                                UChatAppVisibility.activeConversationId = null
+                                UChatAppVisibility.activeCallId = null
+                                supabase.disconnectRealtime()
+                            }
+                            authManager.signOutSpecificAccount(target, beforeCleanupIfCurrent)
+                        }
+                    },
+                    onSignOutAllAccounts = { beforeCleanup ->
+                        rootScope.launch {
+                            UChatRealtimeService.stop(context)
+                            UChatAppVisibility.activeConversationId = null
+                            UChatAppVisibility.activeCallId = null
+                            supabase.disconnectRealtime()
+                            authManager.signOutAllAccounts(beforeCleanup)
+                        }
+                    },
                     pendingIntentFlow = pendingIntentFlow,
                     onConsumePendingIntent = onConsumePendingIntent,
                     pendingShareFlow = pendingShareFlow,
@@ -367,6 +399,9 @@ private fun AuthenticatedUChatApp(
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
     onAddAccount: () -> Unit,
+    onSignOutCurrentAccount: (suspend () -> Unit) -> Unit,
+    onSignOutSpecificAccount: (UChatSession, suspend () -> Unit) -> Unit,
+    onSignOutAllAccounts: (suspend () -> Unit) -> Unit,
     pendingIntentFlow: StateFlow<Intent?>,
     onConsumePendingIntent: () -> Unit,
     pendingShareFlow: StateFlow<IncomingSharePayload?>,
@@ -503,20 +538,30 @@ private fun AuthenticatedUChatApp(
     }
 
     fun performSignOut(markOffline: Boolean) {
-        scope.launch {
-            UChatRealtimeService.stop(context)
-            UChatAppVisibility.activeConversationId = null
-            UChatAppVisibility.activeCallId = null
-            supabase.disconnectRealtime()
-            supabase.auth.signOut(
-                beforeSignOut = {
-                    if (markOffline) {
-                        viewModel.markOfflineBeforeSignOut()
-                    } else {
-                        viewModel.clearUserLocalCache()
-                    }
-                }
-            )
+        onSignOutCurrentAccount {
+            if (markOffline) {
+                viewModel.markOfflineBeforeSignOut()
+            } else {
+                viewModel.clearUserLocalCache()
+            }
+        }
+    }
+
+    fun performSignOutSpecific(target: UChatSession) {
+        onSignOutSpecificAccount(target) {
+            viewModel.markOfflineBeforeSignOut()
+        }
+        if (target.userId != currentUserId) {
+            localCache.clearUserCache(target.userId)
+            viewModel.showStatus("Logged out @${target.username}")
+        }
+    }
+
+    fun performSignOutAll() {
+        val allIds = savedAccounts.map { it.userId }.toSet() + currentUserId
+        allIds.forEach { uid -> localCache.clearUserCache(uid) }
+        onSignOutAllAccounts {
+            viewModel.markOfflineBeforeSignOut()
         }
     }
 
@@ -749,6 +794,8 @@ private fun AuthenticatedUChatApp(
                                                 selectedTab = selectedTab,
                                                 viewModel = viewModel,
                                                 onSignOut = { performSignOut(markOffline = true) },
+                                                onSignOutAccount = { performSignOutSpecific(it) },
+                                                onSignOutAllAccounts = { performSignOutAll() },
                                                 onOpenAdminPanel = { adminOverlayStage = 1 },
                                                 savedAccounts = savedAccounts,
                                                 onSwitchAccount = onSwitchAccount,
@@ -890,6 +937,8 @@ private fun AuthenticatedUChatApp(
                                             tab = UChatTabs[page].tab,
                                             viewModel = viewModel,
                                             onSignOut = { performSignOut(markOffline = true) },
+                                            onSignOutAccount = { performSignOutSpecific(it) },
+                                            onSignOutAllAccounts = { performSignOutAll() },
                                             onOpenAdminPanel = { adminOverlayStage = 1 },
                                             savedAccounts = savedAccounts,
                                             onSwitchAccount = onSwitchAccount,
@@ -1070,6 +1119,8 @@ private fun TabPageContent(
     tab: MainTab,
     viewModel: UChatViewModel,
     onSignOut: () -> Unit,
+    onSignOutAccount: (UChatSession) -> Unit,
+    onSignOutAllAccounts: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
@@ -1088,6 +1139,8 @@ private fun TabPageContent(
         MainTab.SETTINGS -> SettingsTabScreen(
             viewModel = viewModel,
             onSignOut = onSignOut,
+            onSignOutAccount = onSignOutAccount,
+            onSignOutAllAccounts = onSignOutAllAccounts,
             onOpenAdminPanel = onOpenAdminPanel,
             savedAccounts = savedAccounts,
             onSwitchAccount = onSwitchAccount,
@@ -1101,6 +1154,8 @@ private fun TabMasterContent(
     selectedTab: MainTab,
     viewModel: UChatViewModel,
     onSignOut: () -> Unit,
+    onSignOutAccount: (UChatSession) -> Unit,
+    onSignOutAllAccounts: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
@@ -1111,6 +1166,8 @@ private fun TabMasterContent(
             tab = tab,
             viewModel = viewModel,
             onSignOut = onSignOut,
+            onSignOutAccount = onSignOutAccount,
+            onSignOutAllAccounts = onSignOutAllAccounts,
             onOpenAdminPanel = onOpenAdminPanel,
             savedAccounts = savedAccounts,
             onSwitchAccount = onSwitchAccount,

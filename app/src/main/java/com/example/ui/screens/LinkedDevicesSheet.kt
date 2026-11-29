@@ -173,9 +173,11 @@ fun LinkedDevicesBody(
     val webDevices = remember(devices) { devices.filter { it.deviceType == "web" } }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding(),
+        modifier = if (showHeader) {
+            Modifier.fillMaxSize().navigationBarsPadding()
+        } else {
+            Modifier.fillMaxSize()
+        },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {

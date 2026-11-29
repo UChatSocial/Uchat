@@ -119,7 +119,7 @@ class UChatAuthManager(private val appContext: Context) {
             .putString("username", session.username)
             .putString("display_name", session.displayName)
             .putString("session_token", session.sessionToken)
-            .apply()
+            .commit()
     }
 
     private suspend fun verifyRestoredSession(token: String) {
@@ -279,34 +279,122 @@ class UChatAuthManager(private val appContext: Context) {
         }
     }
 
+    private fun revokeTokenAsync(token: String?) {
+        if (token.isNullOrBlank() || !SupabaseConfig.isConfigured) return
+        scope.launch {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signout")
+                    .addHeader("apikey", SupabaseConfig.anonKey)
+                    .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                    .addHeader("x-uchat-token", token)
+                    .addHeader("Content-Type", "application/json")
+                    .post("{}".toRequestBody(JSON_MEDIA))
+                    .build()
+                http.newCall(req).execute().close()
+            }
+        }
+    }
+
     suspend fun signOut(beforeSignOut: suspend () -> Unit = {}) {
+        signOutCurrentAccount(switchToNextIfAvailable = false, beforeSignOut = beforeSignOut)
+    }
+
+    /**
+     * Immediately signs out the currently active account locally (never blocked by network calls),
+     * optionally switches straight to another saved account, and revokes the old session in the background.
+     */
+    suspend fun signOutCurrentAccount(
+        switchToNextIfAvailable: Boolean = true,
+        beforeSignOut: suspend () -> Unit = {}
+    ) {
         withContext(NonCancellable) {
-            runCatching { beforeSignOut() }
-            val token = _session.value?.sessionToken
-            if (!token.isNullOrBlank() && SupabaseConfig.isConfigured) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val req = Request.Builder()
-                            .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signout")
-                            .addHeader("apikey", SupabaseConfig.anonKey)
-                            .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
-                            .addHeader("x-uchat-token", token)
-                            .addHeader("Content-Type", "application/json")
-                            .post("{}".toRequestBody(JSON_MEDIA))
-                            .build()
-                        http.newCall(req).execute().close()
+            val current = _session.value
+            val remaining = if (current != null) {
+                _savedAccounts.value.filterNot { it.userId == current.userId }
+            } else {
+                _savedAccounts.value
+            }
+
+            if (switchToNextIfAvailable && remaining.isNotEmpty()) {
+                val nextAccount = remaining.first()
+                _savedAccounts.value = remaining
+                persistSavedAccounts(remaining)
+                _session.value = nextAccount
+                writeFastSession(nextAccount)
+                runCatching {
+                    appContext.uchatSessionStore.edit { prefs ->
+                        prefs[keyUserId] = nextAccount.userId
+                        prefs[keyUsername] = nextAccount.username
+                        prefs[keyDisplayName] = nextAccount.displayName
+                        prefs[keySessionToken] = nextAccount.sessionToken
                     }
                 }
+            } else {
+                _session.value = null
+                _savedAccounts.value = remaining
+                persistSavedAccounts(remaining)
+                fastPrefs.edit().clear().commit()
+                runCatching { appContext.uchatSessionStore.edit { it.clear() } }
             }
-            clearLocalSession()
+
+            // Never block UI sign-out on flaky device networks; perform server cleanup in long-lived IO scope
+            scope.launch {
+                runCatching { beforeSignOut() }
+                revokeTokenAsync(current?.sessionToken)
+            }
+        }
+    }
+
+    /**
+     * Immediately logs out a specific saved account (either another saved account or the active one).
+     */
+    suspend fun signOutSpecificAccount(
+        target: UChatSession,
+        beforeSignOutIfCurrent: suspend () -> Unit = {}
+    ) {
+        withContext(NonCancellable) {
+            if (_session.value?.userId == target.userId) {
+                signOutCurrentAccount(
+                    switchToNextIfAvailable = true,
+                    beforeSignOut = beforeSignOutIfCurrent
+                )
+            } else {
+                removeSavedAccount(target.userId)
+                revokeTokenAsync(target.sessionToken)
+            }
+        }
+    }
+
+    /**
+     * Immediately logs out EVERY saved account on this device and returns straight to the login screen.
+     */
+    suspend fun signOutAllAccounts(beforeSignOut: suspend () -> Unit = {}) {
+        withContext(NonCancellable) {
+            val tokens = buildSet {
+                _session.value?.sessionToken?.takeIf { it.isNotBlank() }?.let { add(it) }
+                _savedAccounts.value.forEach { acc ->
+                    if (acc.sessionToken.isNotBlank()) add(acc.sessionToken)
+                }
+            }
+            _session.value = null
+            _savedAccounts.value = emptyList()
+            fastPrefs.edit().clear().commit()
+            accountsPrefs.edit().clear().commit()
+            runCatching { appContext.uchatSessionStore.edit { it.clear() } }
+
+            scope.launch {
+                runCatching { beforeSignOut() }
+                tokens.forEach { token -> revokeTokenAsync(token) }
+            }
         }
     }
 
     suspend fun clearLocalSession() {
         val currentUid = _session.value?.userId
         _session.value = null
-        fastPrefs.edit().clear().apply()
-        appContext.uchatSessionStore.edit { it.clear() }
+        fastPrefs.edit().clear().commit()
+        runCatching { appContext.uchatSessionStore.edit { it.clear() } }
         if (!currentUid.isNullOrBlank()) {
             removeSavedAccount(currentUid)
         }
@@ -407,7 +495,7 @@ class UChatAuthManager(private val appContext: Context) {
                         .put("session_token", acc.sessionToken)
                 )
             }
-            accountsPrefs.edit().putString("accounts_json", arr.toString()).apply()
+            accountsPrefs.edit().putString("accounts_json", arr.toString()).commit()
         }
     }
 
