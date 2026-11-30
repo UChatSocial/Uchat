@@ -38,9 +38,12 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Refresh
@@ -78,6 +81,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
+import com.example.data.security.AppLockManager
+import com.example.data.security.AppLockMode
 import com.example.media.CallAudioController
 import com.example.media.MediaUtils
 import com.example.media.StorageAccessManager
@@ -116,6 +121,9 @@ fun PrivacyAndSafetySubpage(
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val profilePhotoPrivacy by UChatUiPreferences.profilePhotoPrivacy.collectAsStateWithLifecycle()
     val birthdayPrivacy by UChatUiPreferences.birthdayPrivacy.collectAsStateWithLifecycle()
+    val appLockEnabled by AppLockManager.isEnabled.collectAsStateWithLifecycle()
+    val appLockBiometricEnabled by AppLockManager.biometricEnabled.collectAsStateWithLifecycle()
+    val biometricReady = remember(context) { AppLockManager.isBiometricHardwareReady(context) }
 
     var showBlockedDialog by remember { mutableStateOf(false) }
 
@@ -154,6 +162,168 @@ fun PrivacyAndSafetySubpage(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // App Lock (4-digit PIN + Screenshot-proof Liquid Glass keypad)
+            item {
+                GlassCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (appLockEnabled) {
+                                    AppLockManager.openFlow(AppLockMode.DISABLE_VERIFY)
+                                } else {
+                                    AppLockManager.openFlow(AppLockMode.SETUP)
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("privacy_app_lock_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Lock",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = if (appLockEnabled) {
+                                    "4-digit PIN active • Locks every time you enter"
+                                } else {
+                                    "Protect UChat with a 4-digit PIN"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = appLockEnabled,
+                            onCheckedChange = { shouldEnable ->
+                                if (shouldEnable) {
+                                    AppLockManager.openFlow(AppLockMode.SETUP)
+                                } else {
+                                    AppLockManager.openFlow(AppLockMode.DISABLE_VERIFY)
+                                }
+                            },
+                            modifier = Modifier.testTag("privacy_app_lock_switch")
+                        )
+                    }
+
+                    if (appLockEnabled) {
+                        GlassDivider(startIndent = 16.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { AppLockManager.openFlow(AppLockMode.CHANGE_PIN) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("privacy_app_lock_change_pin_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Pin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Change 4-digit PIN",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "Update your App Lock passcode",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (biometricReady) {
+                            GlassDivider(startIndent = 16.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        AppLockManager.setBiometricEnabled(context, !appLockBiometricEnabled)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("privacy_app_lock_biometric_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Fingerprint,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Unlock with Fingerprint",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "Use biometrics on the App Lock screen",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = appLockBiometricEnabled,
+                                    onCheckedChange = { enabled ->
+                                        AppLockManager.setBiometricEnabled(context, enabled)
+                                    },
+                                    modifier = Modifier.testTag("privacy_app_lock_biometric_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 GlassCard {
                     PrivacyAudienceRow(

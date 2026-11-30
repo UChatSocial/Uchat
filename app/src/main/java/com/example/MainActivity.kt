@@ -114,6 +114,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
+import com.example.data.security.AppLockManager
+import com.example.data.security.AppLockMode
 import com.example.data.supabase.UChatSession
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Ps5WelcomeOverlay
@@ -121,6 +123,7 @@ import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AdminPasscodeScreen
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallsTabScreen
 import com.example.ui.screens.ChannelDetailScreen
@@ -172,6 +175,7 @@ class MainActivity : ComponentActivity() {
         AppIconManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
+        AppLockManager.init(this)
         AppLanguageManager.init(this)
         NotificationHelper.ensureChannels(this)
         captureIncomingIntent(intent)
@@ -230,11 +234,26 @@ fun UChatAppRoot(
     val session by authManager.session.collectAsStateWithLifecycle()
     val savedAccounts by authManager.savedAccounts.collectAsStateWithLifecycle()
     val initializing by authManager.initializing.collectAsStateWithLifecycle()
+    val appLockEnabled by AppLockManager.isEnabled.collectAsStateWithLifecycle()
+    val appLockLocked by AppLockManager.isLocked.collectAsStateWithLifecycle()
+    val activeLockFlow by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val rootScope = rememberCoroutineScope()
     var sawLoggedOutState by remember { mutableStateOf(false) }
     var showWelcomeOverlay by remember { mutableStateOf(false) }
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
     var showAddAccountOverlay by remember { mutableStateOf(false) }
+
+    // Re-lock UChat whenever the user leaves the app so every entry requires the 4-digit PIN
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                AppLockManager.lockIfEnabled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(initializing, session) {
         if (!initializing) {
@@ -249,16 +268,27 @@ fun UChatAppRoot(
         }
     }
 
-    if (initializing) {
+    if (appLockEnabled && appLockLocked) {
         UChatTheme {
-            Box(
-                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
+            AppLockScreen(
+                mode = AppLockMode.UNLOCK,
+                onSuccess = { /* AppLockManager.unlock() already triggered */ }
+            )
         }
-    } else if (session == null) {
+        return
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (initializing) {
+            UChatTheme {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        } else if (session == null) {
         UChatTheme(forceLightStatusBars = true) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AuthScreen(
@@ -371,6 +401,19 @@ fun UChatAppRoot(
                         onFinished = { showWelcomeOverlay = false }
                     )
                 }
+            }
+        }
+        }
+
+        // Full-screen Setup / Change PIN / Disable Verify overlay above everything (including bottom nav)
+        val lockFlowMode = activeLockFlow
+        if (lockFlowMode != null) {
+            UChatTheme {
+                AppLockScreen(
+                    mode = lockFlowMode,
+                    onSuccess = { AppLockManager.closeFlow() },
+                    onCancel = { AppLockManager.closeFlow() }
+                )
             }
         }
     }
@@ -704,7 +747,10 @@ private fun AuthenticatedUChatApp(
                         val appStrings = LocalAppStrings.current
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val hostView = LocalView.current
-                        val isAlwaysDarkOverlay = adminOverlayStage == 1 || activeCall != null
+                        val activeLockFlowOverlay by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
+                        val isAlwaysDarkOverlay = adminOverlayStage == 1 ||
+                            activeCall != null ||
+                            activeLockFlowOverlay != null
                         SideEffect {
                             val window = (hostView.context as? Activity)?.window
                             if (window != null) {

@@ -350,11 +350,18 @@ fun ChatsTabScreen(
                                 val peerProfile = conv.peerUid(myUid)?.let { profileByUid[it] }
                                 val removesRow = swipeAction == ChatSwipeAction.DELETE ||
                                     swipeAction == ChatSwipeAction.ARCHIVE
+                                val swipeLabel = when (swipeAction) {
+                                    ChatSwipeAction.MUTE -> if (pref?.muted == true) "Unmute" else strings.swipeMute
+                                    ChatSwipeAction.PIN -> if (pref?.pinned == true) "Unpin" else strings.swipePin
+                                    ChatSwipeAction.ARCHIVE -> if (pref?.archived == true) "Unarchive" else strings.swipeArchive
+                                    ChatSwipeAction.DELETE -> strings.swipeDelete
+                                }
                                 Column(modifier = Modifier.animateItem()) {
                                     WipeSwipeChatRow(
                                         action = swipeAction,
                                         strings = strings,
                                         removesRowOnTrigger = removesRow,
+                                        overrideLabel = swipeLabel,
                                         onTriggerAction = {
                                             when (swipeAction) {
                                                 ChatSwipeAction.MUTE -> viewModel.toggleMute(conv.id, pref?.muted == true)

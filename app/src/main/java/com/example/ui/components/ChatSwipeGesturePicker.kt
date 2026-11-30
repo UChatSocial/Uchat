@@ -587,6 +587,7 @@ fun WipeSwipeChatRow(
     removesRowOnTrigger: Boolean,
     onTriggerAction: () -> Unit,
     modifier: Modifier = Modifier,
+    overrideLabel: String? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -594,6 +595,7 @@ fun WipeSwipeChatRow(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val visual = swipeActionVisualFor(action, strings)
+    val displayLabel = overrideLabel ?: visual.label
     val latestOnTrigger by rememberUpdatedState(onTriggerAction)
     val latestRemovesRow by rememberUpdatedState(removesRowOnTrigger)
 
@@ -683,7 +685,7 @@ fun WipeSwipeChatRow(
                 ) {
                     if (armedPastMiddle || swipeProgress > 0.36f) {
                         Text(
-                            text = visual.label,
+                            text = displayLabel,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -720,8 +722,8 @@ fun WipeSwipeChatRow(
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .graphicsLayer {
-                    // Subtle fade as row completes a full-width wipe-out
-                    if (isWipingOut && rowWidthPx > 1f) {
+                    // Subtle fade ONLY when row is wiping completely off-screen (Delete / Archive)
+                    if (isWipingOut && latestRemovesRow && rowWidthPx > 1f) {
                         val outFrac = (-offsetX.value / rowWidthPx).coerceIn(0f, 1f)
                         alpha = (1f - ((outFrac - 0.55f) / 0.45f).coerceIn(0f, 1f))
                     }
@@ -800,20 +802,16 @@ fun WipeSwipeChatRow(
                                         )
                                         latestOnTrigger()
                                     } else {
-                                        // Execute Pin/Mute immediately on release while finishing tactile wipe pulse
+                                        // Execute Pin/Mute instantaneously on release and swiftly glide back in parallel
+                                        triggerCrownHapticTick(context, haptic, heavy = false)
                                         latestOnTrigger()
-                                        offsetX.animateTo(
-                                            targetValue = -rowWidthPx * 0.64f,
-                                            animationSpec = tween(90, easing = FastOutSlowInEasing)
-                                        )
+                                        launch {
+                                            wipeFill.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                                        }
                                         offsetX.animateTo(
                                             targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
+                                            animationSpec = tween(160, easing = FastOutSlowInEasing)
                                         )
-                                        wipeFill.animateTo(0f, tween(140))
                                         wipeSheen.snapTo(-0.4f)
                                         armedPastMiddle = false
                                         isWipingOut = false
