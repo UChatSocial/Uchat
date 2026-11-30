@@ -92,6 +92,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
+import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
@@ -137,6 +138,9 @@ fun ChatsTabScreen(
     var showNewGroupSheet by remember { mutableStateOf(false) }
     var contextConversation by remember { mutableStateOf<Conversation?>(null) }
     var previewUser by remember { mutableStateOf<UserProfile?>(null) }
+    var photoPopupConversation by remember { mutableStateOf<Conversation?>(null) }
+    val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
+    val myProfile = (myProfileState as? UiState.Success)?.data
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -356,12 +360,18 @@ fun ChatsTabScreen(
                                     ChatSwipeAction.ARCHIVE -> if (pref?.archived == true) "Unarchive" else strings.swipeArchive
                                     ChatSwipeAction.DELETE -> strings.swipeDelete
                                 }
+                                val swipeIcon = when (swipeAction) {
+                                    ChatSwipeAction.MUTE -> if (pref?.muted == true) Icons.Filled.NotificationsActive else Icons.AutoMirrored.Filled.VolumeOff
+                                    ChatSwipeAction.ARCHIVE -> if (pref?.archived == true) Icons.Filled.Unarchive else Icons.Filled.Archive
+                                    else -> null
+                                }
                                 Column(modifier = Modifier.animateItem()) {
                                     WipeSwipeChatRow(
                                         action = swipeAction,
                                         strings = strings,
                                         removesRowOnTrigger = removesRow,
                                         overrideLabel = swipeLabel,
+                                        overrideIcon = swipeIcon,
                                         onTriggerAction = {
                                             when (swipeAction) {
                                                 ChatSwipeAction.MUTE -> viewModel.toggleMute(conv.id, pref?.muted == true)
@@ -379,7 +389,14 @@ fun ChatsTabScreen(
                                             profileByUid = profileByUid,
                                             presenceNowMs = presenceNowMs,
                                             onClick = { onOpenConversation(conv.id) },
-                                            onLongClick = { contextConversation = conv }
+                                            onLongClick = { contextConversation = conv },
+                                            onAvatarClick = {
+                                                if (conv.kind == "direct") {
+                                                    photoPopupConversation = conv
+                                                } else {
+                                                    onOpenConversation(conv.id)
+                                                }
+                                            }
                                         )
                                     }
                                     HorizontalDivider(
@@ -556,6 +573,39 @@ fun ChatsTabScreen(
             }
         )
     }
+
+    // WhatsApp-style Profile Photo Popup on clicking a chat avatar
+    photoPopupConversation?.let { conv ->
+        val isSelfChat = conv.isSelfChat(myUid)
+        val peerUid = conv.peerUid(myUid)
+        val popupProfile = if (isSelfChat) {
+            myProfile ?: UserProfile(
+                id = myUid,
+                userId = myUid,
+                displayName = "Me (You)",
+                username = ""
+            )
+        } else {
+            peerUid?.let { profileByUid[it] } ?: UserProfile(
+                id = peerUid.orEmpty(),
+                userId = peerUid.orEmpty(),
+                username = conv.peerUsername(myUid, profileByUid).removePrefix("@"),
+                displayName = conv.displayTitle(myUid, profileByUid)
+            )
+        }
+        val popupTitle = if (isSelfChat) "Me (You)" else conv.displayTitle(myUid, profileByUid)
+        ProfilePhotoPopupDialog(
+            profile = popupProfile,
+            displayTitle = popupTitle,
+            isSelf = isSelfChat,
+            presenceNowMs = presenceNowMs,
+            onDismiss = { photoPopupConversation = null },
+            onOpenChat = {
+                photoPopupConversation = null
+                onOpenConversation(conv.id)
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -568,12 +618,17 @@ private fun ConversationRow(
     profileByUid: Map<String, UserProfile>,
     presenceNowMs: Long,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onAvatarClick: () -> Unit
 ) {
     val isSelfChat = conversation.isSelfChat(myUid)
     val isOnline = !isSelfChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
     val isTyping = !isSelfChat && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
-    val avatar = if (conversation.kind == "group") conversation.avatarBase64 else peerProfile?.avatarBase64
+    val avatar = when {
+        conversation.kind == "group" -> conversation.avatarBase64
+        peerProfile?.showProfilePhoto == false -> null
+        else -> peerProfile?.avatarBase64
+    }
     val unread = pref?.unreadCount ?: 0L
     val liveTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
@@ -586,15 +641,22 @@ private fun ConversationRow(
             .testTag("conversation_row_${conversation.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        UserAvatar(
-            name = liveTitle,
-            avatarBase64 = avatar,
-            size = 54.dp,
-            online = isOnline,
-            showOfflineDot = !isSelfChat && conversation.kind == "direct" && peerProfile != null,
-            isGroup = conversation.kind == "group",
-            isSelfChat = isSelfChat
-        )
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClickLabel = "View profile photo", onClick = onAvatarClick)
+                .testTag("conversation_avatar_${conversation.id}")
+        ) {
+            UserAvatar(
+                name = liveTitle,
+                avatarBase64 = avatar,
+                size = 54.dp,
+                online = isOnline,
+                showOfflineDot = !isSelfChat && conversation.kind == "direct" && peerProfile != null,
+                isGroup = conversation.kind == "group",
+                isSelfChat = isSelfChat
+            )
+        }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -640,12 +702,20 @@ private fun ConversationRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (pref?.muted == true) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.VolumeOff,
-                            contentDescription = "Muted",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Surface(
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("conversation_muted_badge_${conversation.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = "Muted",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(14.dp)
+                            )
+                        }
                     }
                     if (pref?.pinned == true) {
                         Icon(

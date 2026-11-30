@@ -486,10 +486,11 @@ class UChatViewModel(
         displayName: String,
         about: String,
         avatarBase64: String?,
+        birthday: String? = null,
         onDone: (Result<Unit>) -> Unit
     ) {
         viewModelScope.launch {
-            val res = profileRepo.updateProfile(currentUsername, newUsername, displayName, about, avatarBase64)
+            val res = profileRepo.updateProfile(currentUsername, newUsername, displayName, about, avatarBase64, birthday)
             if (res.isSuccess) {
                 launch {
                     chatRepo.propagateUserProfileRename(
@@ -503,16 +504,31 @@ class UChatViewModel(
         }
     }
 
+    fun updateMyBirthday(birthday: String) {
+        viewModelScope.launch {
+            profileRepo.updateBirthday(birthday)
+        }
+    }
+
     fun updatePrivacy(
         showLastSeen: Boolean,
         showOnline: Boolean,
         showAbout: Boolean,
         readReceipts: Boolean,
-        discoverable: Boolean
+        discoverable: Boolean,
+        showProfilePhoto: Boolean? = null,
+        showBirthday: Boolean? = null
     ) {
         viewModelScope.launch {
-            profileRepo.updatePrivacy(showLastSeen, showOnline, showAbout, readReceipts, discoverable)
-                .onFailure { showStatus(it.message ?: "Failed to save privacy settings") }
+            profileRepo.updatePrivacy(
+                showLastSeen = showLastSeen,
+                showOnline = showOnline,
+                showAbout = showAbout,
+                readReceipts = readReceipts,
+                discoverable = discoverable,
+                showProfilePhoto = showProfilePhoto,
+                showBirthday = showBirthday
+            ).onFailure { showStatus(it.message ?: "Failed to save privacy settings") }
         }
     }
 
@@ -798,6 +814,38 @@ class UChatViewModel(
                     _activeConversationId.value = convId
                 }
                 .onFailure { showStatus(it.message ?: "Unable to start chat") }
+        }
+    }
+
+    fun openDirectChatByUsername(rawUsername: String) {
+        val clean = rawUsername.trim().removePrefix("@").lowercase()
+        if (clean.isBlank()) return
+        val me = (myProfileState.value as? UiState.Success)?.data ?: return
+        if (me.usernameLower.equals(clean, ignoreCase = true) || me.username.equals(clean, ignoreCase = true)) {
+            openSelfChat()
+            return
+        }
+        viewModelScope.launch {
+            val knownProfiles = (discoverableProfilesState.value as? UiState.Success)?.data.orEmpty()
+            val peer = knownProfiles.firstOrNull {
+                it.usernameLower.equals(clean, ignoreCase = true) || it.username.equals(clean, ignoreCase = true)
+            } ?: profileRepo.findProfileByUsername(clean).getOrNull()
+
+            if (peer == null) {
+                showStatus("User @$clean not found on UChat")
+                return@launch
+            }
+            if (peer.userId == me.userId) {
+                openSelfChat()
+                return@launch
+            }
+            chatRepo.getOrCreateDirectConversation(me, peer)
+                .onSuccess { convId ->
+                    applyOptimisticChatPref(convId, hidden = false, archived = false)
+                    _selectedTab.value = MainTab.CHATS
+                    _activeConversationId.value = convId
+                }
+                .onFailure { showStatus(it.message ?: "Unable to open chat with @$clean") }
         }
     }
 
@@ -1275,6 +1323,7 @@ class UChatViewModel(
     fun togglePin(conversationId: String, current: Boolean) {
         val next = !current
         applyOptimisticChatPref(conversationId, pinned = next)
+        showStatus(if (next) "Chat pinned" else "Chat unpinned")
         viewModelScope.launch {
             chatRepo.updateChatPref(conversationId, pinned = next)
         }
@@ -1283,6 +1332,7 @@ class UChatViewModel(
     fun toggleArchive(conversationId: String, current: Boolean) {
         val next = !current
         applyOptimisticChatPref(conversationId, archived = next)
+        showStatus(if (next) "Chat archived" else "Chat unarchived")
         viewModelScope.launch {
             chatRepo.updateChatPref(conversationId, archived = next)
         }
@@ -1291,6 +1341,7 @@ class UChatViewModel(
     fun toggleMute(conversationId: String, current: Boolean) {
         val next = !current
         applyOptimisticChatPref(conversationId, muted = next)
+        showStatus(if (next) "Chat muted" else "Chat unmuted")
         viewModelScope.launch {
             chatRepo.updateChatPref(conversationId, muted = next)
         }

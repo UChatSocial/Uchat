@@ -155,6 +155,9 @@ class MainActivity : ComponentActivity() {
     private val _pendingSharePayload = MutableStateFlow<IncomingSharePayload?>(null)
     private val pendingSharePayload: StateFlow<IncomingSharePayload?> = _pendingSharePayload.asStateFlow()
 
+    private val _pendingProfileUsername = MutableStateFlow<String?>(null)
+    private val pendingProfileUsername: StateFlow<String?> = _pendingProfileUsername.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -187,7 +190,9 @@ class MainActivity : ComponentActivity() {
                 onConsumePendingShare = {
                     IncomingShareHelper.cleanupPayload(_pendingSharePayload.value)
                     _pendingSharePayload.value = null
-                }
+                },
+                pendingProfileUsernameFlow = pendingProfileUsername,
+                onConsumePendingProfileUsername = { _pendingProfileUsername.value = null }
             )
         }
     }
@@ -198,8 +203,34 @@ class MainActivity : ComponentActivity() {
         captureIncomingIntent(intent)
     }
 
+    private fun extractProfileUsernameFromIntent(intent: Intent): String? {
+        if (intent.action != Intent.ACTION_VIEW) return null
+        val uri = intent.data ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val candidate = when {
+            scheme == "uchat" && host == "u" -> {
+                uri.pathSegments.firstOrNull() ?: uri.getQueryParameter("username")
+            }
+            (scheme == "https" || scheme == "http") && host == "uchatsocial.pages.dev" -> {
+                val segs = uri.pathSegments
+                if (segs.size >= 2 && segs[0].equals("u", ignoreCase = true)) {
+                    segs[1]
+                } else {
+                    uri.getQueryParameter("u") ?: uri.getQueryParameter("username")
+                }
+            }
+            else -> null
+        }
+        return candidate?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.length in 3..24 }
+    }
+
     private fun captureIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        extractProfileUsernameFromIntent(intent)?.let { targetUsername ->
+            _pendingProfileUsername.value = targetUsername
+            return
+        }
         if (IncomingShareHelper.isShareIntent(intent)) {
             val copy = Intent(intent)
             lifecycleScope.launch {
@@ -225,7 +256,9 @@ fun UChatAppRoot(
     pendingIntentFlow: StateFlow<Intent?>,
     onConsumePendingIntent: () -> Unit,
     pendingShareFlow: StateFlow<IncomingSharePayload?>,
-    onConsumePendingShare: () -> Unit
+    onConsumePendingShare: () -> Unit,
+    pendingProfileUsernameFlow: StateFlow<String?>,
+    onConsumePendingProfileUsername: () -> Unit
 ) {
     val context = LocalContext.current
     val authManager = remember(context) { UChatAuthManager(context.applicationContext) }
@@ -244,11 +277,13 @@ fun UChatAppRoot(
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
     var showAddAccountOverlay by remember { mutableStateOf(false) }
 
-    // Re-lock UChat whenever the user leaves the app so every entry requires the 4-digit PIN
-    DisposableEffect(lifecycleOwner) {
+    // Track background/foreground transitions against the configured Auto-Lock timer (1 min default)
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                AppLockManager.lockIfEnabled()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> AppLockManager.onAppBackgrounded(context)
+                Lifecycle.Event.ON_START -> AppLockManager.onAppForegrounded(context)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -354,7 +389,9 @@ fun UChatAppRoot(
                     pendingIntentFlow = pendingIntentFlow,
                     onConsumePendingIntent = onConsumePendingIntent,
                     pendingShareFlow = pendingShareFlow,
-                    onConsumePendingShare = onConsumePendingShare
+                    onConsumePendingShare = onConsumePendingShare,
+                    pendingProfileUsernameFlow = pendingProfileUsernameFlow,
+                    onConsumePendingProfileUsername = onConsumePendingProfileUsername
                 )
             }
             if (showAddAccountOverlay) {
@@ -448,7 +485,9 @@ private fun AuthenticatedUChatApp(
     pendingIntentFlow: StateFlow<Intent?>,
     onConsumePendingIntent: () -> Unit,
     pendingShareFlow: StateFlow<IncomingSharePayload?>,
-    onConsumePendingShare: () -> Unit
+    onConsumePendingShare: () -> Unit,
+    pendingProfileUsernameFlow: StateFlow<String?>,
+    onConsumePendingProfileUsername: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -494,6 +533,7 @@ private fun AuthenticatedUChatApp(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val pendingNotificationIntent by pendingIntentFlow.collectAsStateWithLifecycle()
     val pendingSharePayload by pendingShareFlow.collectAsStateWithLifecycle()
+    val pendingProfileUsername by pendingProfileUsernameFlow.collectAsStateWithLifecycle()
     val discoverableProfilesState by viewModel.discoverableProfilesState.collectAsStateWithLifecycle()
     val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val grantedStorageUri by StorageAccessManager.grantedTreeUri.collectAsStateWithLifecycle()
@@ -578,6 +618,16 @@ private fun AuthenticatedUChatApp(
             NotificationHelper.cancelCallNotification(context, callId)
         }
         onConsumePendingIntent()
+    }
+
+    // Handle shared UChat profile links (https://uchatsocial.pages.dev/u/<username> or uchat://u/<username>)
+    // Waits until loadedMyProfile is ready so even a brand-new user who signs up after tapping the link
+    // immediately opens the chat with the person whose profile link they clicked.
+    LaunchedEffect(pendingProfileUsername, loadedMyProfile?.userId) {
+        val targetUsername = pendingProfileUsername ?: return@LaunchedEffect
+        if (loadedMyProfile == null) return@LaunchedEffect
+        viewModel.openDirectChatByUsername(targetUsername)
+        onConsumePendingProfileUsername()
     }
 
     fun performSignOut(markOffline: Boolean) {

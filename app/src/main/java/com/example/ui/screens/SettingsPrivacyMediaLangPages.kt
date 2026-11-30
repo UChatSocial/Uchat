@@ -87,6 +87,7 @@ import com.example.media.CallAudioController
 import com.example.media.MediaUtils
 import com.example.media.StorageAccessManager
 import com.example.ui.components.AppUpdateSection
+import com.example.ui.components.AutoLockTimerCrownPickerCard
 import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
@@ -123,6 +124,7 @@ fun PrivacyAndSafetySubpage(
     val birthdayPrivacy by UChatUiPreferences.birthdayPrivacy.collectAsStateWithLifecycle()
     val appLockEnabled by AppLockManager.isEnabled.collectAsStateWithLifecycle()
     val appLockBiometricEnabled by AppLockManager.biometricEnabled.collectAsStateWithLifecycle()
+    val appLockTimeout by AppLockManager.autoLockTimeout.collectAsStateWithLifecycle()
     val biometricReady = remember(context) { AppLockManager.isBiometricHardwareReady(context) }
 
     var showBlockedDialog by remember { mutableStateOf(false) }
@@ -138,14 +140,18 @@ fun PrivacyAndSafetySubpage(
         online: Boolean = showOnline,
         bio: Boolean = showBio,
         receipts: Boolean = readReceipts,
-        vis: Boolean = discoverable
+        vis: Boolean = discoverable,
+        photo: Boolean? = null,
+        birthday: Boolean? = null
     ) {
         viewModel.updatePrivacy(
             showLastSeen = lastSeen,
             showOnline = online,
             showAbout = bio,
             readReceipts = receipts,
-            discoverable = vis
+            discoverable = vis,
+            showProfilePhoto = photo,
+            showBirthday = birthday
         )
     }
 
@@ -203,7 +209,7 @@ fun PrivacyAndSafetySubpage(
                             )
                             Text(
                                 text = if (appLockEnabled) {
-                                    "4-digit PIN active • Locks every time you enter"
+                                    "4-digit PIN active • Auto-lock after ${appLockTimeout.label}"
                                 } else {
                                     "Protect UChat with a 4-digit PIN"
                                 },
@@ -320,6 +326,15 @@ fun PrivacyAndSafetySubpage(
                                 )
                             }
                         }
+
+                        // Auto-Lock Timer (1 min default up to 24 hours) with infinite crowning scroll wheel
+                        GlassDivider(startIndent = 16.dp)
+                        AutoLockTimerCrownPickerCard(
+                            selectedTimeout = appLockTimeout,
+                            onTimeoutSelected = { timeout ->
+                                AppLockManager.setAutoLockTimeout(context, timeout)
+                            }
+                        )
                     }
                 }
             }
@@ -357,7 +372,10 @@ fun PrivacyAndSafetySubpage(
                     PrivacyAudienceRow(
                         title = strings.profilePhoto,
                         audience = profilePhotoPrivacy,
-                        onSelect = { UChatUiPreferences.setProfilePhotoPrivacy(context, it) },
+                        onSelect = {
+                            UChatUiPreferences.setProfilePhotoPrivacy(context, it)
+                            persistBackendPrivacy(photo = it == PrivacyAudience.EVERYBODY)
+                        },
                         testTag = "privacy_profile_photo"
                     )
                     GlassDivider(startIndent = 16.dp)
@@ -371,7 +389,10 @@ fun PrivacyAndSafetySubpage(
                     PrivacyAudienceRow(
                         title = strings.birthday,
                         audience = birthdayPrivacy,
-                        onSelect = { UChatUiPreferences.setBirthdayPrivacy(context, it) },
+                        onSelect = {
+                            UChatUiPreferences.setBirthdayPrivacy(context, it)
+                            persistBackendPrivacy(birthday = it == PrivacyAudience.EVERYBODY)
+                        },
                         testTag = "privacy_birthday"
                     )
                 }

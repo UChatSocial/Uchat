@@ -267,6 +267,9 @@ class LocalChatCache(private val appContext: Context) {
         put("showLastSeen", p.showLastSeen)
         put("showOnline", p.showOnline)
         put("showAbout", p.showAbout)
+        put("showProfilePhoto", p.showProfilePhoto)
+        put("birthday", p.birthday)
+        put("showBirthday", p.showBirthday)
         put("readReceipts", p.readReceipts)
         put("discoverable", p.discoverable)
         put("isAdmin", p.isAdmin)
@@ -289,6 +292,9 @@ class LocalChatCache(private val appContext: Context) {
         showLastSeen = o.optBoolean("showLastSeen", true),
         showOnline = o.optBoolean("showOnline", true),
         showAbout = o.optBoolean("showAbout", true),
+        showProfilePhoto = o.optBoolean("showProfilePhoto", true),
+        birthday = o.optString("birthday", ""),
+        showBirthday = o.optBoolean("showBirthday", true),
         readReceipts = o.optBoolean("readReceipts", true),
         discoverable = o.optBoolean("discoverable", true),
         isAdmin = o.optBoolean("isAdmin", false),

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,10 +38,12 @@ import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -227,18 +233,76 @@ fun MyProfileSubpage(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    TextButton(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Text(
+                                text = strings.changePhoto,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
-                    ) {
-                        Text(
-                            text = strings.changePhoto,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        val shareHandle = (profile?.username?.takeIf { it.isNotBlank() } ?: username).trim().removePrefix("@").lowercase()
+                        if (shareHandle.isNotBlank()) {
+                            val profileLink = "https://uchatsocial.pages.dev/u/$shareHandle"
+                            OutlinedButton(
+                                onClick = {
+                                    val shareText = "Chat with me on UChat! $profileLink"
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Chat with @$shareHandle on UChat")
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(sendIntent, "Share UChat Profile"))
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("profile_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Share Profile",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("UChat Profile Link", profileLink))
+                                        viewModel.showStatus("Profile link copied: $profileLink")
+                                    }
+                                    .testTag("profile_copy_link_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "Copy profile link",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -330,7 +394,10 @@ fun MyProfileSubpage(
                                 }
                                 if (savedBirthday.isNotBlank()) {
                                     TextButton(
-                                        onClick = { UChatUiPreferences.setBirthday(context, "") }
+                                        onClick = {
+                                            UChatUiPreferences.setBirthday(context, "")
+                                            viewModel.updateMyBirthday("")
+                                        }
                                     ) {
                                         Text(strings.cancel, style = MaterialTheme.typography.labelMedium)
                                     }
@@ -356,7 +423,8 @@ fun MyProfileSubpage(
                                     newUsername = username,
                                     displayName = displayName,
                                     about = bio,
-                                    avatarBase64 = avatarBase64
+                                    avatarBase64 = avatarBase64,
+                                    birthday = savedBirthday
                                 ) { res ->
                                     saving = false
                                     res.onSuccess {
@@ -523,6 +591,7 @@ fun MyProfileSubpage(
                         datePickerState.selectedDateMillis?.let { millis ->
                             val formatted = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(millis))
                             UChatUiPreferences.setBirthday(context, formatted)
+                            viewModel.updateMyBirthday(formatted)
                         }
                         showBirthdayPicker = false
                     }

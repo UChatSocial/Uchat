@@ -148,24 +148,16 @@ fun ChannelsTabScreen(
     val strings = LocalAppStrings.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    var showCreateSheet by remember { mutableStateOf(false) }
-
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
+                    .padding(start = 20.dp, end = 16.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(strings.tabChannels, style = MaterialTheme.typography.headlineMedium)
-                IconButton(
-                    onClick = { showCreateSheet = true },
-                    modifier = Modifier.testTag("header_create_channel_button")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Create channel", tint = MaterialTheme.colorScheme.primary)
-                }
             }
 
             OutlinedTextField(
@@ -217,18 +209,7 @@ fun ChannelsTabScreen(
                         EmptyStateCard(
                             icon = Icons.Filled.Campaign,
                             title = "No channels yet",
-                            body = "Launch your own broadcast channel to share real-time text and photo updates with followers.",
-                            action = {
-                                Button(
-                                    onClick = { showCreateSheet = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.testTag("empty_create_channel_button")
-                                ) {
-                                    Icon(Icons.Filled.Add, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Create Channel")
-                                }
-                            }
+                            body = "Official UChat channels published by administrators will appear here."
                         )
                     } else {
                         LazyColumn(
@@ -282,30 +263,6 @@ fun ChannelsTabScreen(
                 }
             }
         }
-
-        FloatingActionButton(
-            onClick = { showCreateSheet = true },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp)
-                .testTag("fab_create_channel")
-        ) {
-            Icon(Icons.Filled.Campaign, contentDescription = "Create broadcast channel")
-        }
-    }
-
-    if (showCreateSheet) {
-        CreateChannelSheet(
-            onDismiss = { showCreateSheet = false },
-            onCreate = { name, desc, avatar ->
-                viewModel.createChannel(name, desc, avatar) {
-                    showCreateSheet = false
-                }
-            }
-        )
     }
 }
 

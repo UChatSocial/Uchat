@@ -65,6 +65,31 @@ class ProfileRepository(
         }
     }
 
+    suspend fun findProfileByUsername(rawUsername: String): Result<UserProfile?> {
+        val clean = rawUsername.trim().removePrefix("@").lowercase()
+        if (clean.isBlank() || !USERNAME_REGEX.matches(clean)) {
+            return Result.success(null)
+        }
+        return try {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf(
+                    "username_lower" to "eq.$clean",
+                    "limit" to "1"
+                )
+            )
+            if (rows.length() == 0) {
+                Result.success(null)
+            } else {
+                Result.success(parseProfile(rows.getJSONObject(0)))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun observeMyProfile(userId: String): Flow<UserProfile?> =
         supabase.observeTable(
             tables = setOf("profiles"),
@@ -196,7 +221,8 @@ class ProfileRepository(
         newRawUsername: String,
         displayName: String,
         about: String,
-        avatarBase64: String?
+        avatarBase64: String?,
+        birthday: String? = null
     ): Result<Unit> {
         val newUsername = newRawUsername.trim().lowercase()
         val formatErr = validateUsernameFormat(newUsername)
@@ -204,6 +230,7 @@ class ProfileRepository(
         val cleanName = displayName.trim().take(60)
         if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("Display name cannot be empty."))
         val cleanAbout = about.trim().take(160)
+        val cleanBirthday = birthday?.trim()?.take(40)
         if (avatarBase64 != null && avatarBase64.length > 2_000_000) {
             return Result.failure(IllegalArgumentException("Profile photo is too large."))
         }
@@ -238,8 +265,22 @@ class ProfileRepository(
                 put("updated_at", now)
             }
             val patched = supabase.restPatch("profiles", listOf("id" to "eq.$uid"), updates)
+            if (cleanBirthday != null) {
+                // Best-effort sync of optional birthday column (safe if column not yet added on backend)
+                runCatching {
+                    val bdayPatch = JSONObject().apply {
+                        put("birthday", cleanBirthday)
+                        put("updated_at", now)
+                    }
+                    supabase.restPatch("profiles", listOf("id" to "eq.$uid"), bdayPatch)
+                }
+            }
             if (patched.length() > 0) {
-                cache?.putMyProfile(uid, parseProfile(patched.getJSONObject(0)))
+                val parsed = parseProfile(patched.getJSONObject(0))
+                cache?.putMyProfile(
+                    uid,
+                    if (cleanBirthday != null && parsed.birthday.isBlank()) parsed.copy(birthday = cleanBirthday) else parsed
+                )
             } else {
                 cache?.getMyProfile(uid)?.let { existing ->
                     cache.putMyProfile(
@@ -250,6 +291,7 @@ class ProfileRepository(
                             displayName = cleanName,
                             displayNameLower = cleanName.lowercase(),
                             about = cleanAbout,
+                            birthday = cleanBirthday ?: existing.birthday,
                             avatarBase64 = storedAvatar ?: existing.avatarBase64
                         )
                     )
@@ -308,24 +350,55 @@ class ProfileRepository(
         showOnline: Boolean,
         showAbout: Boolean,
         readReceipts: Boolean,
-        discoverable: Boolean
+        discoverable: Boolean,
+        showProfilePhoto: Boolean? = null,
+        showBirthday: Boolean? = null
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
+            val now = nowIso()
             val updates = JSONObject().apply {
                 put("show_last_seen", showLastSeen)
                 put("show_online", showOnline)
                 put("show_about", showAbout)
                 put("read_receipts", readReceipts)
                 put("discoverable", discoverable)
-                put("updated_at", nowIso())
+                put("updated_at", now)
             }
             supabase.restPatch("profiles", listOf("id" to "eq.$uid"), updates)
+            if (showProfilePhoto != null || showBirthday != null) {
+                // Best-effort sync of optional privacy columns
+                runCatching {
+                    val extra = JSONObject().apply {
+                        if (showProfilePhoto != null) put("show_profile_photo", showProfilePhoto)
+                        if (showBirthday != null) put("show_birthday", showBirthday)
+                        put("updated_at", now)
+                    }
+                    supabase.restPatch("profiles", listOf("id" to "eq.$uid"), extra)
+                }
+            }
+            supabase.notifyLocalChange("profiles")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun updateBirthday(birthday: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val clean = birthday.trim().take(40)
+        cache?.getMyProfile(uid)?.let { existing ->
+            cache.putMyProfile(uid, existing.copy(birthday = clean))
+        }
+        return runCatching {
+            val patch = JSONObject().apply {
+                put("birthday", clean)
+                put("updated_at", nowIso())
+            }
+            supabase.restPatch("profiles", listOf("id" to "eq.$uid"), patch)
+            supabase.notifyLocalChange("profiles")
         }
     }
 
@@ -496,6 +569,9 @@ class ProfileRepository(
             showLastSeen = obj.optBoolean("show_last_seen", true),
             showOnline = obj.optBoolean("show_online", true),
             showAbout = obj.optBoolean("show_about", true),
+            showProfilePhoto = obj.optBoolean("show_profile_photo", true),
+            birthday = optNullableString(obj, "birthday").orEmpty(),
+            showBirthday = obj.optBoolean("show_birthday", true),
             readReceipts = obj.optBoolean("read_receipts", true),
             discoverable = obj.optBoolean("discoverable", true),
             isAdmin = obj.optBoolean("is_admin", false) || obj.optString("username_lower", "").equals("uchat", ignoreCase = true),

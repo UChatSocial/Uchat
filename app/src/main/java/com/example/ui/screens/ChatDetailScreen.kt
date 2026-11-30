@@ -138,6 +138,7 @@ import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
@@ -230,6 +231,7 @@ fun ChatDetailScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showContactPicker by remember { mutableStateOf(false) }
     var showGroupInfoSheet by remember { mutableStateOf(false) }
+    var showProfilePopup by remember(conversation.id) { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingSaveMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -557,15 +559,25 @@ fun ChatDetailScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    if (conversation.kind == "group") showGroupInfoSheet = true
+                                    if (conversation.kind == "group") {
+                                        showGroupInfoSheet = true
+                                    } else {
+                                        showProfilePopup = true
+                                    }
                                 }
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val isOnline = !isSelfChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
+                            val headerAvatar = when {
+                                conversation.kind == "group" -> conversation.avatarBase64
+                                isSelfChat -> myProfile?.avatarBase64
+                                peerProfile?.showProfilePhoto == false -> null
+                                else -> peerProfile?.avatarBase64
+                            }
                             UserAvatar(
                                 name = liveChatTitle,
-                                avatarBase64 = if (conversation.kind == "group") conversation.avatarBase64 else peerProfile?.avatarBase64,
+                                avatarBase64 = headerAvatar,
                                 size = 40.dp,
                                 online = isOnline,
                                 showOfflineDot = !isSelfChat && conversation.kind == "direct" && peerProfile != null,
@@ -1468,6 +1480,33 @@ fun ChatDetailScreen(
                 viewModel.updateGroup(conversation, title, desc, members, admins, names, usernames)
                 showGroupInfoSheet = false
             }
+        )
+    }
+
+    // WhatsApp-style Profile Photo Popup on direct / self chat header tap
+    if (showProfilePopup && conversation.kind == "direct") {
+        val popupProfile = if (isSelfChat) {
+            myProfile ?: UserProfile(
+                id = myUid,
+                userId = myUid,
+                displayName = "Me (You)",
+                username = ""
+            )
+        } else {
+            peerProfile ?: UserProfile(
+                id = peerUid.orEmpty(),
+                userId = peerUid.orEmpty(),
+                username = livePeerHandle.removePrefix("@"),
+                displayName = liveChatTitle
+            )
+        }
+        ProfilePhotoPopupDialog(
+            profile = popupProfile,
+            displayTitle = if (isSelfChat) "Me (You)" else liveChatTitle,
+            isSelf = isSelfChat,
+            presenceNowMs = presenceNowMs,
+            onDismiss = { showProfilePopup = false },
+            onOpenChat = { showProfilePopup = false }
         )
     }
 
