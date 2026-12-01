@@ -62,7 +62,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.model.UserProfile
 import com.example.media.MediaUtils
 import com.example.ui.theme.LocalUChatColors
@@ -91,12 +93,15 @@ fun ProfilePhotoPopupDialog(
     val localPhotoPrivacy by UChatUiPreferences.profilePhotoPrivacy.collectAsStateWithLifecycle()
     val localBirthdayPrivacy by UChatUiPreferences.birthdayPrivacy.collectAsStateWithLifecycle()
 
-    val canShowPhoto = if (isSelf) {
+    val isService = profile.isServiceNotificationAccount()
+    val canShowPhoto = if (isService) {
+        true
+    } else if (isSelf) {
         localPhotoPrivacy == PrivacyAudience.EVERYBODY
     } else {
         profile.showProfilePhoto
     }
-    val effectivePhoto = if (canShowPhoto) profile.avatarBase64?.takeIf { it.isNotBlank() } else null
+    val effectivePhoto = if (canShowPhoto && !isService) profile.avatarBase64?.takeIf { it.isNotBlank() } else null
     val effectiveBirthday = if (isSelf) {
         profile.birthday.ifBlank { localBirthday }
     } else {
@@ -224,6 +229,21 @@ fun ProfilePhotoPopupDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         when {
+                            isService -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0xFF0B2418)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                        contentDescription = "UChat Service Notification logo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(0.76f)
+                                    )
+                                }
+                            }
                             isUrl -> {
                                 AsyncImage(
                                     model = effectivePhoto,
@@ -279,18 +299,28 @@ fun ProfilePhotoPopupDialog(
                                     )
                                 )
                         )
-                        Text(
-                            text = displayTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(horizontal = 14.dp, vertical = 11.dp)
-                                .testTag("profile_popup_title")
-                        )
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .testTag("profile_popup_title")
+                            )
+                            if (profile.hasVerifiedBadge()) {
+                                Spacer(Modifier.width(5.dp))
+                                VerifiedBlueBadge(size = 16.dp)
+                            }
+                        }
                     }
 
                     // Bottom Action Bar: Message (Left) and Info "i" (Right)
@@ -435,27 +465,45 @@ fun UserDetailsPrivacyDialog(
                         name = displayTitle,
                         avatarBase64 = visiblePhoto,
                         size = 86.dp,
-                        online = isOnline,
-                        showOfflineDot = !isSelf && profile.showOnline,
-                        isSelfChat = isSelf && visiblePhoto == null
+                        online = isOnline && !profile.isServiceNotificationAccount(),
+                        showOfflineDot = !isSelf && profile.showOnline && !profile.isServiceNotificationAccount(),
+                        isSelfChat = isSelf && visiblePhoto == null,
+                        isServiceNotification = profile.isServiceNotificationAccount()
                     )
 
                     Spacer(Modifier.height(12.dp))
 
-                    Text(
-                        text = profile.displayName.ifBlank { displayTitle },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = profile.displayName.ifBlank { displayTitle },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (profile.hasVerifiedBadge()) {
+                            Spacer(Modifier.width(6.dp))
+                            VerifiedBlueBadge(size = 19.dp)
+                        }
+                    }
 
-                    if (!isSelf && (profile.showOnline || lastSeenLabel != null)) {
+                    if (!isSelf && !profile.isServiceNotificationAccount() && (profile.showOnline || lastSeenLabel != null)) {
                         Spacer(Modifier.height(6.dp))
                         PresenceStatusPill(
                             online = isOnline,
                             lastSeenText = lastSeenLabel
+                        )
+                    } else if (profile.isServiceNotificationAccount()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Official Automated System Account",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF1D9BF0),
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
@@ -472,7 +520,7 @@ fun UserDetailsPrivacyDialog(
                                 label = "Name",
                                 value = profile.displayName.ifBlank { displayTitle }
                             )
-                            if (profile.username.isNotBlank()) {
+                            if (profile.username.isNotBlank() && !profile.isServiceNotificationAccount()) {
                                 HorizontalDivider(
                                     color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
                                     modifier = Modifier.padding(horizontal = 14.dp)

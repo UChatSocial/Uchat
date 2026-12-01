@@ -5,6 +5,7 @@ import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
 import com.example.data.model.AppTimestamp
 import com.example.data.model.Channel
+import com.example.data.model.ReservedUsernameRecord
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
 import kotlinx.coroutines.CancellationException
@@ -88,6 +89,8 @@ class AdminRepository(
                     createdLast24h = obj.optLong("created_last_24h", 0L),
                     deactiveUsers = obj.optLong("deactive_users", 0L),
                     blockedUsers = obj.optLong("blocked_users", 0L),
+                    affiliateUsers = obj.optLong("affiliate_users", 0L),
+                    reservedUsernames = obj.optLong("reserved_usernames", 0L),
                     officialChannels = obj.optLong("official_channels", 0L),
                     nonAdminChannels = nonAdminChannelCount,
                     openReports = obj.optLong("open_reports", 0L),
@@ -111,21 +114,197 @@ class AdminRepository(
             val arr = JSONArray(raw)
             val list = List(arr.length()) { idx ->
                 val obj = arr.getJSONObject(idx)
+                val uid = obj.optString("id", "")
                 AdminMemberRecord(
-                    userId = obj.optString("id", ""),
+                    userId = uid,
                     username = obj.optString("username", ""),
                     usernameLower = obj.optString("username_lower", ""),
                     displayName = obj.optString("display_name", ""),
                     about = obj.optString("about", ""),
+                    birthday = optNullableString(obj, "birthday").orEmpty(),
                     avatarUrl = optNullableString(obj, "avatar_url"),
                     online = obj.optBoolean("online", false),
                     lastSeen = AppTimestamp.parseIso(optNullableString(obj, "last_seen")),
                     isAdmin = obj.optBoolean("is_admin", false),
+                    isAffiliate = obj.optBoolean("is_affiliate", false),
+                    isServiceAccount = obj.optBoolean("is_service_account", false) || uid == com.example.data.model.UserProfile.SERVICE_NOTIFICATION_UID,
+                    noOneCanReply = obj.optBoolean("no_one_can_reply", false),
                     isBlocked = obj.optBoolean("is_blocked", false),
+                    discoverable = obj.optBoolean("discoverable", true),
+                    showLastSeen = obj.optBoolean("show_last_seen", true),
+                    showOnline = obj.optBoolean("show_online", true),
+                    showAbout = obj.optBoolean("show_about", true),
+                    showProfilePhoto = obj.optBoolean("show_profile_photo", true),
+                    showBirthday = obj.optBoolean("show_birthday", true),
+                    readReceipts = obj.optBoolean("read_receipts", true),
+                    createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),
+                    updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
+                )
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUserAffiliate(targetUserId: String, affiliate: Boolean): Result<Unit> {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID."))
+        return try {
+            val payload = JSONObject()
+                .put("p_target_user_id", cleanId)
+                .put("p_affiliate", affiliate)
+            supabase.restRpc("uchat_admin_set_affiliate", payload)
+            supabase.notifyLocalChange("profiles")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replyToReportAsSender(
+        senderUserId: String,
+        recipientUserId: String,
+        messageText: String,
+        reportId: String? = null,
+        markResolved: Boolean = false
+    ): Result<String> {
+        val cleanSender = senderUserId.trim()
+        val cleanRecipient = recipientUserId.trim()
+        val cleanText = messageText.trim().take(4000)
+        if (cleanSender.isBlank() || cleanRecipient.isBlank()) {
+            return Result.failure(IllegalArgumentException("Sender and recipient are required."))
+        }
+        if (cleanText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Reply message cannot be empty."))
+        }
+        return try {
+            val payload = JSONObject()
+                .put("p_sender_id", cleanSender)
+                .put("p_recipient_id", cleanRecipient)
+                .put("p_text", cleanText)
+            val raw = supabase.restRpc("uchat_admin_send_message_as", payload).trim().trim('"')
+            if (markResolved && !reportId.isNullOrBlank()) {
+                runCatching { updateReportStatus(reportId, "resolved") }
+            }
+            supabase.notifyLocalChange("conversations", "messages", "reports")
+            Result.success(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchReservedUsernames(): Result<List<ReservedUsernameRecord>> {
+        return try {
+            val arr = try {
+                val raw = supabase.restRpc("uchat_admin_list_reserved_usernames", JSONObject())
+                JSONArray(raw)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                supabase.restGet(
+                    table = "reserved_usernames",
+                    queryParams = listOf("order" to "created_at.desc", "limit" to "500")
+                )
+            }
+            val list = List(arr.length()) { idx ->
+                val obj = arr.getJSONObject(idx)
+                ReservedUsernameRecord(
+                    usernameLower = obj.optString("username_lower", obj.optString("username", "")),
+                    category = obj.optString("category", "Reserved").ifBlank { "Reserved" },
+                    note = obj.optString("note", ""),
+                    reservedBy = optNullableString(obj, "reserved_by").orEmpty(),
                     createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at"))
                 )
             }
             Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reserveUsernames(
+        usernames: List<String>,
+        category: String,
+        note: String
+    ): Result<Int> {
+        val cleaned = usernames
+            .map { it.trim().removePrefix("@").lowercase() }
+            .filter { it.matches(Regex("^[a-z0-9_]{3,24}$")) }
+            .distinct()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter at least one valid username (3–24 letters, numbers, or _)."))
+        }
+        val cleanCategory = category.trim().take(32).ifBlank { "Reserved" }
+        val cleanNote = note.trim().take(240)
+        return try {
+            val arr = JSONArray()
+            cleaned.forEach { arr.put(it) }
+            val payload = JSONObject()
+                .put("p_usernames", arr)
+                .put("p_category", cleanCategory)
+                .put("p_note", cleanNote)
+            val raw = supabase.restRpc("uchat_admin_reserve_usernames", payload).trim()
+            val count = raw.toIntOrNull() ?: cleaned.size
+            supabase.notifyLocalChange("reserved_usernames")
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun releaseReservedUsername(username: String): Result<Unit> {
+        val clean = username.trim().removePrefix("@").lowercase()
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Invalid username."))
+        return try {
+            val payload = JSONObject().put("p_username", clean)
+            supabase.restRpc("uchat_admin_release_reserved_username", payload)
+            supabase.notifyLocalChange("reserved_usernames")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun takeoverUserUsername(
+        targetUserId: String,
+        newUsername: String,
+        category: String,
+        note: String,
+        reserveOld: Boolean = true,
+        notifyUser: Boolean = true
+    ): Result<String> {
+        val cleanTarget = targetUserId.trim()
+        val cleanNew = newUsername.trim().removePrefix("@").lowercase()
+        if (cleanTarget.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID."))
+        if (cleanNew.isNotBlank() && !cleanNew.matches(Regex("^[a-z0-9_]{3,24}$"))) {
+            return Result.failure(IllegalArgumentException("Replacement username must be 3–24 lowercase letters, numbers, or _."))
+        }
+        return try {
+            val payload = JSONObject()
+                .put("p_target_user_id", cleanTarget)
+                .put("p_new_username", cleanNew)
+                .put("p_category", category.trim().take(32).ifBlank { "Legal" })
+                .put("p_note", note.trim().take(240))
+                .put("p_reserve_old", reserveOld)
+                .put("p_notify_user", notifyUser)
+            val raw = supabase.restRpc("uchat_admin_takeover_username", payload)
+            val obj = JSONObject(raw)
+            val assigned = obj.optString("new_username", cleanNew)
+            supabase.notifyLocalChange("profiles", "reserved_usernames", "conversations", "messages")
+            Result.success(assigned)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -245,6 +424,12 @@ class AdminRepository(
                     reporterUsername = obj.optString("reporter_username", ""),
                     reporterDisplayName = obj.optString("reporter_display_name", ""),
                     reporterAvatarUrl = optNullableString(obj, "reporter_avatar_url"),
+                    reporterAbout = obj.optString("reporter_about", ""),
+                    reporterIsAffiliate = obj.optBoolean("reporter_is_affiliate", false),
+                    reporterIsBlocked = obj.optBoolean("reporter_is_blocked", false),
+                    reporterOnline = obj.optBoolean("reporter_online", false),
+                    reporterLastSeen = AppTimestamp.parseIso(optNullableString(obj, "reporter_last_seen")),
+                    reporterCreatedAt = AppTimestamp.parseIso(optNullableString(obj, "reporter_created_at")),
                     targetUid = optNullableString(obj, "target_uid"),
                     targetUsername = optNullableString(obj, "target_username"),
                     category = obj.optString("category", "general"),
@@ -416,7 +601,7 @@ class AdminRepository(
             val members = fetchAllMembers().getOrThrow()
             val cutoffMs = System.currentTimeMillis() - (safeDays.toLong() * 24L * 60L * 60L * 1000L)
             val staleMembers = members.filter { m ->
-                if (m.isAdmin || m.usernameLower.equals("uchat", ignoreCase = true) || m.online) {
+                if (m.isAdmin || m.isServiceAccount || m.usernameLower.equals("uchat", ignoreCase = true) || m.online) {
                     false
                 } else {
                     val lastMs = maxOf(m.lastSeen?.epochMillis ?: 0L, m.createdAt?.epochMillis ?: 0L)

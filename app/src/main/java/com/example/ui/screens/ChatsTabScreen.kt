@@ -94,9 +94,11 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
+import com.example.ui.components.stripRichFormatting
 import com.example.ui.theme.ChatSwipeAction
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
@@ -290,7 +292,7 @@ fun ChatsTabScreen(
                                 if (q.isBlank()) true
                                 else conv.displayTitle(myUid, profileByUid).lowercase().contains(q) ||
                                     conv.peerUsername(myUid, profileByUid).lowercase().contains(q) ||
-                                    conv.lastMessageText.lowercase().contains(q)
+                                    stripRichFormatting(conv.lastMessageText).lowercase().contains(q)
                             }
                             .sortedWith(
                                 compareByDescending<Conversation> { chatPrefs[it.id]?.pinned == true }
@@ -303,6 +305,7 @@ fun ChatsTabScreen(
                         else allProfiles.filter { p ->
                             p.userId != myUid &&
                                 p.userId !in blockedIds &&
+                                !p.isServiceNotificationAccount() &&
                                 (p.usernameLower.contains(q.removePrefix("@")) ||
                                     p.displayNameLower.contains(q))
                         }.take(8)
@@ -515,7 +518,7 @@ fun ChatsTabScreen(
         UserDirectoryBottomSheet(
             myUid = myUid,
             contacts = contacts.filter { it.contactUid !in blockedIds },
-            profiles = allProfiles.filter { it.userId !in blockedIds },
+            profiles = allProfiles.filter { it.userId !in blockedIds && !it.isServiceNotificationAccount() },
             presenceByUid = profileByUid,
             presenceNowMs = presenceNowMs,
             onDismiss = { showNewChatSheet = false },
@@ -576,7 +579,7 @@ fun ChatsTabScreen(
     // Create Group Sheet
     if (showNewGroupSheet) {
         CreateGroupBottomSheet(
-            candidates = allProfiles.filter { it.userId != myUid && it.userId !in blockedIds },
+            candidates = allProfiles.filter { it.userId != myUid && it.userId !in blockedIds && !it.isServiceNotificationAccount() },
             onDismiss = { showNewGroupSheet = false },
             onCreate = { title, desc, avatar, selectedMembers ->
                 viewModel.createGroup(title, desc, avatar, selectedMembers) {
@@ -634,16 +637,23 @@ private fun ConversationRow(
     onAvatarClick: () -> Unit
 ) {
     val isSelfChat = conversation.isSelfChat(myUid)
-    val isOnline = !isSelfChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
-    val isTyping = !isSelfChat && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
+    val isServiceChat = conversation.isServiceNotificationChat(myUid)
+    val showVerifiedBadge = !isSelfChat && conversation.kind == "direct" &&
+        (isServiceChat || peerProfile?.hasVerifiedBadge() == true)
+    val isOnline = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
+    val isTyping = !isSelfChat && !isServiceChat && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
     val avatar = when {
         conversation.kind == "group" -> conversation.avatarBase64
+        isServiceChat -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
         peerProfile?.showProfilePhoto == false -> null
         else -> peerProfile?.avatarBase64
     }
     val unread = pref?.unreadCount ?: 0L
     val liveTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
+    val previewLastMessage = remember(conversation.lastMessageText) {
+        stripRichFormatting(conversation.lastMessageText)
+    }
 
     Row(
         modifier = Modifier
@@ -664,9 +674,10 @@ private fun ConversationRow(
                 avatarBase64 = avatar,
                 size = 54.dp,
                 online = isOnline,
-                showOfflineDot = !isSelfChat && conversation.kind == "direct" && peerProfile != null,
+                showOfflineDot = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile != null,
                 isGroup = conversation.kind == "group",
-                isSelfChat = isSelfChat
+                isSelfChat = isSelfChat,
+                isServiceNotification = isServiceChat
             )
         }
         Spacer(Modifier.width(14.dp))
@@ -676,14 +687,23 @@ private fun ConversationRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = liveTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    Text(
+                        text = liveTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (showVerifiedBadge) {
+                        Spacer(Modifier.width(5.dp))
+                        VerifiedBlueBadge(size = 16.dp)
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = formatTimestampShort(conversation.lastMessageAt),
@@ -700,7 +720,8 @@ private fun ConversationRow(
                 Text(
                     text = when {
                         isTyping -> "typing..."
-                        conversation.lastMessageText.isNotBlank() -> conversation.lastMessageText
+                        previewLastMessage.isNotBlank() -> previewLastMessage
+                        isServiceChat -> "Official UChat Notification"
                         else -> livePeerHandle
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -802,25 +823,54 @@ fun UserDirectoryRow(
             name = profile.displayName.ifBlank { profile.username },
             avatarBase64 = profile.avatarBase64,
             size = 46.dp,
-            online = isOnline,
-            showOfflineDot = true
+            online = isOnline && !profile.isServiceNotificationAccount(),
+            showOfflineDot = !profile.isServiceNotificationAccount(),
+            isServiceNotification = profile.isServiceNotificationAccount()
         )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = profile.displayName,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "@${profile.username}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = profile.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (profile.hasVerifiedBadge()) {
+                    Spacer(Modifier.width(5.dp))
+                    VerifiedBlueBadge(size = 15.dp)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (profile.username.isNotBlank() && !profile.isServiceNotificationAccount()) {
+                    Text(
+                        text = "@${profile.username}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!profile.discoverable && !profile.isServiceNotificationAccount()) {
+                    Surface(
+                        color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Private",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFF59E0B),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
         }
         if (trailing != null) {
             trailing()
@@ -1026,25 +1076,38 @@ fun UserProfilePreviewSheet(
                 .padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val isService = profile.isServiceNotificationAccount()
             UserAvatar(
                 name = profile.displayName,
                 avatarBase64 = profile.avatarBase64,
                 size = 82.dp,
-                online = isOnline,
-                showOfflineDot = !isSelf
+                online = isOnline && !isService,
+                showOfflineDot = !isSelf && !isService,
+                isServiceNotification = isService
             )
             Spacer(Modifier.height(14.dp))
-            Text(
-                text = profile.displayName,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = "@${profile.username}",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            if (!isSelf) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = profile.displayName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                if (profile.hasVerifiedBadge()) {
+                    Spacer(Modifier.width(6.dp))
+                    VerifiedBlueBadge(size = 20.dp)
+                }
+            }
+            if (profile.username.isNotBlank() && !isService) {
+                Text(
+                    text = "@${profile.username}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (!isSelf && !isService) {
                 Spacer(Modifier.height(8.dp))
                 PresenceStatusPill(
                     online = isOnline,
@@ -1074,7 +1137,7 @@ fun UserProfilePreviewSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(if (isSelf) "Message Self" else "Chat")
                 }
-                if (!isSelf) {
+                if (!isSelf && !isService) {
                     OutlinedButton(
                         onClick = onAudioCall,
                         shape = RoundedCornerShape(14.dp),
@@ -1096,7 +1159,7 @@ fun UserProfilePreviewSheet(
                 }
             }
 
-            if (!isSelf) {
+            if (!isSelf && !isService) {
                 Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

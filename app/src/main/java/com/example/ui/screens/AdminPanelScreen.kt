@@ -46,11 +46,13 @@ import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -124,6 +126,7 @@ private val AdminTabs = listOf(
     AdminTabSpec(AdminTab.DASHBOARD, "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     AdminTabSpec(AdminTab.SERVICE_CHANNELS, "Channels", Icons.Filled.Verified, Icons.Outlined.Verified),
     AdminTabSpec(AdminTab.ALL_MEMBERS, "Members", Icons.Filled.Group, Icons.Outlined.Group),
+    AdminTabSpec(AdminTab.MARKETPLACE, "Market", Icons.Filled.Storefront, Icons.Outlined.Storefront),
     AdminTabSpec(AdminTab.REPORTS, "Reports", Icons.Filled.BugReport, Icons.Outlined.BugReport)
 )
 
@@ -139,12 +142,23 @@ fun AdminPanelScreen(
 
     var selectedTab by remember { mutableStateOf(AdminTab.DASHBOARD) }
     var showCreateServiceChannelSheet by remember { mutableStateOf(false) }
+    var selectedMemberDetailId by remember { mutableStateOf<String?>(null) }
+    var selectedReportDetailId by remember { mutableStateOf<String?>(null) }
+    var takeoverTargetMember by remember { mutableStateOf<AdminMemberRecord?>(null) }
 
     val statsState by viewModel.adminDashboardStats.collectAsStateWithLifecycle()
     val membersState by viewModel.adminMembersState.collectAsStateWithLifecycle()
     val reportsState by viewModel.adminReportsState.collectAsStateWithLifecycle()
+    val reservedUsernamesState by viewModel.adminReservedUsernamesState.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
+    val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+    val allMembersList = remember(membersState) {
+        (membersState as? UiState.Success)?.data.orEmpty()
+    }
+    val allReportsList = remember(reportsState) {
+        (reportsState as? UiState.Success)?.data.orEmpty()
+    }
     val openReportsCount = remember(reportsState, statsState) {
         val fromList = (reportsState as? UiState.Success)?.data?.count { !it.isResolved }
         fromList ?: ((statsState as? UiState.Success)?.data?.openReports?.toInt() ?: 0)
@@ -201,7 +215,8 @@ fun AdminPanelScreen(
                                 text = when (selectedTab) {
                                     AdminTab.DASHBOARD -> "Live platform overview"
                                     AdminTab.SERVICE_CHANNELS -> "Official verified channels"
-                                    AdminTab.ALL_MEMBERS -> "User moderation & accounts"
+                                    AdminTab.ALL_MEMBERS -> "User moderation & affiliate accounts"
+                                    AdminTab.MARKETPLACE -> "Username Marketplace & brand protection"
                                     AdminTab.REPORTS -> "Submitted issues & user reports"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -319,6 +334,12 @@ fun AdminPanelScreen(
                     membersState = membersState,
                     busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
+                    onOpenMemberDetail = { member ->
+                        selectedMemberDetailId = member.userId
+                    },
+                    onToggleAffiliate = { member, affiliate ->
+                        viewModel.adminSetUserAffiliate(member, affiliate)
+                    },
                     onToggleBlock = { member, blocked ->
                         viewModel.adminSetUserBlocked(member, blocked)
                     },
@@ -326,10 +347,30 @@ fun AdminPanelScreen(
                         viewModel.adminDeleteUser(member)
                     }
                 )
+                AdminTab.MARKETPLACE -> AdminUsernameMarketplacePage(
+                    reservedState = reservedUsernamesState,
+                    members = allMembersList,
+                    busy = busy,
+                    onRetry = { viewModel.refreshAdminData() },
+                    onReserve = { raw, cat, note, onDone ->
+                        viewModel.adminReserveUsernames(raw, cat, note) { res ->
+                            if (res.isSuccess) onDone()
+                        }
+                    },
+                    onRelease = { username ->
+                        viewModel.adminReleaseReservedUsername(username)
+                    },
+                    onRequestTakeoverMember = { member ->
+                        takeoverTargetMember = member
+                    }
+                )
                 AdminTab.REPORTS -> AdminReportsPage(
                     reportsState = reportsState,
                     busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
+                    onOpenReportDetail = { report ->
+                        selectedReportDetailId = report.id
+                    },
                     onToggleResolved = { report ->
                         viewModel.adminToggleReportResolved(report)
                     },
@@ -339,6 +380,94 @@ fun AdminPanelScreen(
                 )
             }
         }
+    }
+
+    val activeDetailMember = remember(selectedMemberDetailId, allMembersList) {
+        val id = selectedMemberDetailId ?: return@remember null
+        allMembersList.firstOrNull { it.userId == id }
+    }
+    if (activeDetailMember != null) {
+        AdminMemberDetailScreen(
+            member = activeDetailMember,
+            busy = busy,
+            onBack = { selectedMemberDetailId = null },
+            onToggleAffiliate = { affiliate ->
+                viewModel.adminSetUserAffiliate(activeDetailMember, affiliate)
+            },
+            onToggleBlock = { blocked ->
+                viewModel.adminSetUserBlocked(activeDetailMember, blocked)
+            },
+            onDelete = {
+                viewModel.adminDeleteUser(activeDetailMember)
+                selectedMemberDetailId = null
+            },
+            onOpenTakeoverUsername = {
+                takeoverTargetMember = activeDetailMember
+            }
+        )
+    }
+
+    val activeDetailReport = remember(selectedReportDetailId, allReportsList) {
+        val id = selectedReportDetailId ?: return@remember null
+        allReportsList.firstOrNull { it.id == id }
+    }
+    if (activeDetailReport != null && activeDetailMember == null) {
+        val reporterMember = remember(activeDetailReport.reporterId, allMembersList) {
+            allMembersList.firstOrNull { it.userId == activeDetailReport.reporterId }
+        }
+        val adminProfile = (myProfileState as? UiState.Success)?.data
+        val affiliateMembers = remember(allMembersList) {
+            allMembersList.filter { it.isAffiliate && !it.isServiceAccount }
+        }
+        AdminReportFullScreen(
+            report = activeDetailReport,
+            reporterMember = reporterMember,
+            adminProfile = adminProfile,
+            affiliateMembers = affiliateMembers,
+            busy = busy,
+            onBack = { selectedReportDetailId = null },
+            onOpenReporterMemberDetail = { member ->
+                selectedMemberDetailId = member.userId
+            },
+            onToggleResolved = {
+                viewModel.adminToggleReportResolved(activeDetailReport)
+            },
+            onDelete = {
+                viewModel.adminDeleteReport(activeDetailReport)
+                selectedReportDetailId = null
+            },
+            onSendReply = { senderUid, senderLabel, text, markResolved ->
+                viewModel.adminReplyToReport(
+                    report = activeDetailReport,
+                    senderUserId = senderUid,
+                    senderLabel = senderLabel,
+                    messageText = text,
+                    markResolved = markResolved
+                )
+            }
+        )
+    }
+
+    takeoverTargetMember?.let { target ->
+        AdminTakeoverUsernameDialog(
+            member = target,
+            busy = busy,
+            onDismiss = { takeoverTargetMember = null },
+            onConfirm = { newUsername, category, note, reserveOld, notifyUser ->
+                viewModel.adminTakeoverUsername(
+                    member = target,
+                    newUsername = newUsername,
+                    category = category,
+                    note = note,
+                    reserveOld = reserveOld,
+                    notifyUser = notifyUser
+                ) { res ->
+                    if (res.isSuccess) {
+                        takeoverTargetMember = null
+                    }
+                }
+            }
+        )
     }
 
     if (showCreateServiceChannelSheet) {
@@ -487,6 +616,30 @@ private fun AdminDashboardPage(
                     }
                 }
 
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AdminMetricCard(
+                            title = "Affiliates",
+                            value = s.affiliateUsers.toString(),
+                            subtitle = "Verified affiliate accounts",
+                            icon = Icons.Filled.Verified,
+                            accent = OfficialVerifiedBlue,
+                            modifier = Modifier.weight(1f).testTag("admin_metric_affiliate_users")
+                        )
+                        AdminMetricCard(
+                            title = "Marketplace",
+                            value = s.reservedUsernames.toString(),
+                            subtitle = "Reserved @usernames",
+                            icon = Icons.Filled.Storefront,
+                            accent = Color(0xFF00BFA5),
+                            modifier = Modifier.weight(1f).testTag("admin_metric_reserved_usernames")
+                        )
+                    }
+                }
+
                 // Supabase Storage Used Analytics Card
                 item {
                     val storageLimitBytes = 1024L * 1024L * 1024L // 1 GB Supabase Storage quota
@@ -614,6 +767,27 @@ private fun AdminDashboardPage(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Manage Users", maxLines = 1)
                                 }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { onNavigateTab(AdminTab.MARKETPLACE) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_dashboard_open_marketplace_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Storefront,
+                                    contentDescription = null,
+                                    tint = OfficialVerifiedBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Username Marketplace (${s.reservedUsernames} reserved)",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
@@ -962,13 +1136,15 @@ private fun AdminServiceChannelsPage(
     }
 }
 
-private enum class MemberFilter { ALL, ACTIVE, BLOCKED }
+private enum class MemberFilter { ALL, AFFILIATES, ACTIVE, BLOCKED }
 
 @Composable
 private fun AdminAllMembersPage(
     membersState: UiState<List<AdminMemberRecord>>,
     busy: Boolean,
     onRetry: () -> Unit,
+    onOpenMemberDetail: (AdminMemberRecord) -> Unit,
+    onToggleAffiliate: (AdminMemberRecord, Boolean) -> Unit,
     onToggleBlock: (AdminMemberRecord, Boolean) -> Unit,
     onDeleteMember: (AdminMemberRecord) -> Unit
 ) {
@@ -1015,6 +1191,11 @@ private fun AdminAllMembersPage(
                 label = { Text("All") }
             )
             FilterChip(
+                selected = filter == MemberFilter.AFFILIATES,
+                onClick = { filter = MemberFilter.AFFILIATES },
+                label = { Text("Affiliates") }
+            )
+            FilterChip(
                 selected = filter == MemberFilter.ACTIVE,
                 onClick = { filter = MemberFilter.ACTIVE },
                 label = { Text("Active") }
@@ -1053,6 +1234,7 @@ private fun AdminAllMembersPage(
                             m.usernameLower.contains(q)
                         val matchesFilter = when (filter) {
                             MemberFilter.ALL -> true
+                            MemberFilter.AFFILIATES -> m.isAffiliate || m.isAdmin
                             MemberFilter.ACTIVE -> m.isRecentlyActive()
                             MemberFilter.BLOCKED -> m.isBlocked
                         }
@@ -1074,7 +1256,7 @@ private fun AdminAllMembersPage(
                     ) {
                         item {
                             Text(
-                                text = "${filtered.size} account(s)",
+                                text = "${filtered.size} account(s) • Tap any member to view full details & creation date",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -1084,6 +1266,8 @@ private fun AdminAllMembersPage(
                             AdminMemberCard(
                                 member = member,
                                 busy = busy,
+                                onClick = { onOpenMemberDetail(member) },
+                                onToggleAffiliate = { onToggleAffiliate(member, !member.isAffiliate) },
                                 onToggleBlock = { onToggleBlock(member, !member.isBlocked) },
                                 onRequestDelete = { pendingDeleteMember = member }
                             )
@@ -1141,6 +1325,8 @@ private fun AdminAllMembersPage(
 private fun AdminMemberCard(
     member: AdminMemberRecord,
     busy: Boolean,
+    onClick: () -> Unit,
+    onToggleAffiliate: () -> Unit,
     onToggleBlock: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -1150,35 +1336,44 @@ private fun AdminMemberCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
             .testTag("admin_member_card_${member.userId}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 UserAvatar(
-                    name = member.displayName.ifBlank { member.username },
+                    name = member.displayName.ifBlank { member.username.ifBlank { "Service Notification" } },
                     avatarBase64 = member.avatarUrl,
                     size = 46.dp,
-                    online = member.online && !member.isBlocked,
-                    showOfflineDot = true
+                    online = member.online && !member.isBlocked && !member.isServiceAccount,
+                    showOfflineDot = !member.isServiceAccount,
+                    isServiceNotification = member.isServiceAccount
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = member.displayName.ifBlank { member.username },
+                            text = member.displayName.ifBlank { member.username.ifBlank { "Service Notification" } },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (member.isAdmin) {
+                        if (member.hasVerifiedBadge()) {
                             Spacer(Modifier.width(5.dp))
-                            VerifiedBlueBadge(size = 16.dp, contentDescription = "Admin account")
+                            VerifiedBlueBadge(
+                                size = 16.dp,
+                                contentDescription = if (member.isAdmin) "Admin account" else "Verified account"
+                            )
                         }
                     }
                     Text(
-                        text = "@${member.username} • Joined ${formatTimestampShort(member.createdAt)}",
+                        text = if (member.isServiceAccount || member.username.isBlank()) {
+                            "Automated System Account • Tap for details"
+                        } else {
+                            "@${member.username} • Joined ${formatTimestampShort(member.createdAt)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1189,6 +1384,8 @@ private fun AdminMemberCard(
                 // Status pill
                 val (pillText, pillColor) = when {
                     member.isAdmin -> "Admin" to OfficialVerifiedBlue
+                    member.isServiceAccount -> "Service" to Color(0xFF25D366)
+                    member.isAffiliate -> "Affiliate" to OfficialVerifiedBlue
                     member.isBlocked -> "Blocked" to MaterialTheme.colorScheme.error
                     member.isRecentlyActive() -> "Active" to Color(0xFF25D366)
                     else -> "Deactive" to MaterialTheme.colorScheme.onSurfaceVariant
@@ -1207,54 +1404,81 @@ private fun AdminMemberCard(
                 }
             }
 
-            if (!member.isAdmin) {
+            if (!member.isAdmin && !member.isServiceAccount) {
                 Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    OutlinedButton(
+                        onClick = onToggleAffiliate,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(40.dp)
+                            .testTag("admin_affiliate_btn_${member.userId}")
+                    ) {
+                        VerifiedBlueBadge(size = 15.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (member.isAffiliate) "Un-affiliate" else "Affiliate",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OfficialVerifiedBlue,
+                            maxLines = 1
+                        )
+                    }
                     OutlinedButton(
                         onClick = onToggleBlock,
                         enabled = !busy,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
+                            .weight(0.95f)
+                            .height(40.dp)
                             .testTag("admin_block_btn_${member.userId}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Block,
                             contentDescription = null,
                             tint = if (member.isBlocked) MaterialTheme.colorScheme.primary else Color(0xFFFF7043),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (member.isBlocked) "Unblock" else "Block",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (member.isBlocked) MaterialTheme.colorScheme.primary else Color(0xFFFF7043)
+                            color = if (member.isBlocked) MaterialTheme.colorScheme.primary else Color(0xFFFF7043),
+                            maxLines = 1
                         )
                     }
                     Button(
                         onClick = onRequestDelete,
                         enabled = !busy,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                             contentColor = MaterialTheme.colorScheme.error
                         ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
+                            .weight(0.9f)
+                            .height(40.dp)
                             .testTag("admin_delete_btn_${member.userId}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.DeleteForever,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Delete", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -1395,6 +1619,7 @@ private fun AdminReportsPage(
     reportsState: UiState<List<AdminReportRecord>>,
     busy: Boolean,
     onRetry: () -> Unit,
+    onOpenReportDetail: (AdminReportRecord) -> Unit,
     onToggleResolved: (AdminReportRecord) -> Unit,
     onDeleteReport: (AdminReportRecord) -> Unit
 ) {
@@ -1507,7 +1732,7 @@ private fun AdminReportsPage(
                     ) {
                         item {
                             Text(
-                                text = "${filtered.size} report(s)",
+                                text = "${filtered.size} report(s) • Tap any report to open full screen & reply",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -1517,6 +1742,7 @@ private fun AdminReportsPage(
                             AdminReportCard(
                                 report = report,
                                 busy = busy,
+                                onClick = { onOpenReportDetail(report) },
                                 onToggleResolved = { onToggleResolved(report) },
                                 onRequestDelete = { pendingDelete = report }
                             )
@@ -1574,6 +1800,7 @@ private fun AdminReportsPage(
 private fun AdminReportCard(
     report: AdminReportRecord,
     busy: Boolean,
+    onClick: () -> Unit,
     onToggleResolved: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -1590,6 +1817,7 @@ private fun AdminReportCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
             .testTag("admin_report_card_${report.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1601,15 +1829,21 @@ private fun AdminReportCard(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = report.reporterDisplayName.ifBlank {
-                            if (report.reporterUsername.isNotBlank()) "@${report.reporterUsername}" else "User"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = report.reporterDisplayName.ifBlank {
+                                if (report.reporterUsername.isNotBlank()) "@${report.reporterUsername}" else "User"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (report.reporterIsAffiliate) {
+                            Spacer(Modifier.width(5.dp))
+                            VerifiedBlueBadge(size = 15.dp)
+                        }
+                    }
                     Text(
                         text = buildString {
                             if (report.reporterUsername.isNotBlank()) append("@${report.reporterUsername} • ")
@@ -1666,6 +1900,13 @@ private fun AdminReportCard(
                         )
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "Tap to open & reply →",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OfficialVerifiedBlue
+                )
             }
 
             Spacer(Modifier.height(10.dp))

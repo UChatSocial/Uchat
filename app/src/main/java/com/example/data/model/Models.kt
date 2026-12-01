@@ -73,6 +73,9 @@ data class UserProfile(
     val readReceipts: Boolean = true,
     val discoverable: Boolean = true,
     val isAdmin: Boolean = false,
+    val isAffiliate: Boolean = false,
+    val isServiceAccount: Boolean = false,
+    val noOneCanReply: Boolean = false,
     val isBlocked: Boolean = false,
     val e2eePublicKey: String? = null,
     val createdAt: AppTimestamp? = null,
@@ -81,7 +84,22 @@ data class UserProfile(
     fun isAdminAccount(): Boolean =
         isAdmin || usernameLower.equals("uchat", ignoreCase = true) || username.equals("uchat", ignoreCase = true)
 
+    fun isServiceNotificationAccount(): Boolean =
+        isServiceAccount ||
+            id.equals(SERVICE_NOTIFICATION_UID, ignoreCase = true) ||
+            userId.equals(SERVICE_NOTIFICATION_UID, ignoreCase = true)
+
+    fun hasVerifiedBadge(): Boolean =
+        isAdminAccount() || isAffiliate || isServiceNotificationAccount()
+
+    fun hasPrivilegedMessagingPerks(): Boolean =
+        isAdminAccount() || isAffiliate
+
+    fun blocksRepliesFromOthers(): Boolean =
+        isServiceNotificationAccount() || (hasPrivilegedMessagingPerks() && noOneCanReply)
+
     fun isCurrentlyOnline(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (isServiceNotificationAccount()) return false
         if (!online || !showOnline) return false
         val lastSeenMs = lastSeen?.toDate()?.time ?: return true
         return (nowMillis - lastSeenMs) <= PRESENCE_STALE_MS
@@ -89,6 +107,9 @@ data class UserProfile(
 
     companion object {
         const val PRESENCE_STALE_MS = 120_000L
+        const val SERVICE_NOTIFICATION_UID = "uchat_service_notification"
+        const val SERVICE_NOTIFICATION_NAME = "Service Notification"
+        const val SERVICE_NOTIFICATION_AVATAR_MARKER = "uchat://logo"
     }
 }
 
@@ -175,15 +196,21 @@ data class Conversation(
     fun peerUid(myUid: String): String? =
         if (kind == "direct") memberUids.firstOrNull { it != myUid } else null
 
+    fun isServiceNotificationChat(myUid: String): Boolean =
+        kind == "direct" && peerUid(myUid).equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)
+
     fun displayTitle(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
         if (kind == "group") return title.ifBlank { "Group Chat" }
         if (isSelfChat(myUid)) return "Saved Messages (You)"
         val peer = peerUid(myUid) ?: return title.ifBlank { "Saved Messages (You)" }
+        if (peer.equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)) {
+            return UserProfile.SERVICE_NOTIFICATION_NAME
+        }
         val live = liveProfiles[peer]
         return live?.displayName?.takeIf { it.isNotBlank() }
             ?: memberNames[peer]?.takeIf { it.isNotBlank() }
             ?: live?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-            ?: memberUsernames[peer]?.let { "@$it" }
+            ?: memberUsernames[peer]?.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: "UChat User"
     }
 
@@ -191,9 +218,13 @@ data class Conversation(
         if (kind == "group") return "${memberUids.size} members"
         if (isSelfChat(myUid)) return "Message yourself"
         val peer = peerUid(myUid) ?: return "Message yourself"
+        if (peer.equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)) {
+            return "Official UChat Notification"
+        }
         val live = liveProfiles[peer]
+        if (live?.isServiceNotificationAccount() == true) return "Official UChat Notification"
         return live?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-            ?: memberUsernames[peer]?.let { "@$it" }
+            ?: memberUsernames[peer]?.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: ""
     }
 }
@@ -389,7 +420,7 @@ data class ScannedQrLink(
 )
 
 enum class AdminTab {
-    DASHBOARD, SERVICE_CHANNELS, ALL_MEMBERS, REPORTS
+    DASHBOARD, SERVICE_CHANNELS, ALL_MEMBERS, MARKETPLACE, REPORTS
 }
 
 data class AdminDashboardStats(
@@ -398,6 +429,8 @@ data class AdminDashboardStats(
     val createdLast24h: Long = 0L,
     val deactiveUsers: Long = 0L,
     val blockedUsers: Long = 0L,
+    val affiliateUsers: Long = 0L,
+    val reservedUsernames: Long = 0L,
     val officialChannels: Long = 0L,
     val nonAdminChannels: Long = 0L,
     val openReports: Long = 0L,
@@ -414,6 +447,12 @@ data class AdminReportRecord(
     val reporterUsername: String = "",
     val reporterDisplayName: String = "",
     val reporterAvatarUrl: String? = null,
+    val reporterAbout: String = "",
+    val reporterIsAffiliate: Boolean = false,
+    val reporterIsBlocked: Boolean = false,
+    val reporterOnline: Boolean = false,
+    val reporterLastSeen: AppTimestamp? = null,
+    val reporterCreatedAt: AppTimestamp? = null,
     val targetUid: String? = null,
     val targetUsername: String? = null,
     val category: String = "general",
@@ -431,12 +470,26 @@ data class AdminMemberRecord(
     val displayName: String,
     val about: String = "",
     val avatarUrl: String? = null,
+    val birthday: String = "",
     val online: Boolean = false,
     val lastSeen: AppTimestamp? = null,
+    val discoverable: Boolean = true,
+    val showLastSeen: Boolean = true,
+    val showOnline: Boolean = true,
+    val showAbout: Boolean = true,
+    val showProfilePhoto: Boolean = true,
+    val showBirthday: Boolean = true,
+    val readReceipts: Boolean = true,
     val isAdmin: Boolean = false,
+    val isAffiliate: Boolean = false,
+    val isServiceAccount: Boolean = false,
+    val noOneCanReply: Boolean = false,
     val isBlocked: Boolean = false,
-    val createdAt: AppTimestamp? = null
+    val createdAt: AppTimestamp? = null,
+    val updatedAt: AppTimestamp? = null
 ) {
+    fun hasVerifiedBadge(): Boolean = isAdmin || isAffiliate || isServiceAccount
+
     fun isRecentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (isBlocked) return false
         if (online) return true
@@ -444,3 +497,11 @@ data class AdminMemberRecord(
         return (nowMs - seen) <= 7L * 24L * 60L * 60L * 1000L
     }
 }
+
+data class ReservedUsernameRecord(
+    val usernameLower: String,
+    val category: String = "Reserved",
+    val note: String = "",
+    val reservedBy: String = "",
+    val createdAt: AppTimestamp? = null
+)

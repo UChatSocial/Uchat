@@ -484,7 +484,7 @@ private fun SettingsMainOverview(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (profile?.isAdminAccount() == true) {
+                            if (profile?.hasVerifiedBadge() == true) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
                                     imageVector = Icons.Filled.Verified,

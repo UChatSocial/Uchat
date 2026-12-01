@@ -1963,4 +1963,1118 @@ grant execute on function public.uchat_admin_purge_non_admin_channels() to anon,
 grant execute on function public.uchat_delete_own_account() to anon, authenticated;
 grant execute on function public.uchat_admin_purge_inactive_accounts(int) to anon, authenticated;
 
+-- ============================================================================
+-- UCHAT AFFILIATE ACCOUNTS, "NO ONE CAN REPLY" PERK, AUTOMATED "SERVICE
+-- NOTIFICATION" ACCOUNT (ONLY ACCOUNT WITHOUT USERNAME), ADMIN REPLY AS
+-- AFFILIATE/ADMIN, AND USERNAME MARKETPLACE
+-- ============================================================================
+
+-- 1. Profile columns for Affiliate status, Service Notification account, No-One-Can-Reply, Birthday & Privacy flags
+alter table public.profiles add column if not exists is_affiliate boolean not null default false;
+alter table public.profiles add column if not exists is_service_account boolean not null default false;
+alter table public.profiles add column if not exists no_one_can_reply boolean not null default false;
+alter table public.profiles add column if not exists birthday text not null default '';
+alter table public.profiles add column if not exists show_profile_photo boolean not null default true;
+alter table public.profiles add column if not exists show_birthday boolean not null default true;
+
+-- Allow the single automated Service Notification account to have an empty username ('')
+-- while enforcing strict uniqueness on non-empty usernames for all other accounts.
+do $svc_idx$
+begin
+  if exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.profiles'::regclass
+      and conname = 'profiles_username_lower_key'
+  ) then
+    alter table public.profiles drop constraint profiles_username_lower_key;
+  end if;
+end $svc_idx$;
+
+create unique index if not exists idx_profiles_username_lower_unique
+  on public.profiles (username_lower)
+  where is_service_account = false and username_lower <> '';
+
+-- Sync account username trigger: skip service account which has no user_accounts row
+create or replace function public.sync_account_username()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+begin
+  if coalesce(new.is_service_account, false) = false
+     and new.username_lower <> ''
+     and new.username_lower is distinct from old.username_lower then
+    update public.user_accounts set username_lower = new.username_lower where user_id = new.id;
+  end if;
+  return new;
+end;
+$fn$;
+
+-- Seed the automated official "Service Notification" account (ONLY account without a username)
+do $seed_service_notification$
+declare
+  v_now timestamptz := now();
+begin
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+  insert into public.profiles (
+    id, username, username_lower, display_name, display_name_lower,
+    about, avatar_url, online, last_seen,
+    show_last_seen, show_online, show_about, read_receipts, discoverable,
+    is_admin, is_affiliate, is_service_account, no_one_can_reply, is_blocked,
+    created_at, updated_at
+  ) values (
+    'uchat_service_notification',
+    '',
+    '',
+    'Service Notification',
+    'service notification',
+    'Official automated notifications and security alerts from UChat.',
+    'uchat://service_logo',
+    false,
+    v_now,
+    false, false, true, false, false,
+    false, false, true, true, false,
+    v_now, v_now
+  )
+  on conflict (id) do update
+    set username = '',
+        username_lower = '',
+        display_name = 'Service Notification',
+        display_name_lower = 'service notification',
+        avatar_url = 'uchat://service_logo',
+        is_service_account = true,
+        no_one_can_reply = true,
+        discoverable = false,
+        is_blocked = false,
+        updated_at = v_now;
+end $seed_service_notification$;
+
+-- 2. Reserved Usernames Marketplace table & Device Login tracking table
+create table if not exists public.reserved_usernames (
+  username_lower text primary key,
+  category text not null default 'Reserved',
+  note text not null default '',
+  reserved_by text not null default 'usr_uchat_admin',
+  created_at timestamptz not null default now()
+);
+alter table public.reserved_usernames enable row level security;
+
+drop policy if exists "reserved_usernames_select_all" on public.reserved_usernames;
+create policy "reserved_usernames_select_all" on public.reserved_usernames
+  for select to anon, authenticated using (true);
+
+drop policy if exists "reserved_usernames_admin_write" on public.reserved_usernames;
+create policy "reserved_usernames_admin_write" on public.reserved_usernames
+  for all to anon, authenticated
+  using (public.uchat_is_admin(public.uchat_uid()))
+  with check (public.uchat_is_admin(public.uchat_uid()));
+
+create table if not exists public.user_device_logins (
+  user_id text not null,
+  device_id text not null,
+  device_name text not null default 'Android Device',
+  ip_address text not null default '',
+  location text not null default '',
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  primary key (user_id, device_id)
+);
+alter table public.user_device_logins enable row level security;
+
+drop policy if exists "user_device_logins_own" on public.user_device_logins;
+create policy "user_device_logins_own" on public.user_device_logins
+  for select to anon, authenticated using (public.uchat_uid() = user_id);
+
+grant select, insert, update, delete on public.reserved_usernames, public.user_device_logins to anon, authenticated;
+
+-- 3. Protect privilege columns on profiles (is_admin, is_affiliate, is_service_account, is_blocked, no_one_can_reply)
+create or replace function public.uchat_protect_profile_admin_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+begin
+  if current_setting('uchat.bypass_admin_guard', true) = '1' then
+    return new;
+  end if;
+  if new.is_admin is distinct from old.is_admin then
+    new.is_admin := old.is_admin;
+  end if;
+  if new.is_affiliate is distinct from old.is_affiliate then
+    new.is_affiliate := old.is_affiliate;
+  end if;
+  if new.is_service_account is distinct from old.is_service_account then
+    new.is_service_account := old.is_service_account;
+  end if;
+  if new.is_blocked is distinct from old.is_blocked then
+    new.is_blocked := old.is_blocked;
+  end if;
+  -- Only Admin or Affiliate accounts may toggle no_one_can_reply
+  if new.no_one_can_reply is distinct from old.no_one_can_reply then
+    if not (coalesce(old.is_admin, false) or coalesce(old.is_affiliate, false) or lower(coalesce(old.username_lower, '')) = 'uchat') then
+      new.no_one_can_reply := false;
+    end if;
+  end if;
+  -- Prevent non-service accounts from setting empty username or claiming a reserved marketplace username
+  if coalesce(old.is_service_account, false) = false and new.username_lower is distinct from old.username_lower then
+    if new.username_lower = '' then
+      raise exception 'Username cannot be empty.';
+    end if;
+    if exists (select 1 from public.reserved_usernames r where r.username_lower = lower(trim(new.username_lower))) then
+      raise exception 'Username @% is not available.', new.username_lower;
+    end if;
+  end if;
+  return new;
+end;
+$fn$;
+
+-- 4. Server-side trigger on messages: enforce "You cannot reply" when peer is Service Notification
+--    or an Admin/Affiliate account with no_one_can_reply = true
+create or replace function public.uchat_enforce_message_no_reply_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+  v_peer_uid text;
+  v_peer record;
+begin
+  if current_setting('uchat.bypass_no_reply_guard', true) = '1' then
+    return new;
+  end if;
+
+  if new.conversation_id like 'direct_%' then
+    foreach v_peer_uid in array coalesce(new.member_uids, '{}'::text[]) loop
+      if v_peer_uid <> new.sender_id then
+        select id, is_admin, is_affiliate, is_service_account, no_one_can_reply, username_lower
+        into v_peer
+        from public.profiles
+        where id = v_peer_uid
+        limit 1;
+
+        if v_peer is not null then
+          if coalesce(v_peer.is_service_account, false)
+             or v_peer.id = 'uchat_service_notification'
+             or (
+               (coalesce(v_peer.is_admin, false) or coalesce(v_peer.is_affiliate, false) or lower(coalesce(v_peer.username_lower, '')) = 'uchat')
+               and coalesce(v_peer.no_one_can_reply, false)
+             ) then
+            raise exception 'You cannot reply';
+          end if;
+        elsif v_peer_uid = 'uchat_service_notification' then
+          raise exception 'You cannot reply';
+        end if;
+      end if;
+    end loop;
+  end if;
+
+  return new;
+end;
+$fn$;
+
+drop trigger if exists trg_messages_enforce_no_reply on public.messages;
+create trigger trg_messages_enforce_no_reply
+before insert on public.messages
+for each row execute function public.uchat_enforce_message_no_reply_guard();
+
+-- 5. Internal helper to deliver a direct message from any sender (e.g., Service Notification, Admin, or Affiliate)
+create or replace function public.uchat_deliver_system_or_privileged_dm(
+  p_sender_id text,
+  p_recipient_id text,
+  p_text text
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_sender record;
+  v_recipient record;
+  v_uid_a text;
+  v_uid_b text;
+  v_conv_id text;
+  v_members text[];
+  v_names jsonb;
+  v_usernames jsonb;
+  v_now timestamptz := now();
+  v_preview text;
+begin
+  select id, username, display_name, avatar_url into v_sender
+  from public.profiles where id = p_sender_id limit 1;
+  if v_sender is null then
+    raise exception 'Sender profile not found.';
+  end if;
+
+  select id, username, display_name, avatar_url into v_recipient
+  from public.profiles where id = p_recipient_id limit 1;
+  if v_recipient is null then
+    raise exception 'Recipient profile not found.';
+  end if;
+
+  if p_sender_id <= p_recipient_id then
+    v_uid_a := p_sender_id;
+    v_uid_b := p_recipient_id;
+  else
+    v_uid_a := p_recipient_id;
+    v_uid_b := p_sender_id;
+  end if;
+
+  v_conv_id := 'direct_' || v_uid_a || '_' || v_uid_b;
+  v_members := array[v_uid_a, v_uid_b];
+  v_names := jsonb_build_object(
+    p_sender_id, coalesce(nullif(v_sender.display_name, ''), nullif(v_sender.username, ''), 'Service Notification'),
+    p_recipient_id, coalesce(nullif(v_recipient.display_name, ''), v_recipient.username)
+  );
+  v_usernames := jsonb_build_object(
+    p_sender_id, coalesce(v_sender.username, ''),
+    p_recipient_id, coalesce(v_recipient.username, '')
+  );
+  v_preview := left(regexp_replace(coalesce(p_text, ''), '\[/?(b|i|u|s)\]|\[color=#[0-9A-Fa-f]{6}\]|\[/color\]', '', 'gi'), 140);
+
+  insert into public.conversations (
+    id, kind, member_uids, admin_uids, title, description,
+    member_names, member_usernames,
+    last_message_text, last_message_type, last_message_sender_id, last_message_at,
+    created_by, created_at, updated_at
+  ) values (
+    v_conv_id, 'direct', v_members, array[p_sender_id], '', '',
+    v_names, v_usernames,
+    v_preview, 'text', p_sender_id, v_now,
+    p_sender_id, v_now, v_now
+  )
+  on conflict (id) do update
+    set member_names = public.conversations.member_names || excluded.member_names,
+        member_usernames = public.conversations.member_usernames || excluded.member_usernames,
+        last_message_text = excluded.last_message_text,
+        last_message_type = 'text',
+        last_message_sender_id = p_sender_id,
+        last_message_at = v_now,
+        updated_at = v_now;
+
+  perform set_config('uchat.bypass_no_reply_guard', '1', true);
+  insert into public.messages (
+    conversation_id, sender_id, sender_name, member_uids,
+    message_type, text, delivered_to, read_by, created_at, updated_at
+  ) values (
+    v_conv_id,
+    p_sender_id,
+    coalesce(nullif(v_sender.display_name, ''), nullif(v_sender.username, ''), 'Service Notification'),
+    v_members,
+    'text',
+    left(trim(coalesce(p_text, '')), 4000),
+    array[p_sender_id],
+    array[p_sender_id],
+    v_now,
+    v_now
+  );
+
+  insert into public.chat_prefs (owner_id, conversation_id, unread_count, hidden, archived, created_at, updated_at)
+  values (p_recipient_id, v_conv_id, 1, false, false, v_now, v_now)
+  on conflict (owner_id, conversation_id) do update
+    set unread_count = public.chat_prefs.unread_count + 1,
+        hidden = false,
+        updated_at = v_now;
+
+  insert into public.chat_prefs (owner_id, conversation_id, unread_count, hidden, archived, created_at, updated_at)
+  values (p_sender_id, v_conv_id, 0, false, false, v_now, v_now)
+  on conflict (owner_id, conversation_id) do update
+    set hidden = false,
+        updated_at = v_now;
+
+  return v_conv_id;
+end;
+$fn$;
+
+-- 6. Update uchat_username_available & uchat_signup to check reserved_usernames
+create or replace function public.uchat_username_available(p_username text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+  select
+    lower(trim(coalesce(p_username, ''))) ~ '^[a-z0-9_]{3,24}$'
+    and not exists (select 1 from public.user_accounts where username_lower = lower(trim(coalesce(p_username, ''))))
+    and not exists (select 1 from public.profiles where username_lower = lower(trim(coalesce(p_username, ''))))
+    and not exists (select 1 from public.reserved_usernames where username_lower = lower(trim(coalesce(p_username, ''))));
+$fn$;
+
+create or replace function public.uchat_signup(p_username text, p_display_name text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_display_name text := trim(coalesce(p_display_name, ''));
+  v_password text := coalesce(p_password, '');
+  v_user_id text;
+  v_token text;
+  v_token_hash text;
+  v_now timestamptz := now();
+begin
+  if v_username !~ '^[a-z0-9_]{3,24}$' then
+    raise exception 'Username must be 3-24 lowercase letters, numbers, or underscores.';
+  end if;
+  if length(v_display_name) < 1 or length(v_display_name) > 60 then
+    raise exception 'Display name must be between 1 and 60 characters.';
+  end if;
+  if length(v_password) < 6 or length(v_password) > 128 then
+    raise exception 'Password must be at least 6 characters.';
+  end if;
+  if exists (select 1 from public.reserved_usernames where username_lower = v_username) then
+    raise exception 'Username @% is not available.', v_username;
+  end if;
+  if exists (select 1 from public.user_accounts where username_lower = v_username)
+     or exists (select 1 from public.profiles where username_lower = v_username) then
+    raise exception 'Username @% is not available. Pick another or switch to Sign In.', v_username;
+  end if;
+
+  v_user_id := 'usr_' || encode(gen_random_bytes(12), 'hex');
+  insert into public.user_accounts (user_id, username_lower, password_hash, created_at)
+  values (v_user_id, v_username, crypt(v_password, gen_salt('bf', 10)), v_now);
+
+  insert into public.profiles (
+    id, username, username_lower, display_name, display_name_lower,
+    about, online, last_seen, created_at, updated_at
+  ) values (
+    v_user_id, v_username, v_username, v_display_name, lower(v_display_name),
+    'Hey there! I am using UChat.', true, v_now, v_now, v_now
+  );
+
+  insert into public.user_settings (user_id, created_at, updated_at)
+  values (v_user_id, v_now, v_now)
+  on conflict (user_id) do nothing;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token_hash := encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex');
+  insert into public.user_sessions (token_hash, user_id, expires_at, created_at)
+  values (v_token_hash, v_user_id, v_now + interval '90 days', v_now);
+
+  return jsonb_build_object(
+    'user_id', v_user_id,
+    'username', v_username,
+    'display_name', v_display_name,
+    'session_token', v_token
+  );
+end;
+$fn$;
+
+-- 7. Service Notification RPCs: Welcome message on signup & New Login Detected on another device
+create or replace function public.uchat_service_send_welcome(
+  p_username text default '',
+  p_device_id text default '',
+  p_device_name text default 'Android Device'
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_username text;
+  v_clean_dev text := left(trim(coalesce(p_device_id, '')), 80);
+  v_clean_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_conv_id text;
+  v_welcome_text text;
+begin
+  if v_uid is null or v_uid = 'uchat_service_notification' then
+    return false;
+  end if;
+
+  select username into v_username from public.profiles where id = v_uid limit 1;
+  v_username := coalesce(nullif(trim(coalesce(v_username, '')), ''), trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+
+  if v_clean_dev <> '' then
+    insert into public.user_device_logins (user_id, device_id, device_name, first_seen_at, last_seen_at)
+    values (v_uid, v_clean_dev, v_clean_dev_name, now(), now())
+    on conflict (user_id, device_id) do update
+      set device_name = excluded.device_name,
+          last_seen_at = now();
+  end if;
+
+  if 'uchat_service_notification' <= v_uid then
+    v_conv_id := 'direct_uchat_service_notification_' || v_uid;
+  else
+    v_conv_id := 'direct_' || v_uid || '_uchat_service_notification';
+  end if;
+
+  -- Idempotency guard: only send welcome message once per user
+  if exists (
+    select 1 from public.messages
+    where conversation_id = v_conv_id
+      and sender_id = 'uchat_service_notification'
+      and text like '%Welcome to UChat!%'
+  ) then
+    return false;
+  end if;
+
+  v_welcome_text := E'🎉 Welcome to UChat!\nYour UChat account has been successfully created with this username @'
+    || v_username
+    || E' . You''re all set to connect and chat.\nMade with ❤️ in India 🇮🇳';
+
+  perform public.uchat_deliver_system_or_privileged_dm(
+    'uchat_service_notification',
+    v_uid,
+    v_welcome_text
+  );
+
+  return true;
+end;
+$fn$;
+
+create or replace function public.uchat_service_record_device_login(
+  p_device_id text,
+  p_device_name text default 'Android Device',
+  p_ip_address text default 'Unavailable',
+  p_location text default 'Unavailable',
+  p_login_date text default '',
+  p_login_time text default ''
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 80);
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_ip text := left(coalesce(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(now(), 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(now(), 'HH12:MI AM'));
+  v_has_other_device boolean := false;
+  v_already_known boolean := false;
+  v_active_other_sessions boolean := false;
+  v_msg text;
+begin
+  if v_uid is null or v_dev_id = '' or v_uid = 'uchat_service_notification' then
+    return false;
+  end if;
+
+  select exists (
+    select 1 from public.user_device_logins
+    where user_id = v_uid and device_id = v_dev_id
+  ) into v_already_known;
+
+  select exists (
+    select 1 from public.user_device_logins
+    where user_id = v_uid and device_id <> v_dev_id
+  ) into v_has_other_device;
+
+  select (count(*) > 1) into v_active_other_sessions
+  from public.user_sessions
+  where user_id = v_uid and expires_at > now();
+
+  insert into public.user_device_logins (
+    user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at
+  ) values (
+    v_uid, v_dev_id, v_dev_name, v_ip, v_loc, now(), now()
+  )
+  on conflict (user_id, device_id) do update
+    set device_name = excluded.device_name,
+        ip_address = excluded.ip_address,
+        location = excluded.location,
+        last_seen_at = now();
+
+  if not v_already_known and (v_has_other_device or v_active_other_sessions) then
+    v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected.\n\n'
+      || '📅 Date: ' || v_date || E'\n'
+      || '🕒 Time: ' || v_time || E'\n'
+      || '🌐 IP Address: ' || v_ip || E'\n'
+      || '📱 Device: ' || v_dev_name || E'\n'
+      || '📍 Location: ' || v_loc;
+
+    perform public.uchat_deliver_system_or_privileged_dm(
+      'uchat_service_notification',
+      v_uid,
+      v_msg
+    );
+    return true;
+  end if;
+
+  return false;
+end;
+$fn$;
+
+-- 8. Affiliate & Admin Perk RPC: Toggle "No one can reply"
+create or replace function public.uchat_set_no_one_can_reply(p_enabled boolean)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_allowed boolean := false;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in first.';
+  end if;
+
+  select (coalesce(is_admin, false) or coalesce(is_affiliate, false) or lower(coalesce(username_lower, '')) = 'uchat')
+  into v_allowed
+  from public.profiles
+  where id = v_uid
+  limit 1;
+
+  if not coalesce(v_allowed, false) then
+    raise exception 'Only UChat Affiliate and Admin accounts can enable "No one can reply".';
+  end if;
+
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+  update public.profiles
+  set no_one_can_reply = coalesce(p_enabled, false),
+      updated_at = now()
+  where id = v_uid;
+
+  return true;
+end;
+$fn$;
+
+-- 9. Admin RPCs: Affiliate promotion, Reply as Affiliate/Admin, and Username Marketplace
+create or replace function public.uchat_admin_set_affiliate(
+  p_target_user_id text,
+  p_affiliate boolean
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  perform public.uchat_require_verified_admin();
+
+  if v_target = '' or v_target = 'uchat_service_notification' then
+    raise exception 'Invalid target user account.';
+  end if;
+
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+  update public.profiles
+  set is_affiliate = coalesce(p_affiliate, false),
+      no_one_can_reply = case when coalesce(p_affiliate, false) = false and not is_admin then false else no_one_can_reply end,
+      updated_at = now()
+  where id = v_target;
+
+  if not found then
+    raise exception 'User account not found.';
+  end if;
+
+  return true;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_send_message_as(
+  p_sender_id text,
+  p_recipient_id text,
+  p_text text
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_sender text := trim(coalesce(p_sender_id, ''));
+  v_recipient text := trim(coalesce(p_recipient_id, ''));
+  v_clean_text text := left(trim(coalesce(p_text, '')), 4000);
+  v_is_valid_sender boolean := false;
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  if v_sender = '' or v_recipient = '' or v_clean_text = '' then
+    raise exception 'Sender, recipient, and reply message are required.';
+  end if;
+
+  select (
+    id = v_admin_uid
+    or coalesce(is_admin, false)
+    or coalesce(is_affiliate, false)
+    or lower(coalesce(username_lower, '')) = 'uchat'
+  )
+  into v_is_valid_sender
+  from public.profiles
+  where id = v_sender
+  limit 1;
+
+  if not coalesce(v_is_valid_sender, false) then
+    raise exception 'Replies can only be sent from the Admin account or a verified UChat Affiliate account.';
+  end if;
+
+  return public.uchat_deliver_system_or_privileged_dm(v_sender, v_recipient, v_clean_text);
+end;
+$fn$;
+
+create or replace function public.uchat_admin_list_reserved_usernames()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'username_lower', r.username_lower,
+        'category', r.category,
+        'note', r.note,
+        'reserved_by', r.reserved_by,
+        'created_at', r.created_at
+      )
+      order by r.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.reserved_usernames r;
+
+  return v_result;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_reserve_usernames(
+  p_usernames text[],
+  p_category text default 'Reserved',
+  p_note text default ''
+)
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_raw text;
+  v_clean text;
+  v_cat text := left(coalesce(nullif(trim(coalesce(p_category, '')), ''), 'Reserved'), 32);
+  v_note text := left(trim(coalesce(p_note, '')), 240);
+  v_count int := 0;
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  if p_usernames is null then
+    return 0;
+  end if;
+
+  foreach v_raw in array p_usernames loop
+    v_clean := lower(trim(regexp_replace(coalesce(v_raw, ''), '^@+', '')));
+    if v_clean ~ '^[a-z0-9_]{3,24}$' and v_clean <> 'uchat' then
+      insert into public.reserved_usernames (username_lower, category, note, reserved_by, created_at)
+      values (v_clean, v_cat, v_note, v_admin_uid, now())
+      on conflict (username_lower) do update
+        set category = excluded.category,
+            note = case when excluded.note <> '' then excluded.note else public.reserved_usernames.note end;
+      v_count := v_count + 1;
+    end if;
+  end loop;
+
+  return v_count;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_release_reserved_username(p_username text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_clean text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+begin
+  perform public.uchat_require_verified_admin();
+  delete from public.reserved_usernames where username_lower = v_clean;
+  return true;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_takeover_username(
+  p_target_user_id text,
+  p_new_username text default '',
+  p_category text default 'Legal',
+  p_note text default '',
+  p_reserve_old boolean default true,
+  p_notify_user boolean default true
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_admin_uid text;
+  v_target_id text := trim(coalesce(p_target_user_id, ''));
+  v_target record;
+  v_old_username text;
+  v_new_username text := lower(trim(regexp_replace(coalesce(p_new_username, ''), '^@+', '')));
+  v_cat text := left(coalesce(nullif(trim(coalesce(p_category, '')), ''), 'Legal'), 32);
+  v_note text := left(trim(coalesce(p_note, '')), 240);
+  v_attempt int := 0;
+begin
+  v_admin_uid := public.uchat_require_verified_admin();
+
+  select id, username, username_lower, display_name, is_admin, is_service_account
+  into v_target
+  from public.profiles
+  where id = v_target_id
+  limit 1;
+
+  if v_target is null then
+    raise exception 'Target user account not found.';
+  end if;
+  if coalesce(v_target.is_admin, false) or lower(coalesce(v_target.username_lower, '')) = 'uchat' then
+    raise exception 'Cannot take over the official @UChat admin username.';
+  end if;
+  if coalesce(v_target.is_service_account, false) or v_target.id = 'uchat_service_notification' then
+    raise exception 'Service Notification does not have a username.';
+  end if;
+
+  v_old_username := v_target.username_lower;
+
+  if v_new_username = '' then
+    loop
+      v_attempt := v_attempt + 1;
+      v_new_username := left(regexp_replace(v_old_username, '[^a-z0-9]', '', 'g'), 14)
+        || '_' || substr(encode(gen_random_bytes(3), 'hex'), 1, 5);
+      exit when not exists (select 1 from public.profiles where username_lower = v_new_username)
+            and not exists (select 1 from public.user_accounts where username_lower = v_new_username)
+            and not exists (select 1 from public.reserved_usernames where username_lower = v_new_username)
+            or v_attempt > 10;
+    end loop;
+  end if;
+
+  if v_new_username !~ '^[a-z0-9_]{3,24}$' then
+    raise exception 'Replacement username must be 3-24 lowercase letters, numbers, or underscores.';
+  end if;
+
+  if exists (select 1 from public.profiles where username_lower = v_new_username and id <> v_target_id)
+     or exists (select 1 from public.user_accounts where username_lower = v_new_username and user_id <> v_target_id) then
+    raise exception 'Replacement username @% is already in use.', v_new_username;
+  end if;
+
+  perform set_config('uchat.bypass_admin_guard', '1', true);
+
+  update public.profiles
+  set username = v_new_username,
+      username_lower = v_new_username,
+      updated_at = now()
+  where id = v_target_id;
+
+  update public.user_accounts
+  set username_lower = v_new_username
+  where user_id = v_target_id;
+
+  update public.contacts
+  set username = v_new_username
+  where contact_uid = v_target_id;
+
+  update public.calls
+  set caller_username = v_new_username
+  where caller_id = v_target_id;
+
+  update public.calls
+  set callee_username = v_new_username
+  where callee_id = v_target_id;
+
+  update public.conversations
+  set member_usernames = jsonb_set(coalesce(member_usernames, '{}'::jsonb), array[v_target_id], to_jsonb(v_new_username), true)
+  where v_target_id = any(member_uids);
+
+  if coalesce(p_reserve_old, true) and v_old_username <> '' then
+    insert into public.reserved_usernames (username_lower, category, note, reserved_by, created_at)
+    values (
+      v_old_username,
+      v_cat,
+      case when v_note <> '' then v_note else 'Claimed from @' || v_old_username || ' by UChat Admin' end,
+      v_admin_uid,
+      now()
+    )
+    on conflict (username_lower) do update
+      set category = excluded.category,
+          note = excluded.note;
+  end if;
+
+  if coalesce(p_notify_user, true) then
+    perform public.uchat_deliver_system_or_privileged_dm(
+      'uchat_service_notification',
+      v_target_id,
+      E'🔔 Official Username Notice – UChat\n\nYour previous username @' || v_old_username
+      || ' has been reserved by UChat Administration (' || v_cat
+      || E').\nYour account username has been updated to @' || v_new_username || '.'
+    );
+  end if;
+
+  return jsonb_build_object(
+    'old_username', v_old_username,
+    'new_username', v_new_username,
+    'reserved', coalesce(p_reserve_old, true)
+  );
+end;
+$fn$;
+
+-- 10. Upgrade Admin Dashboard Stats, Members List, Reports List, and Inactivity Purge RPCs
+create or replace function public.uchat_admin_dashboard_stats()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $fn$
+declare
+  v_total bigint := 0;
+  v_active bigint := 0;
+  v_last_24h bigint := 0;
+  v_blocked bigint := 0;
+  v_deactive bigint := 0;
+  v_affiliates bigint := 0;
+  v_reserved bigint := 0;
+  v_official_channels bigint := 0;
+  v_open_reports bigint := 0;
+  v_total_reports bigint := 0;
+  v_storage_bytes bigint := 0;
+  v_storage_files bigint := 0;
+  v_db_bytes bigint := 0;
+  v_inactive_7d bigint := 0;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select count(*) into v_total
+  from public.profiles
+  where coalesce(is_service_account, false) = false;
+
+  select count(*) into v_blocked
+  from public.profiles
+  where is_blocked = true and coalesce(is_service_account, false) = false;
+
+  select count(*) into v_affiliates
+  from public.profiles
+  where is_affiliate = true and coalesce(is_service_account, false) = false;
+
+  select count(*) into v_reserved from public.reserved_usernames;
+
+  select count(*) into v_last_24h
+  from public.profiles
+  where coalesce(is_service_account, false) = false
+    and created_at >= now() - interval '24 hours';
+
+  select count(*) into v_active
+  from public.profiles p
+  where coalesce(p.is_service_account, false) = false
+    and p.is_blocked = false
+    and (
+      p.online = true
+      or p.last_seen >= now() - interval '7 days'
+    );
+
+  v_deactive := greatest(0, v_total - v_active);
+
+  select count(*) into v_inactive_7d
+  from public.profiles p
+  where coalesce(p.is_admin, false) = false
+    and coalesce(p.is_service_account, false) = false
+    and lower(coalesce(p.username_lower, '')) <> 'uchat'
+    and coalesce(p.online, false) = false
+    and greatest(
+      coalesce(p.last_seen, p.created_at),
+      coalesce(p.updated_at, p.created_at),
+      p.created_at
+    ) <= now() - interval '7 days';
+
+  select count(*) into v_official_channels
+  from public.channels
+  where is_verified = true or is_official = true;
+
+  select count(*) into v_total_reports from public.reports;
+  select count(*) into v_open_reports from public.reports where coalesce(status, 'open') <> 'resolved';
+
+  select
+    coalesce(sum(coalesce((o.metadata ->> 'size')::bigint, 0)), 0),
+    count(*)
+  into v_storage_bytes, v_storage_files
+  from storage.objects o
+  where o.bucket_id = 'uchat-media';
+
+  select coalesce(pg_database_size(current_database()), 0) into v_db_bytes;
+
+  return jsonb_build_object(
+    'total_users', v_total,
+    'active_users', v_active,
+    'created_last_24h', v_last_24h,
+    'deactive_users', v_deactive,
+    'blocked_users', v_blocked,
+    'affiliate_users', v_affiliates,
+    'reserved_usernames', v_reserved,
+    'official_channels', v_official_channels,
+    'open_reports', v_open_reports,
+    'total_reports', v_total_reports,
+    'storage_used_bytes', v_storage_bytes,
+    'storage_file_count', v_storage_files,
+    'database_used_bytes', v_db_bytes,
+    'inactive_over_7_days', v_inactive_7d
+  );
+end;
+$fn$;
+
+create or replace function public.uchat_admin_list_members()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', p.id,
+        'username', p.username,
+        'username_lower', p.username_lower,
+        'display_name', p.display_name,
+        'about', p.about,
+        'birthday', coalesce(p.birthday, ''),
+        'avatar_url', p.avatar_url,
+        'online', p.online,
+        'last_seen', p.last_seen,
+        'discoverable', p.discoverable,
+        'show_last_seen', p.show_last_seen,
+        'show_online', p.show_online,
+        'show_about', p.show_about,
+        'show_profile_photo', coalesce(p.show_profile_photo, true),
+        'show_birthday', coalesce(p.show_birthday, true),
+        'read_receipts', p.read_receipts,
+        'is_admin', (p.is_admin or p.username_lower = 'uchat'),
+        'is_affiliate', coalesce(p.is_affiliate, false),
+        'is_service_account', coalesce(p.is_service_account, false),
+        'no_one_can_reply', coalesce(p.no_one_can_reply, false),
+        'is_blocked', p.is_blocked,
+        'created_at', p.created_at,
+        'updated_at', p.updated_at
+      )
+      order by
+        (p.is_admin or p.username_lower = 'uchat') desc,
+        coalesce(p.is_service_account, false) desc,
+        coalesce(p.is_affiliate, false) desc,
+        p.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.profiles p;
+
+  return v_result;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_list_reports()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', r.id,
+        'reporter_id', r.reporter_id,
+        'reporter_username', coalesce(rp.username, ''),
+        'reporter_display_name', coalesce(nullif(rp.display_name, ''), rp.username, 'Unknown User'),
+        'reporter_avatar_url', rp.avatar_url,
+        'reporter_about', coalesce(rp.about, ''),
+        'reporter_is_affiliate', coalesce(rp.is_affiliate, false),
+        'reporter_is_blocked', coalesce(rp.is_blocked, false),
+        'reporter_online', coalesce(rp.online, false),
+        'reporter_last_seen', rp.last_seen,
+        'reporter_created_at', rp.created_at,
+        'target_uid', r.target_uid,
+        'target_username', tp.username,
+        'category', r.category,
+        'details', r.details,
+        'status', coalesce(r.status, 'open'),
+        'created_at', r.created_at
+      )
+      order by r.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.reports r
+  left join public.profiles rp on rp.id = r.reporter_id
+  left join public.profiles tp on tp.id = r.target_uid;
+
+  return v_result;
+end;
+$fn$;
+
+create or replace function public.uchat_purge_inactive_accounts_internal(p_inactive_days int default 7)
+returns int
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $fn$
+declare
+  v_days int := greatest(1, coalesce(p_inactive_days, 7));
+  v_cutoff timestamptz := now() - make_interval(days => v_days);
+  v_uid text;
+  v_count int := 0;
+begin
+  for v_uid in
+    select p.id
+    from public.profiles p
+    where coalesce(p.is_admin, false) = false
+      and coalesce(p.is_service_account, false) = false
+      and p.id <> 'uchat_service_notification'
+      and lower(coalesce(p.username_lower, '')) <> 'uchat'
+      and coalesce(p.online, false) = false
+      and greatest(
+        coalesce(p.last_seen, p.created_at),
+        coalesce(p.updated_at, p.created_at),
+        p.created_at
+      ) <= v_cutoff
+  loop
+    delete from public.user_device_logins where user_id = v_uid;
+    delete from public.history_sync_batches where user_id = v_uid;
+    delete from public.qr_link_requests where approved_user_id = v_uid;
+    delete from public.user_sessions where user_id = v_uid;
+    delete from public.contacts where owner_id = v_uid or contact_uid = v_uid;
+    delete from public.blocked_users where owner_id = v_uid or blocked_uid = v_uid;
+    delete from public.chat_prefs where owner_id = v_uid;
+    delete from public.followed_channels where owner_id = v_uid;
+    delete from public.user_settings where user_id = v_uid;
+    delete from public.reports where reporter_id = v_uid or target_uid = v_uid;
+    delete from public.profiles where id = v_uid;
+    delete from public.user_accounts where user_id = v_uid;
+    v_count := v_count + 1;
+  end loop;
+  return v_count;
+end;
+$fn$;
+
+grant execute on function public.uchat_service_send_welcome(text, text, text) to anon, authenticated;
+grant execute on function public.uchat_service_record_device_login(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.uchat_set_no_one_can_reply(boolean) to anon, authenticated;
+grant execute on function public.uchat_admin_set_affiliate(text, boolean) to anon, authenticated;
+grant execute on function public.uchat_admin_send_message_as(text, text, text) to anon, authenticated;
+grant execute on function public.uchat_admin_list_reserved_usernames() to anon, authenticated;
+grant execute on function public.uchat_admin_reserve_usernames(text[], text, text) to anon, authenticated;
+grant execute on function public.uchat_admin_release_reserved_username(text) to anon, authenticated;
+grant execute on function public.uchat_admin_takeover_username(text, text, text, text, boolean, boolean) to anon, authenticated;
+
 notify pgrst, 'reload schema';

@@ -212,7 +212,7 @@ fun AuthScreen(
         checkingUsername = false
         res.onSuccess { avail ->
             usernameAvailable = avail
-            usernameHint = if (avail) "@$cleaned is available" else "@$cleaned is already taken"
+            usernameHint = if (avail) "@$cleaned is available" else "@$cleaned is not available"
         }.onFailure { err ->
             usernameAvailable = null
             usernameHint = err.message

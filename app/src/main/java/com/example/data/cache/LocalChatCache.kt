@@ -273,7 +273,11 @@ class LocalChatCache(private val appContext: Context) {
         put("readReceipts", p.readReceipts)
         put("discoverable", p.discoverable)
         put("isAdmin", p.isAdmin)
+        put("isAffiliate", p.isAffiliate)
+        put("isServiceAccount", p.isServiceAccount)
+        put("noOneCanReply", p.noOneCanReply)
         put("isBlocked", p.isBlocked)
+        p.e2eePublicKey?.let { put("e2eePublicKey", it) }
         p.createdAt?.epochMillis?.let { put("createdAt", it) }
         p.updatedAt?.epochMillis?.let { put("updatedAt", it) }
     }
@@ -298,7 +302,11 @@ class LocalChatCache(private val appContext: Context) {
         readReceipts = o.optBoolean("readReceipts", true),
         discoverable = o.optBoolean("discoverable", true),
         isAdmin = o.optBoolean("isAdmin", false),
+        isAffiliate = o.optBoolean("isAffiliate", false),
+        isServiceAccount = o.optBoolean("isServiceAccount", false),
+        noOneCanReply = o.optBoolean("noOneCanReply", false),
         isBlocked = o.optBoolean("isBlocked", false),
+        e2eePublicKey = optNullableString(o, "e2eePublicKey"),
         createdAt = if (o.has("createdAt") && !o.isNull("createdAt")) AppTimestamp(o.optLong("createdAt")) else null,
         updatedAt = if (o.has("updatedAt") && !o.isNull("updatedAt")) AppTimestamp(o.optLong("updatedAt")) else null
     )

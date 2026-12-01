@@ -114,6 +114,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -140,17 +141,21 @@ import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.ProfilePhotoPopupDialog
+import com.example.ui.components.RichTextFormattingToolbar
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
 import com.example.ui.components.UChatAnimatedEmojiPacks
 import com.example.ui.components.UChatStickerPack
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.extractFirstUrl
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.formatTime12Hour
+import com.example.ui.components.parseRichMessageAnnotatedString
+import com.example.ui.components.stripRichFormatting
 import com.example.ui.theme.UChatUiPreferences
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.theme.LocalUChatColors
@@ -201,10 +206,16 @@ fun ChatDetailScreen(
         }
     }
     val isSelfChat = conversation.isSelfChat(myUid)
+    val isServiceChat = conversation.isServiceNotificationChat(myUid)
     val peerUid = conversation.peerUid(myUid)
     val peerProfile = remember(profileByUid, peerUid) {
         peerUid?.let { profileByUid[it] }
     }
+    val peerHasVerifiedBadge = !isSelfChat && conversation.kind == "direct" &&
+        (isServiceChat || peerProfile?.hasVerifiedBadge() == true)
+    val peerBlocksReplies = !isSelfChat && conversation.kind == "direct" &&
+        (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true)
+    val canFormatRichText = myProfile?.hasPrivilegedMessagingPerks() == true && !peerBlocksReplies
     val liveChatTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
     val allConversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
@@ -222,7 +233,7 @@ fun ChatDetailScreen(
         }
     }
 
-    var composerText by remember { mutableStateOf("") }
+    var composerText by remember { mutableStateOf(TextFieldValue("")) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -248,8 +259,8 @@ fun ChatDetailScreen(
     }
 
     // Typing indicator debounce
-    LaunchedEffect(composerText) {
-        if (composerText.isNotBlank()) {
+    LaunchedEffect(composerText.text) {
+        if (!peerBlocksReplies && composerText.text.isNotBlank()) {
             viewModel.setTyping(conversation.id, true)
             delay(2500L)
             viewModel.setTyping(conversation.id, false)
@@ -569,9 +580,10 @@ fun ChatDetailScreen(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val isOnline = !isSelfChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
+                            val isOnline = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
                             val headerAvatar = when {
                                 conversation.kind == "group" -> conversation.avatarBase64
+                                isServiceChat -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
                                 isSelfChat -> myProfile?.avatarBase64
                                 peerProfile?.showProfilePhoto == false -> null
                                 else -> peerProfile?.avatarBase64
@@ -581,9 +593,10 @@ fun ChatDetailScreen(
                                 avatarBase64 = headerAvatar,
                                 size = 40.dp,
                                 online = isOnline,
-                                showOfflineDot = !isSelfChat && conversation.kind == "direct" && peerProfile != null,
+                                showOfflineDot = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile != null,
                                 isGroup = conversation.kind == "group",
-                                isSelfChat = isSelfChat
+                                isSelfChat = isSelfChat,
+                                isServiceNotification = isServiceChat
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -596,7 +609,11 @@ fun ChatDetailScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (!isSelfChat && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
+                                    if (peerHasVerifiedBadge) {
+                                        Spacer(Modifier.width(5.dp))
+                                        VerifiedBlueBadge(size = 16.dp)
+                                    }
+                                    if (!isSelfChat && !isServiceChat && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
                                         Spacer(Modifier.width(5.dp))
                                         Icon(
                                             imageVector = Icons.Filled.Lock,
@@ -607,6 +624,7 @@ fun ChatDetailScreen(
                                     }
                                 }
                                 val subtitle = when {
+                                    isServiceChat -> "Official UChat Notification"
                                     isSelfChat -> "Message yourself • Synced across devices"
                                     !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid -> "typing..."
                                     conversation.kind == "group" -> "${conversation.memberUids.size} members • Tap for group info"
@@ -619,7 +637,7 @@ fun ChatDetailScreen(
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelfChat || subtitle == "typing..." || subtitle == "Online") {
+                                    color = if (isServiceChat || isSelfChat || subtitle == "typing..." || subtitle == "Online") {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -630,7 +648,7 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        if (conversation.kind == "direct" && !isSelfChat && peerUid != null) {
+                        if (conversation.kind == "direct" && !isSelfChat && !isServiceChat && peerUid != null) {
                             val callTarget = peerProfile ?: UserProfile(
                                 userId = peerUid,
                                 username = livePeerHandle.removePrefix("@"),
@@ -799,13 +817,15 @@ fun ChatDetailScreen(
                                         }
                                     }
 
-                                    val liveSenderName = profileByUid[msg.senderId]?.displayName?.takeIf { it.isNotBlank() }
+                                    val senderProfile = profileByUid[msg.senderId]
+                                    val liveSenderName = senderProfile?.displayName?.takeIf { it.isNotBlank() }
                                         ?: msg.senderName
                                     MessageBubbleItem(
                                         message = msg.copy(senderName = liveSenderName),
                                         isMine = msg.senderId == myUid,
                                         isGroup = conversation.kind == "group",
                                         isSelfChat = isSelfChat,
+                                        senderIsVerified = senderProfile?.hasVerifiedBadge() == true,
                                         showReadReceipts = myProfile?.readReceipts ?: true,
                                         playbackState = playState,
                                         onPlayVoice = {
@@ -897,7 +917,7 @@ fun ChatDetailScreen(
                                 text = when (target.messageType) {
                                     "sticker" -> if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
                                     "animated_emoji" -> "${target.text.ifBlank { "✨" }} Animated Emoji"
-                                    else -> target.text.ifBlank { "[${target.messageType}]" }
+                                    else -> stripRichFormatting(target.text).ifBlank { "[${target.messageType}]" }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -924,7 +944,46 @@ fun ChatDetailScreen(
                         .navigationBarsPadding()
                 ) {
                     HorizontalDivider(color = LocalUChatColors.current.divider)
-                    if (myProfile?.isBlocked == true) {
+                    if (peerBlocksReplies) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("chat_cannot_reply_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, LocalUChatColors.current.divider, RoundedCornerShape(24.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "You cannot reply",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else if (myProfile?.isBlocked == true) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -975,6 +1034,12 @@ fun ChatDetailScreen(
                             }
                         )
                     } else {
+                        if (canFormatRichText) {
+                            RichTextFormattingToolbar(
+                                value = composerText,
+                                onValueChange = { composerText = it }
+                            )
+                        }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
                         } else {
@@ -1020,7 +1085,10 @@ fun ChatDetailScreen(
                                     }
                                     OutlinedTextField(
                                         value = composerText,
-                                        onValueChange = { composerText = it.take(4000) },
+                                        onValueChange = { next ->
+                                            composerText = if (next.text.length <= 4000) next
+                                            else next.copy(text = next.text.take(4000))
+                                        },
                                         placeholder = {
                                             Text(
                                                 text = if (isSelfChat) "Write a note to yourself..." else "Message",
@@ -1072,7 +1140,7 @@ fun ChatDetailScreen(
 
                             Spacer(Modifier.width(8.dp))
 
-                            if (composerText.isNotBlank()) {
+                            if (composerText.text.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primary,
                                     shape = CircleShape,
@@ -1080,8 +1148,8 @@ fun ChatDetailScreen(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clickable {
-                                            val textToSend = composerText
-                                            composerText = ""
+                                            val textToSend = composerText.text
+                                            composerText = TextFieldValue("")
                                             showStickerTray = false
                                             viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
                                             replyTarget = null
@@ -1318,9 +1386,11 @@ fun ChatDetailScreen(
                     )
                 }
                 HorizontalDivider(color = LocalUChatColors.current.divider)
-                MessageActionOption(Icons.AutoMirrored.Filled.Reply, "Reply") {
-                    replyTarget = msg
-                    selectedMessage = null
+                if (!peerBlocksReplies) {
+                    MessageActionOption(Icons.AutoMirrored.Filled.Reply, "Reply") {
+                        replyTarget = msg
+                        selectedMessage = null
+                    }
                 }
                 if (!AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
                     MessageActionOption(Icons.AutoMirrored.Filled.Forward, "Forward") {
@@ -1370,7 +1440,7 @@ fun ChatDetailScreen(
                 if (msg.text.isNotBlank() && !msg.deleted) {
                     MessageActionOption(Icons.Filled.ContentCopy, "Copy text") {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("UChat Message", msg.text))
+                        cm.setPrimaryClip(ClipData.newPlainText("UChat Message", stripRichFormatting(msg.text)))
                         viewModel.showStatus("Copied to clipboard")
                         selectedMessage = null
                     }
@@ -1585,6 +1655,7 @@ private fun MessageBubbleItem(
     isMine: Boolean,
     isGroup: Boolean,
     isSelfChat: Boolean,
+    senderIsVerified: Boolean = false,
     showReadReceipts: Boolean,
     playbackState: VoicePlaybackState,
     onPlayVoice: () -> Unit,
@@ -1653,13 +1724,21 @@ private fun MessageBubbleItem(
                         shadowElevation = if (!extended.isDarkTheme) 1.dp else 0.dp,
                         modifier = Modifier.padding(bottom = 4.dp)
                     ) {
-                        Text(
-                            text = message.senderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                        )
+                        ) {
+                            Text(
+                                text = message.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (senderIsVerified) {
+                                Spacer(Modifier.width(4.dp))
+                                VerifiedBlueBadge(size = 13.dp)
+                            }
+                        }
                     }
                 }
 
@@ -1705,7 +1784,7 @@ private fun MessageBubbleItem(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = message.replyToText,
+                                    text = stripRichFormatting(message.replyToText),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1830,13 +1909,21 @@ private fun MessageBubbleItem(
                     }
                 ) {
                     if (isGroup && !isMine) {
-                        Text(
-                            text = message.senderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = if (isWhatsAppImageBubble) Modifier.padding(horizontal = 8.dp, vertical = 3.dp) else Modifier
-                        )
+                        ) {
+                            Text(
+                                text = message.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (senderIsVerified) {
+                                Spacer(Modifier.width(4.dp))
+                                VerifiedBlueBadge(size = 13.dp)
+                            }
+                        }
                         if (!isWhatsAppImageBubble) Spacer(Modifier.height(2.dp))
                     }
 
@@ -1880,7 +1967,7 @@ private fun MessageBubbleItem(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = message.replyToText,
+                                        text = stripRichFormatting(message.replyToText),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -1963,7 +2050,7 @@ private fun MessageBubbleItem(
                                     )
                                     if (message.text.isNotBlank()) {
                                         Text(
-                                            text = message.text,
+                                            text = parseRichMessageAnnotatedString(message.text),
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = bubbleTextColor,
                                             modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 2.dp)
@@ -1977,7 +2064,11 @@ private fun MessageBubbleItem(
                                     )
                                     if (message.text.isNotBlank()) {
                                         Spacer(Modifier.height(6.dp))
-                                        Text(message.text, style = MaterialTheme.typography.bodyLarge, color = bubbleTextColor)
+                                        Text(
+                                            text = parseRichMessageAnnotatedString(message.text),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = bubbleTextColor
+                                        )
                                     }
                                 }
                             }
@@ -2215,12 +2306,15 @@ private fun MessageBubbleItem(
                                 }
                             }
                             else -> {
+                                val styledText = remember(message.text) {
+                                    parseRichMessageAnnotatedString(message.text)
+                                }
                                 Text(
-                                    text = message.text,
+                                    text = styledText,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = bubbleTextColor
                                 )
-                                val firstUrl = remember(message.text) { extractFirstUrl(message.text) }
+                                val firstUrl = remember(message.text) { extractFirstUrl(stripRichFormatting(message.text)) }
                                 if (firstUrl != null) {
                                     Spacer(Modifier.height(6.dp))
                                     Surface(

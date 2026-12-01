@@ -88,6 +88,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import com.example.data.ServiceNotificationManager
 import com.example.data.UChatDeepLinks
 import com.example.data.cache.LocalChatCache
 import com.example.data.local.LocalMediaStore
@@ -262,6 +263,7 @@ fun UChatAppRoot(
     var sawLoggedOutState by remember { mutableStateOf(false) }
     var showWelcomeOverlay by remember { mutableStateOf(false) }
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
+    var newlyCreatedUserId by remember { mutableStateOf<String?>(null) }
     var showAddAccountOverlay by remember { mutableStateOf(false) }
 
     // Track background/foreground transitions against the configured Auto-Lock timer (1 min default)
@@ -317,6 +319,7 @@ fun UChatAppRoot(
                     authManager = authManager,
                     onAuthSuccess = { isNew ->
                         welcomeIsNewAccount = isNew
+                        newlyCreatedUserId = if (isNew) authManager.currentUserId() else null
                         showWelcomeOverlay = true
                     },
                     onAuthModeChanged = { isSignUp ->
@@ -333,6 +336,12 @@ fun UChatAppRoot(
                     currentUserId = activeSession.userId,
                     suggestedDisplayName = activeSession.displayName,
                     suggestedUsername = activeSession.username,
+                    isNewlyCreatedAccount = newlyCreatedUserId == activeSession.userId,
+                    onConsumedNewAccountFlag = {
+                        if (newlyCreatedUserId == activeSession.userId) {
+                            newlyCreatedUserId = null
+                        }
+                    },
                     supabase = supabase,
                     savedAccounts = savedAccounts,
                     onSwitchAccount = { target ->
@@ -390,6 +399,7 @@ fun UChatAppRoot(
                             onAuthSuccess = { isNew ->
                                 showAddAccountOverlay = false
                                 welcomeIsNewAccount = isNew
+                                newlyCreatedUserId = if (isNew) authManager.currentUserId() else null
                                 showWelcomeOverlay = true
                             },
                             onAuthModeChanged = { isSignUp ->
@@ -462,6 +472,8 @@ private fun AuthenticatedUChatApp(
     currentUserId: String,
     suggestedDisplayName: String,
     suggestedUsername: String,
+    isNewlyCreatedAccount: Boolean,
+    onConsumedNewAccountFlag: () -> Unit,
     supabase: SupabaseClient,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
@@ -596,6 +608,21 @@ private fun AuthenticatedUChatApp(
         }
         inactivityCheckPassed = true
         viewModel.publishMyE2eePublicKey()
+        launch {
+            if (isNewlyCreatedAccount) {
+                ServiceNotificationManager.notifyNewAccountCreated(
+                    context = context,
+                    supabase = supabase,
+                    username = suggestedUsername
+                )
+                onConsumedNewAccountFlag()
+            } else {
+                ServiceNotificationManager.recordLoginAndNotifyIfOtherDevice(
+                    context = context,
+                    supabase = supabase
+                )
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !NotificationHelper.hasNotificationPermission(context)
         ) {

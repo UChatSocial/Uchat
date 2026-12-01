@@ -52,12 +52,29 @@ class ProfileRepository(
                     "limit" to "1"
                 )
             )
-            if (rows.length() == 0) {
-                Result.success(true)
-            } else {
+            if (rows.length() > 0) {
                 val ownerId = rows.getJSONObject(0).optString("id", "")
-                Result.success(ownerId == uid)
+                return Result.success(ownerId == uid)
             }
+            // Also verify the username is not reserved in the Admin Username Marketplace
+            val reservedRows = runCatching {
+                supabase.restGet(
+                    table = "reserved_usernames",
+                    queryParams = listOf(
+                        "select" to "username_lower",
+                        "username_lower" to "eq.$username",
+                        "limit" to "1"
+                    )
+                )
+            }.getOrNull()
+            if (reservedRows != null && reservedRows.length() > 0) {
+                return Result.success(false)
+            }
+            val rpcAvail = runCatching {
+                val raw = supabase.restRpc("uchat_username_available", JSONObject().put("p_username", username)).trim()
+                raw.equals("true", ignoreCase = true)
+            }.getOrNull()
+            Result.success(rpcAvail ?: true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -106,6 +123,9 @@ class ProfileRepository(
         }
 
     fun observeDiscoverableProfiles(): Flow<List<UserProfile>> =
+        observeDirectoryProfiles(includePrivate = false)
+
+    fun observeDirectoryProfiles(includePrivate: Boolean): Flow<List<UserProfile>> =
         supabase.observeTable(
             tables = setOf("profiles"),
             fallbackPollMs = 15_000L,
@@ -114,17 +134,22 @@ class ProfileRepository(
                 if (uid != null) cache?.getDiscoverableProfiles(uid) else null
             }
         ) {
+            val queryParams = buildList {
+                if (!includePrivate) {
+                    add("discoverable" to "eq.true")
+                }
+                add("order" to "display_name_lower.asc")
+                add("limit" to if (includePrivate) "300" else "100")
+            }
             val rows = supabase.restGet(
                 table = "profiles",
-                queryParams = listOf(
-                    "discoverable" to "eq.true",
-                    "order" to "display_name_lower.asc",
-                    "limit" to "100"
-                )
+                queryParams = queryParams
             )
-            List(rows.length()) { idx -> parseProfile(rows.getJSONObject(idx)) }.also { list ->
-                supabase.currentUserId()?.let { uid -> cache?.putDiscoverableProfiles(uid, list) }
-            }
+            List(rows.length()) { idx -> parseProfile(rows.getJSONObject(idx)) }
+                .filterNot { it.isServiceNotificationAccount() }
+                .also { list ->
+                    supabase.currentUserId()?.let { uid -> cache?.putDiscoverableProfiles(uid, list) }
+                }
         }
 
     fun observeProfilesByIds(userIds: List<String>): Flow<Map<String, UserProfile>> {
@@ -386,6 +411,33 @@ class ProfileRepository(
         }
     }
 
+    suspend fun updateNoOneCanReply(enabled: Boolean): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val rpcSuccess = runCatching {
+                supabase.restRpc("uchat_set_no_one_can_reply", JSONObject().put("p_enabled", enabled))
+                true
+            }.getOrDefault(false)
+            if (!rpcSuccess) {
+                val now = nowIso()
+                val patch = JSONObject().apply {
+                    put("no_one_can_reply", enabled)
+                    put("updated_at", now)
+                }
+                supabase.restPatch("profiles", listOf("id" to "eq.$uid"), patch)
+            }
+            cache?.getMyProfile(uid)?.let { existing ->
+                cache.putMyProfile(uid, existing.copy(noOneCanReply = enabled))
+            }
+            supabase.notifyLocalChange("profiles")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateBirthday(birthday: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val clean = birthday.trim().take(40)
@@ -598,7 +650,7 @@ class ProfileRepository(
             )
             if (rows.length() == 0) return Result.success(false)
             val profile = parseProfile(rows.getJSONObject(0))
-            if (profile.isAdminAccount()) return Result.success(false)
+            if (profile.isAdminAccount() || profile.isServiceNotificationAccount()) return Result.success(false)
 
             val lastActiveMs = maxOf(
                 profile.lastSeen?.epochMillis ?: 0L,
@@ -657,6 +709,9 @@ class ProfileRepository(
             readReceipts = obj.optBoolean("read_receipts", true),
             discoverable = obj.optBoolean("discoverable", true),
             isAdmin = obj.optBoolean("is_admin", false) || obj.optString("username_lower", "").equals("uchat", ignoreCase = true),
+            isAffiliate = obj.optBoolean("is_affiliate", false),
+            isServiceAccount = obj.optBoolean("is_service_account", false) || uid == UserProfile.SERVICE_NOTIFICATION_UID,
+            noOneCanReply = obj.optBoolean("no_one_can_reply", false) || obj.optBoolean("is_service_account", false) || uid == UserProfile.SERVICE_NOTIFICATION_UID,
             isBlocked = obj.optBoolean("is_blocked", false),
             e2eePublicKey = optNullableString(obj, "e2ee_public_key"),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),

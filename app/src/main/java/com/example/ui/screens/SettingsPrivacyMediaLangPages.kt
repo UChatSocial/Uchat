@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CommentsDisabled
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
@@ -336,6 +337,64 @@ fun PrivacyAndSafetySubpage(
                                 AppLockManager.setAutoLockTimeout(context, timeout)
                             }
                         )
+                    }
+                }
+            }
+
+            // Exclusive Affiliate & Admin setting: No one can reply
+            if (profile?.hasPrivilegedMessagingPerks() == true) {
+                item {
+                    val noReplyEnabled = profile.noOneCanReply
+                    GlassCard(highlightColor = Color(0xFF1D9BF0)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.updateNoOneCanReply(!noReplyEnabled) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("privacy_no_one_can_reply_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color(0xFF1D9BF0).copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CommentsDisabled,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1D9BF0),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "No one can reply",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = if (noReplyEnabled) {
+                                        "Active — recipients can read your messages and see \"You cannot reply\""
+                                    } else {
+                                        "Block recipients from replying in your direct chats"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = noReplyEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateNoOneCanReply(enabled)
+                                },
+                                modifier = Modifier.testTag("privacy_no_one_can_reply_switch")
+                            )
+                        }
                     }
                 }
             }

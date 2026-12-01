@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.cache.LocalChatCache
+import com.example.data.ServiceNotificationManager
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
@@ -22,6 +23,7 @@ import com.example.data.model.IceCandidateRecord
 import com.example.data.model.LinkedDevice
 import com.example.data.model.LocalStorageSummary
 import com.example.data.model.MainTab
+import com.example.data.model.ReservedUsernameRecord
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
@@ -57,6 +59,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -119,6 +122,9 @@ class UChatViewModel(
 
     private val _adminReportsState = MutableStateFlow<UiState<List<AdminReportRecord>>>(UiState.Loading)
     val adminReportsState: StateFlow<UiState<List<AdminReportRecord>>> = _adminReportsState.asStateFlow()
+
+    private val _adminReservedUsernamesState = MutableStateFlow<UiState<List<ReservedUsernameRecord>>>(UiState.Loading)
+    val adminReservedUsernamesState: StateFlow<UiState<List<ReservedUsernameRecord>>> = _adminReservedUsernamesState.asStateFlow()
 
     private val _adminActionBusy = MutableStateFlow(false)
     val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
@@ -269,7 +275,11 @@ class UChatViewModel(
         localCache?.getDiscoverableProfiles(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
 
     val discoverableProfilesState: StateFlow<UiState<List<UserProfile>>> =
-        _profileRetryTick.flatMapLatest { profileRepo.observeDiscoverableProfiles() }
+        combine(
+            _profileRetryTick,
+            myProfileState.map { (it as? UiState.Success)?.data?.hasPrivilegedMessagingPerks() == true }.distinctUntilChanged()
+        ) { _, includePrivate -> includePrivate }
+            .flatMapLatest { includePrivate -> profileRepo.observeDirectoryProfiles(includePrivate = includePrivate) }
             .toUiState("users", initial = initialDiscoverable)
 
     val settingsState: StateFlow<UserSettings> =
@@ -291,19 +301,40 @@ class UChatViewModel(
                 .catch { emit(emptyList()) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    private val initialConversations: UiState<List<Conversation>> =
+        localCache?.getConversations(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
+
+    val conversationsState: StateFlow<UiState<List<Conversation>>> =
+        _profileRetryTick.flatMapLatest { chatRepo.observeConversations(currentUserId) }
+            .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
+
     val presenceByUidState: StateFlow<Map<String, UserProfile>> =
         combine(
             discoverableProfilesState.map { (it as? UiState.Success)?.data ?: emptyList() },
-            contactsState.flatMapLatest { contacts ->
-                profileRepo.observeProfilesByIds(contacts.map { it.contactUid })
+            combine(
+                contactsState.map { contacts -> contacts.map { it.contactUid } },
+                conversationsState.map { state ->
+                    (state as? UiState.Success)?.data.orEmpty()
+                        .flatMap { it.memberUids }
+                        .filter { it != currentUserId }
+                }
+            ) { contactIds, convPeerIds ->
+                (contactIds + convPeerIds).distinct().sorted()
+            }.distinctUntilChanged().flatMapLatest { ids ->
+                profileRepo.observeProfilesByIds(ids)
                     .catch { emit(emptyMap()) }
             }
-        ) { discoverable, contactProfiles ->
+        ) { discoverable, trackedProfiles ->
             buildMap {
+                put(UserProfile.SERVICE_NOTIFICATION_UID, ServiceNotificationManager.syntheticServiceProfile())
                 discoverable.forEach { put(it.userId, it) }
-                putAll(contactProfiles)
+                putAll(trackedProfiles)
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            mapOf(UserProfile.SERVICE_NOTIFICATION_UID to ServiceNotificationManager.syntheticServiceProfile())
+        )
 
     val presenceClockMs: StateFlow<Long> =
         flow {
@@ -318,13 +349,6 @@ class UChatViewModel(
             profileRepo.observeBlockedUsers(currentUserId)
                 .catch { emit(emptyList()) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
-    private val initialConversations: UiState<List<Conversation>> =
-        localCache?.getConversations(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
-
-    val conversationsState: StateFlow<UiState<List<Conversation>>> =
-        _profileRetryTick.flatMapLatest { chatRepo.observeConversations(currentUserId) }
-            .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
 
     private val _optimisticChatPrefs = MutableStateFlow<Map<String, ChatPref>>(emptyMap())
 
@@ -529,6 +553,24 @@ class UChatViewModel(
                 showProfilePhoto = showProfilePhoto,
                 showBirthday = showBirthday
             ).onFailure { showStatus(it.message ?: "Failed to save privacy settings") }
+        }
+    }
+
+    fun updateNoOneCanReply(enabled: Boolean) {
+        val me = (myProfileState.value as? UiState.Success)?.data
+        if (me?.hasPrivilegedMessagingPerks() != true) {
+            showStatus("Only Affiliate and Admin accounts can enable No one can reply.")
+            return
+        }
+        viewModelScope.launch {
+            profileRepo.updateNoOneCanReply(enabled)
+                .onSuccess {
+                    showStatus(
+                        if (enabled) "No one can reply enabled"
+                        else "Replies re-enabled for your chats"
+                    )
+                }
+                .onFailure { showStatus(it.message ?: "Failed to update reply setting") }
         }
     }
 
@@ -920,6 +962,14 @@ class UChatViewModel(
         if (me?.isBlocked == true) {
             showStatus("Your account has been restricted by an administrator. You cannot send messages.")
             return
+        }
+        if (conversation.kind == "direct" && !conversation.isSelfChat(currentUserId)) {
+            val peerUid = conversation.peerUid(currentUserId)
+            val peerProfile = peerUid?.let { presenceByUidState.value[it] }
+            if (conversation.isServiceNotificationChat(currentUserId) || peerProfile?.blocksRepliesFromOthers() == true) {
+                showStatus("You cannot reply")
+                return
+            }
         }
         val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
         val cleanText = text.trim().take(4000)
@@ -1550,6 +1600,9 @@ class UChatViewModel(
             if (_adminReportsState.value !is UiState.Success) {
                 _adminReportsState.value = UiState.Loading
             }
+            if (_adminReservedUsernamesState.value !is UiState.Success) {
+                _adminReservedUsernamesState.value = UiState.Loading
+            }
 
             // Automatically clean up any unauthorized channel created by non-admin users
             val purgedChannels = repo.purgeNonAdminChannels().getOrDefault(0)
@@ -1568,6 +1621,10 @@ class UChatViewModel(
             repo.fetchAllReports()
                 .onSuccess { _adminReportsState.value = UiState.Success(it) }
                 .onFailure { _adminReportsState.value = UiState.Error(it.message ?: "Unable to load submitted reports.") }
+
+            repo.fetchReservedUsernames()
+                .onSuccess { _adminReservedUsernamesState.value = UiState.Success(it) }
+                .onFailure { _adminReservedUsernamesState.value = UiState.Error(it.message ?: "Unable to load reserved usernames.") }
         }
     }
 
@@ -1704,6 +1761,128 @@ class UChatViewModel(
                 }
                 .onFailure { showStatus(it.message ?: "Failed to delete report") }
             _adminActionBusy.value = false
+        }
+    }
+
+    fun adminSetUserAffiliate(member: AdminMemberRecord, affiliate: Boolean, onDone: () -> Unit = {}) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.setUserAffiliate(member.userId, affiliate)
+                .onSuccess {
+                    showStatus(
+                        if (affiliate) "@${member.username} is now a UChat Affiliate"
+                        else "Affiliate status removed from @${member.username}"
+                    )
+                    refreshAdminData()
+                    onDone()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to update affiliate status") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminReplyToReport(
+        report: AdminReportRecord,
+        senderUserId: String,
+        senderLabel: String,
+        messageText: String,
+        markResolved: Boolean,
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.replyToReportAsSender(
+                senderUserId = senderUserId,
+                recipientUserId = report.reporterId,
+                messageText = messageText,
+                reportId = report.id,
+                markResolved = markResolved
+            )
+            result.onSuccess {
+                showStatus("Reply sent as $senderLabel to @${report.reporterUsername.ifBlank { "user" }}")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to send reply")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminReserveUsernames(
+        rawUsernames: String,
+        category: String,
+        note: String,
+        onDone: (Result<Int>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        val parsedList = rawUsernames
+            .split(",", "\n", " ", ";")
+            .map { it.trim().removePrefix("@").lowercase() }
+            .filter { it.isNotBlank() }
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.reserveUsernames(parsedList, category, note)
+            result.onSuccess { count ->
+                showStatus("Reserved $count username(s) in Marketplace")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to reserve username(s)")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminReleaseReservedUsername(username: String) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.releaseReservedUsername(username)
+                .onSuccess {
+                    showStatus("@$username released back to public signup")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to release username") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminTakeoverUsername(
+        member: AdminMemberRecord,
+        newUsername: String,
+        category: String,
+        note: String,
+        reserveOld: Boolean,
+        notifyUser: Boolean,
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.takeoverUserUsername(
+                targetUserId = member.userId,
+                newUsername = newUsername,
+                category = category,
+                note = note,
+                reserveOld = reserveOld,
+                notifyUser = notifyUser
+            )
+            result.onSuccess { assigned ->
+                showStatus("Reassigned @${member.username} → @$assigned")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to take over username")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
         }
     }
 }

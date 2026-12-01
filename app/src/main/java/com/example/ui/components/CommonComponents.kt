@@ -47,8 +47,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.model.AppTimestamp
+import com.example.data.model.UserProfile
 import com.example.media.MediaUtils
 import com.example.ui.theme.LocalUChatColors
 import org.webrtc.EglBase
@@ -78,13 +81,15 @@ fun UserAvatar(
     showOfflineDot: Boolean = false,
     isGroup: Boolean = false,
     isSelfChat: Boolean = false,
+    isServiceNotification: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val isRemoteUrl = remember(avatarBase64) {
-        avatarBase64 != null && (avatarBase64.startsWith("https://") || avatarBase64.startsWith("http://"))
+    val isServiceLogo = isServiceNotification || avatarBase64 == UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
+    val isRemoteUrl = remember(avatarBase64, isServiceLogo) {
+        !isServiceLogo && avatarBase64 != null && (avatarBase64.startsWith("https://") || avatarBase64.startsWith("http://"))
     }
-    val bitmap = remember(avatarBase64, isRemoteUrl) {
-        if (isRemoteUrl) null else MediaUtils.decodeBase64ToImageBitmap(avatarBase64)
+    val bitmap = remember(avatarBase64, isRemoteUrl, isServiceLogo) {
+        if (isRemoteUrl || isServiceLogo) null else MediaUtils.decodeBase64ToImageBitmap(avatarBase64)
     }
     val gradient = remember(name) {
         AvatarGradients[abs(name.hashCode()) % AvatarGradients.size]
@@ -97,7 +102,23 @@ fun UserAvatar(
     }
 
     Box(modifier = modifier.size(size)) {
-        if (isSelfChat) {
+        if (isServiceLogo) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Color(0xFF0B2418))
+                    .border(1.5.dp, Color(0xFF25D366).copy(alpha = 0.65f), CircleShape)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "UChat Service Notification logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else if (isSelfChat) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -167,7 +188,7 @@ fun UserAvatar(
             }
         }
 
-        if ((online || showOfflineDot) && !isSelfChat && !isGroup) {
+        if ((online || showOfflineDot) && !isSelfChat && !isGroup && !isServiceLogo) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -489,4 +510,9 @@ fun formatDurationSec(seconds: Long): String {
     val mins = safe / 60L
     val secs = safe % 60L
     return String.format(Locale.getDefault(), "%02d:%02d", mins, secs)
+}
+
+fun formatFullDateTime(timestamp: AppTimestamp?): String {
+    val date = timestamp?.toDate() ?: return "Unavailable"
+    return SimpleDateFormat("MMM dd, yyyy • hh:mm a", Locale.getDefault()).format(date)
 }
