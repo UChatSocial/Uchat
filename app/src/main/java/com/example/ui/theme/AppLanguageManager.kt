@@ -98,6 +98,7 @@ data class AppStrings(
     val swipeRead: String,
     val swipeHint: String,
     val swipeMute: String = "Mute",
+    val swipeNoAction: String = "No Action",
 
     // Privacy & Safety
     val lastSeen: String,

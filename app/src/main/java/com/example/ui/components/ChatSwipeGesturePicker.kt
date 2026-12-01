@@ -52,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoNotDisturbAlt
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Icon
@@ -106,6 +107,11 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+enum class SwipeDirection {
+    LEFT_TO_RIGHT,
+    RIGHT_TO_LEFT
+}
+
 data class ChatSwipeActionVisual(
     val label: String,
     val icon: ImageVector,
@@ -113,6 +119,11 @@ data class ChatSwipeActionVisual(
 )
 
 fun swipeActionVisualFor(action: ChatSwipeAction, strings: AppStrings): ChatSwipeActionVisual = when (action) {
+    ChatSwipeAction.NONE -> ChatSwipeActionVisual(
+        label = strings.swipeNoAction,
+        icon = Icons.Filled.DoNotDisturbAlt,
+        color = Color(0xFF64748B)
+    )
     ChatSwipeAction.MUTE -> ChatSwipeActionVisual(
         label = strings.swipeMute,
         icon = Icons.AutoMirrored.Filled.VolumeOff,
@@ -250,7 +261,11 @@ fun ChatSwipeGesturePickerCard(
     selectedAction: ChatSwipeAction,
     strings: AppStrings,
     onActionSelected: (ChatSwipeAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    direction: SwipeDirection = SwipeDirection.LEFT_TO_RIGHT,
+    title: String = strings.chatListSwipeGesture,
+    subtitle: String? = null,
+    testTagPrefix: String = "swipe_ltr"
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -334,7 +349,8 @@ fun ChatSwipeGesturePickerCard(
         }
     }
 
-    val currentVisual = swipeActionVisualFor(options[centeredOptionIndex], strings)
+    val currentOption = options[centeredOptionIndex]
+    val currentVisual = swipeActionVisualFor(currentOption, strings)
     val animatedTileColor by animateColorAsState(
         targetValue = currentVisual.color,
         animationSpec = tween(220),
@@ -345,14 +361,22 @@ fun ChatSwipeGesturePickerCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 16.dp)
-            .testTag("chat_swipe_gesture_picker_card")
+            .testTag("${testTagPrefix}_picker_card")
     ) {
         Text(
-            text = strings.chatListSwipeGesture,
+            text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = titleAccentColor
         )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
 
@@ -363,7 +387,7 @@ fun ChatSwipeGesturePickerCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Left: Live animated mini chat preview card demonstrating Left-to-Right swipe
+            // Left: Live animated mini chat preview card demonstrating the chosen direction (or Off for No Action)
             val cardSurfaceBg = if (isDark) Color(0xFF141518) else Color(0xFFF3F6FA)
             val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
             val skeletonMuted = if (isDark) Color(0xFF2D2F34) else Color(0xFFD5DCE6)
@@ -374,74 +398,24 @@ fun ChatSwipeGesturePickerCard(
                     .weight(1.08f)
                     .height(68.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(animatedTileColor)
+                    .background(if (currentOption == ChatSwipeAction.NONE) cardSurfaceBg else animatedTileColor)
                     .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
                     .clickable {
                         val nextVirtual = (centeredVirtualIndex + 1).coerceAtMost(totalVirtualItems - 1)
                         scope.launch { wheelState.animateScrollToItem(nextVirtual) }
                     }
-                    .testTag("swipe_gesture_preview_tile")
+                    .testTag("${testTagPrefix}_preview_tile")
             ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Left revealed colored swipe action icon block (Left-to-Right gesture)
-                    Box(
+                if (currentOption == ChatSwipeAction.NONE) {
+                    // Calm non-sliding preview when No Action is selected
+                    Row(
                         modifier = Modifier
-                            .weight(0.38f)
-                            .fillMaxHeight(),
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        AnimatedContent(
-                            targetState = currentVisual,
-                            transitionSpec = {
-                                (scaleIn(
-                                    initialScale = 0.65f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    )
-                                ) + fadeIn(tween(150))) togetherWith
-                                    (scaleOut(targetScale = 0.7f, animationSpec = tween(120)) + fadeOut(tween(120)))
-                            },
-                            label = "swipe_preview_icon"
-                        ) { visual ->
-                            Icon(
-                                imageVector = visual.icon,
-                                contentDescription = visual.label,
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .graphicsLayer {
-                                        val bump = 1f + previewBounce.value * 0.14f
-                                        scaleX = bump
-                                        scaleY = bump
-                                    }
-                            )
-                        }
-                    }
-
-                    // Right slid chat skeleton container (pushed right by left-to-right swipe)
-                    Box(
-                        modifier = Modifier
-                            .weight(0.62f)
-                            .fillMaxHeight()
-                            .graphicsLayer { translationX = bounceSlidePx }
-                            .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
-                            .background(cardSurfaceBg)
-                            .border(
-                                width = 0.8.dp,
-                                color = cardBorder,
-                                shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
-                            )
-                            .clipToBounds()
-                    ) {
-                        // Circular avatar + message skeleton bars pushed rightward
                         Row(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -451,24 +425,202 @@ fun ChatSwipeGesturePickerCard(
                                     .clip(CircleShape)
                                     .background(skeletonMuted)
                             )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(7.dp),
-                                modifier = Modifier.padding(end = 6.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(skeletonMuted)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(58.dp)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(skeletonMuted)
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.DoNotDisturbAlt,
+                            contentDescription = strings.swipeNoAction,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (direction == SwipeDirection.LEFT_TO_RIGHT) {
+                            // Action block revealed on LEFT, chat skeleton slides RIGHT
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.38f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
+                                AnimatedContent(
+                                    targetState = currentVisual,
+                                    transitionSpec = {
+                                        (scaleIn(
+                                            initialScale = 0.65f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        ) + fadeIn(tween(150))) togetherWith
+                                            (scaleOut(targetScale = 0.7f, animationSpec = tween(120)) + fadeOut(tween(120)))
+                                    },
+                                    label = "swipe_preview_icon_ltr"
+                                ) { visual ->
+                                    Icon(
+                                        imageVector = visual.icon,
+                                        contentDescription = visual.label,
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .graphicsLayer {
+                                                val bump = 1f + previewBounce.value * 0.14f
+                                                scaleX = bump
+                                                scaleY = bump
+                                            }
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.62f)
+                                    .fillMaxHeight()
+                                    .graphicsLayer { translationX = bounceSlidePx }
+                                    .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
+                                    .background(cardSurfaceBg)
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = cardBorder,
+                                        shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                                    )
+                                    .clipToBounds()
+                            ) {
+                                Row(
                                     modifier = Modifier
-                                        .width(34.dp)
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(skeletonMuted)
-                                )
-                                Box(
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(skeletonMuted)
+                                    )
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(34.dp)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(skeletonMuted)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(56.dp)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(skeletonMuted)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            // RIGHT_TO_LEFT: Chat skeleton slides LEFT, action block revealed on RIGHT
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.62f)
+                                    .fillMaxHeight()
+                                    .graphicsLayer { translationX = -bounceSlidePx }
+                                    .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+                                    .background(cardSurfaceBg)
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = cardBorder,
+                                        shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
+                                    )
+                                    .clipToBounds()
+                            ) {
+                                Row(
                                     modifier = Modifier
-                                        .width(56.dp)
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(skeletonMuted)
-                                )
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(skeletonMuted)
+                                    )
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(34.dp)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(skeletonMuted)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(56.dp)
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(skeletonMuted)
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.38f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedContent(
+                                    targetState = currentVisual,
+                                    transitionSpec = {
+                                        (scaleIn(
+                                            initialScale = 0.65f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        ) + fadeIn(tween(150))) togetherWith
+                                            (scaleOut(targetScale = 0.7f, animationSpec = tween(120)) + fadeOut(tween(120)))
+                                    },
+                                    label = "swipe_preview_icon_rtl"
+                                ) { visual ->
+                                    Icon(
+                                        imageVector = visual.icon,
+                                        contentDescription = visual.label,
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .graphicsLayer {
+                                                val bump = 1f + previewBounce.value * 0.14f
+                                                scaleX = bump
+                                                scaleY = bump
+                                            }
+                                    )
+                                }
                             }
                         }
                     }
@@ -480,7 +632,7 @@ fun ChatSwipeGesturePickerCard(
                 modifier = Modifier
                     .weight(1f)
                     .height(itemHeight * 3)
-                    .testTag("swipe_gesture_crown_wheel"),
+                    .testTag("${testTagPrefix}_crown_wheel"),
                 contentAlignment = Alignment.Center
             ) {
                 // Top & bottom center selection divider rails
@@ -872,33 +1024,46 @@ fun AutoLockTimerCrownPickerCard(
 }
 
 /**
- * Interactive chat list row with Left-to-Right swipe-past-middle (>50%) gesture and wiping animation:
- * - Drag left-to-right past the midpoint (>50% of row width) to arm the action with haptic + crown tick
- *   and an expanding color wipe curtain from the left edge.
- * - Release past the midpoint to complete the wiping animation and immediately execute the configured action.
- * - Release before midpoint to smoothly spring back without firing.
- * - Leaves right-to-left swipes untouched so HorizontalPager tab navigation works seamlessly.
+ * Bidirectional interactive chat list row supporting independent Left-to-Right and Right-to-Left
+ * swipe-past-middle (>50%) gestures with a unified full-width wiping animation:
+ * - Either side can be configured to Mute, Pin, Archive, Delete, or No Action.
+ * - If a side is set to No Action, drags in that direction are never intercepted (so HorizontalPager works).
+ * - On release past 50%, BOTH removing actions (Delete/Archive) and in-place actions (Mute/Pin)
+ *   perform the exact same full-width wipe sweep + luminous sheen; for Mute/Pin the action fires at
+ *   the peak of the wipe behind the solid color curtain and the updated row glides cleanly back to rest
+ *   with zero stuck or retained offset even when Pin reorders the list.
  */
 @Composable
 fun WipeSwipeChatRow(
-    action: ChatSwipeAction,
+    leftToRightAction: ChatSwipeAction,
+    rightToLeftAction: ChatSwipeAction,
     strings: AppStrings,
-    removesRowOnTrigger: Boolean,
-    onTriggerAction: () -> Unit,
+    leftToRightRemovesRow: Boolean,
+    rightToLeftRemovesRow: Boolean,
+    onTriggerLeftToRight: () -> Unit,
+    onTriggerRightToLeft: () -> Unit,
     modifier: Modifier = Modifier,
-    overrideLabel: String? = null,
-    overrideIcon: ImageVector? = null,
+    stateResetKey: Any? = null,
+    leftToRightOverrideLabel: String? = null,
+    leftToRightOverrideIcon: ImageVector? = null,
+    rightToLeftOverrideLabel: String? = null,
+    rightToLeftOverrideIcon: ImageVector? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val visual = swipeActionVisualFor(action, strings)
-    val displayLabel = overrideLabel ?: visual.label
-    val displayIcon = overrideIcon ?: visual.icon
-    val latestOnTrigger by rememberUpdatedState(onTriggerAction)
-    val latestRemovesRow by rememberUpdatedState(removesRowOnTrigger)
+
+    val ltrVisual = swipeActionVisualFor(leftToRightAction, strings)
+    val rtlVisual = swipeActionVisualFor(rightToLeftAction, strings)
+
+    val latestOnTriggerLtr by rememberUpdatedState(onTriggerLeftToRight)
+    val latestOnTriggerRtl by rememberUpdatedState(onTriggerRightToLeft)
+    val latestLtrRemoves by rememberUpdatedState(leftToRightRemovesRow)
+    val latestRtlRemoves by rememberUpdatedState(rightToLeftRemovesRow)
+    val latestLtrAction by rememberUpdatedState(leftToRightAction)
+    val latestRtlAction by rememberUpdatedState(rightToLeftAction)
 
     val soundPlayer = remember { CrownTickSoundPlayer() }
     DisposableEffect(Unit) {
@@ -911,6 +1076,19 @@ fun WipeSwipeChatRow(
     val wipeSheen = remember { Animatable(-0.4f) }
     var armedPastMiddle by remember { mutableStateOf(false) }
     var isWipingOut by remember { mutableStateOf(false) }
+    // +1 = Left-to-Right active, -1 = Right-to-Left active, 0 = idle
+    var activeDir by remember { mutableIntStateOf(0) }
+
+    // Safety reset if LazyColumn reorders/updates this row (e.g., after Pin/Unpin or Mute/Unmute)
+    LaunchedEffect(stateResetKey) {
+        if (!isWipingOut && offsetX.value != 0f) {
+            offsetX.snapTo(0f)
+            wipeFill.snapTo(0f)
+            wipeSheen.snapTo(-0.4f)
+            armedPastMiddle = false
+            activeDir = 0
+        }
+    }
 
     val iconScale by animateFloatAsState(
         targetValue = if (armedPastMiddle) 1.24f else 0.94f,
@@ -921,7 +1099,21 @@ fun WipeSwipeChatRow(
         label = "wipe_icon_scale"
     )
 
-    val swipeProgress = if (rowWidthPx > 1f) (offsetX.value / rowWidthPx).coerceIn(0f, 1f) else 0f
+    val isRtlVisual = activeDir < 0 || (activeDir == 0 && offsetX.value < -1f)
+    val activeVisual = if (isRtlVisual) rtlVisual else ltrVisual
+    val displayLabel = if (isRtlVisual) {
+        rightToLeftOverrideLabel ?: rtlVisual.label
+    } else {
+        leftToRightOverrideLabel ?: ltrVisual.label
+    }
+    val displayIcon = if (isRtlVisual) {
+        rightToLeftOverrideIcon ?: rtlVisual.icon
+    } else {
+        leftToRightOverrideIcon ?: ltrVisual.icon
+    }
+    val absOffset = abs(offsetX.value)
+    val swipeProgress = if (rowWidthPx > 1f) (absOffset / rowWidthPx).coerceIn(0f, 1f) else 0f
+    val anyActionEnabled = leftToRightAction != ChatSwipeAction.NONE || rightToLeftAction != ChatSwipeAction.NONE
 
     Box(
         modifier = modifier
@@ -929,10 +1121,10 @@ fun WipeSwipeChatRow(
             .clipToBounds()
             .onSizeChanged { size -> rowWidthPx = size.width.toFloat() }
     ) {
-        // Wiping color backdrop revealed as user drags from left end past the middle
-        if (offsetX.value > 1f || wipeFill.value > 0.01f) {
-            val baseTint = visual.color.copy(alpha = 0.28f + 0.25f * (swipeProgress * 2f).coerceIn(0f, 1f))
-            val vibrantColor = visual.color
+        // Wiping color backdrop revealed as user drags from either enabled edge past the middle
+        if (absOffset > 1f || wipeFill.value > 0.01f) {
+            val baseTint = activeVisual.color.copy(alpha = 0.28f + 0.25f * (swipeProgress * 2f).coerceIn(0f, 1f))
+            val vibrantColor = activeVisual.color
 
             Box(
                 modifier = Modifier
@@ -942,12 +1134,14 @@ fun WipeSwipeChatRow(
                 Canvas(modifier = Modifier.matchParentSize()) {
                     val w = size.width
                     val h = size.height
-                    val revealWidth = offsetX.value.coerceIn(0f, w)
+                    val revealWidth = absOffset.coerceIn(0f, w)
 
-                    // Expanding circular + horizontal wipe curtain anchored on the LEFT side
+                    // Expanding circular + horizontal wipe curtain anchored on the revealed edge
                     val wipeFraction = wipeFill.value
                     if (wipeFraction > 0.005f) {
-                        val origin = Offset(x = 44.dp.toPx().coerceAtMost(revealWidth * 0.5f).coerceAtLeast(20f), y = h / 2f)
+                        val edgeInset = 44.dp.toPx().coerceAtMost(revealWidth * 0.5f).coerceAtLeast(20f)
+                        val originX = if (isRtlVisual) w - edgeInset else edgeInset
+                        val origin = Offset(x = originX, y = h / 2f)
                         val maxRadius = hypot(w, h) * 1.05f
                         drawCircle(
                             color = vibrantColor,
@@ -956,11 +1150,11 @@ fun WipeSwipeChatRow(
                         )
                     }
 
-                    // Diagonal wiping light sheen sweeping left-to-right during release animation
+                    // Diagonal wiping light sheen sweeping across during release animation
                     val sheen = wipeSheen.value
                     if (sheen > -0.35f && sheen < 1.35f) {
                         val bandW = w * 0.34f
-                        val startX = w * sheen
+                        val startX = if (isRtlVisual) w * (1f - sheen) else w * sheen
                         drawRect(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
@@ -975,14 +1169,25 @@ fun WipeSwipeChatRow(
                     }
                 }
 
-                // Action icon + label anchored cleanly on the revealed LEFT side
+                // Action icon + label anchored cleanly on whichever side was swiped open
                 Row(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
+                        .align(if (isRtlVisual) Alignment.CenterEnd else Alignment.CenterStart)
                         .padding(horizontal = 24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (isRtlVisual && (armedPastMiddle || swipeProgress > 0.32f)) {
+                        Text(
+                            text = displayLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = ((swipeProgress - 0.18f) / 0.28f).coerceIn(0f, 1f)
+                            }
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -1001,7 +1206,7 @@ fun WipeSwipeChatRow(
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                    if (armedPastMiddle || swipeProgress > 0.32f) {
+                    if (!isRtlVisual && (armedPastMiddle || swipeProgress > 0.32f)) {
                         Text(
                             text = displayLabel,
                             style = MaterialTheme.typography.labelLarge,
@@ -1016,60 +1221,124 @@ fun WipeSwipeChatRow(
             }
         }
 
-        // Foreground sliding chat row (slides rightward on Left-to-Right swipe)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .graphicsLayer {
-                    // Subtle fade ONLY when row is wiping completely off-screen (Delete / Archive)
-                    if (isWipingOut && latestRemovesRow && rowWidthPx > 1f) {
-                        val outFrac = (offsetX.value / rowWidthPx).coerceIn(0f, 1f)
-                        alpha = (1f - ((outFrac - 0.55f) / 0.45f).coerceIn(0f, 1f))
-                    }
-                }
-                .background(MaterialTheme.colorScheme.background)
-                .pointerInput(action) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            if (isWipingOut) return@detectHorizontalDragGestures
-                            armedPastMiddle = false
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            if (isWipingOut || rowWidthPx <= 1f) return@detectHorizontalDragGestures
-                            // Only intercept Left-to-Right swipes (or returning an active swipe back left)
-                            if (offsetX.value == 0f && dragAmount < 0f) return@detectHorizontalDragGestures
-                            change.consume()
-                            val next = (offsetX.value + dragAmount).coerceIn(0f, rowWidthPx * 0.92f)
-                            val crossedPastMiddle = next > rowWidthPx * 0.50f
-                            if (crossedPastMiddle && !armedPastMiddle) {
-                                armedPastMiddle = true
-                                triggerCrownHapticTick(context, haptic, heavy = true)
-                                scope.launch(Dispatchers.Default) { soundPlayer.playTick(view) }
-                                scope.launch {
-                                    wipeFill.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = tween(220, easing = FastOutSlowInEasing)
-                                    )
-                                }
-                            } else if (!crossedPastMiddle && armedPastMiddle) {
-                                armedPastMiddle = false
-                                triggerCrownHapticTick(context, haptic, heavy = false)
-                                scope.launch {
-                                    wipeFill.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(160, easing = FastOutSlowInEasing)
-                                    )
-                                }
+        // Foreground sliding chat row
+        val dragModifier = if (anyActionEnabled) {
+            Modifier.pointerInput(leftToRightAction, rightToLeftAction) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        if (isWipingOut) return@detectHorizontalDragGestures
+                        armedPastMiddle = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (isWipingOut || rowWidthPx <= 1f) return@detectHorizontalDragGestures
+                        // Determine or lock direction on initial movement
+                        if (activeDir == 0) {
+                            when {
+                                dragAmount > 0f && latestLtrAction != ChatSwipeAction.NONE -> activeDir = 1
+                                dragAmount < 0f && latestRtlAction != ChatSwipeAction.NONE -> activeDir = -1
+                                else -> return@detectHorizontalDragGestures
                             }
-                            scope.launch { offsetX.snapTo(next) }
-                        },
-                        onDragCancel = {
-                            if (isWipingOut) return@detectHorizontalDragGestures
-                            armedPastMiddle = false
+                        }
+                        change.consume()
+                        val next = if (activeDir > 0) {
+                            (offsetX.value + dragAmount).coerceIn(0f, rowWidthPx * 0.92f)
+                        } else {
+                            (offsetX.value + dragAmount).coerceIn(-rowWidthPx * 0.92f, 0f)
+                        }
+                        if (next == 0f) {
+                            activeDir = 0
+                        }
+                        val crossedPastMiddle = abs(next) > rowWidthPx * 0.50f
+                        if (crossedPastMiddle && !armedPastMiddle) {
+                            armedPastMiddle = true
+                            triggerCrownHapticTick(context, haptic, heavy = true)
+                            scope.launch(Dispatchers.Default) { soundPlayer.playTick(view) }
                             scope.launch {
-                                wipeFill.animateTo(0f, tween(160))
+                                wipeFill.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                )
                             }
+                        } else if (!crossedPastMiddle && armedPastMiddle) {
+                            armedPastMiddle = false
+                            triggerCrownHapticTick(context, haptic, heavy = false)
+                            scope.launch {
+                                wipeFill.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(160, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        }
+                        scope.launch { offsetX.snapTo(next) }
+                    },
+                    onDragCancel = {
+                        if (isWipingOut) return@detectHorizontalDragGestures
+                        armedPastMiddle = false
+                        scope.launch {
+                            wipeFill.animateTo(0f, tween(160))
+                        }
+                        scope.launch {
+                            offsetX.animateTo(
+                                0f,
+                                spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                            activeDir = 0
+                        }
+                    },
+                    onDragEnd = {
+                        if (isWipingOut) return@detectHorizontalDragGestures
+                        val dir = activeDir
+                        val triggered = dir != 0 && rowWidthPx > 1f && abs(offsetX.value) > rowWidthPx * 0.50f
+                        if (triggered) {
+                            isWipingOut = true
+                            val removesRow = if (dir > 0) latestLtrRemoves else latestRtlRemoves
+                            val targetEdge = if (dir > 0) rowWidthPx else -rowWidthPx
+                            scope.launch {
+                                try {
+                                    // Unified full-width wipe sweep + light sheen for ALL actions (Delete, Archive, Mute, Pin)
+                                    launch {
+                                        wipeFill.animateTo(1f, tween(120, easing = FastOutSlowInEasing))
+                                    }
+                                    launch {
+                                        wipeSheen.snapTo(-0.3f)
+                                        wipeSheen.animateTo(1.3f, tween(240, easing = FastOutSlowInEasing))
+                                    }
+                                    offsetX.animateTo(
+                                        targetValue = targetEdge,
+                                        animationSpec = tween(145, easing = FastOutSlowInEasing)
+                                    )
+
+                                    if (removesRow) {
+                                        // Delete / Archive: remove immediately at the exact end of the wipe sweep
+                                        if (dir > 0) latestOnTriggerLtr() else latestOnTriggerRtl()
+                                    } else {
+                                        // Mute / Pin: execute action right behind the full wipe curtain,
+                                        // then glide the freshly updated row cleanly back into rest!
+                                        if (dir > 0) latestOnTriggerLtr() else latestOnTriggerRtl()
+                                        launch {
+                                            wipeFill.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+                                        }
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(190, easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                } finally {
+                                    // Always reset cleanly so rows NEVER stay offset/retained even on Pin list reorder
+                                    offsetX.snapTo(0f)
+                                    wipeFill.snapTo(0f)
+                                    wipeSheen.snapTo(-0.4f)
+                                    armedPastMiddle = false
+                                    isWipingOut = false
+                                    activeDir = 0
+                                }
+                            }
+                        } else {
+                            armedPastMiddle = false
+                            scope.launch { wipeFill.animateTo(0f, tween(160)) }
                             scope.launch {
                                 offsetX.animateTo(
                                     0f,
@@ -1078,67 +1347,29 @@ fun WipeSwipeChatRow(
                                         stiffness = Spring.StiffnessMediumLow
                                     )
                                 )
-                            }
-                        },
-                        onDragEnd = {
-                            if (isWipingOut) return@detectHorizontalDragGestures
-                            val triggered = rowWidthPx > 1f && offsetX.value > rowWidthPx * 0.50f
-                            if (triggered) {
-                                isWipingOut = true
-                                scope.launch {
-                                    if (latestRemovesRow) {
-                                        // Delete / Archive: expand wipe curtain, shimmer across, wipe off right edge, then remove immediately
-                                        launch {
-                                            wipeFill.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
-                                        }
-                                        launch {
-                                            wipeSheen.snapTo(-0.3f)
-                                            wipeSheen.animateTo(1.3f, tween(260, easing = FastOutSlowInEasing))
-                                        }
-                                        offsetX.animateTo(
-                                            targetValue = rowWidthPx,
-                                            animationSpec = tween(150, easing = FastOutSlowInEasing)
-                                        )
-                                        latestOnTrigger()
-                                    } else {
-                                        // Mute / Pin: fire action immediately at 0ms with zero competing wipeFill races,
-                                        // sweep confirm sheen, and glide smoothly back to rest!
-                                        triggerCrownHapticTick(context, haptic, heavy = true)
-                                        launch(Dispatchers.Default) { soundPlayer.playTick(view) }
-                                        latestOnTrigger()
-                                        launch {
-                                            wipeSheen.snapTo(-0.3f)
-                                            wipeSheen.animateTo(1.3f, tween(220, easing = FastOutSlowInEasing))
-                                        }
-                                        launch {
-                                            wipeFill.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
-                                        }
-                                        offsetX.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = tween(190, easing = FastOutSlowInEasing)
-                                        )
-                                        wipeFill.snapTo(0f)
-                                        wipeSheen.snapTo(-0.4f)
-                                        armedPastMiddle = false
-                                        isWipingOut = false
-                                    }
-                                }
-                            } else {
-                                armedPastMiddle = false
-                                scope.launch { wipeFill.animateTo(0f, tween(160)) }
-                                scope.launch {
-                                    offsetX.animateTo(
-                                        0f,
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    )
-                                }
+                                activeDir = 0
                             }
                         }
-                    )
+                    }
+                )
+            }
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .graphicsLayer {
+                    // Subtle fade as row sweeps completely off-screen during wipe-out
+                    if (isWipingOut && rowWidthPx > 1f) {
+                        val outFrac = (abs(offsetX.value) / rowWidthPx).coerceIn(0f, 1f)
+                        alpha = (1f - ((outFrac - 0.55f) / 0.45f).coerceIn(0f, 1f))
+                    }
                 }
+                .background(MaterialTheme.colorScheme.background)
+                .then(dragModifier)
         ) {
             content()
         }

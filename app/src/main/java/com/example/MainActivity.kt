@@ -88,6 +88,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import com.example.data.UChatDeepLinks
 import com.example.data.cache.LocalChatCache
 import com.example.data.local.LocalMediaStore
 import com.example.data.local.UChatDatabase
@@ -130,6 +131,7 @@ import com.example.ui.screens.ChannelDetailScreen
 import com.example.ui.screens.ChannelsTabScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsTabScreen
+import com.example.ui.screens.ProfileQrCodeScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.screens.ShareTargetPickerScreen
@@ -205,24 +207,8 @@ class MainActivity : ComponentActivity() {
 
     private fun extractProfileUsernameFromIntent(intent: Intent): String? {
         if (intent.action != Intent.ACTION_VIEW) return null
-        val uri = intent.data ?: return null
-        val scheme = uri.scheme?.lowercase().orEmpty()
-        val host = uri.host?.lowercase().orEmpty()
-        val candidate = when {
-            scheme == "uchat" && host == "u" -> {
-                uri.pathSegments.firstOrNull() ?: uri.getQueryParameter("username")
-            }
-            (scheme == "https" || scheme == "http") && host == "uchatsocial.pages.dev" -> {
-                val segs = uri.pathSegments
-                if (segs.size >= 2 && segs[0].equals("u", ignoreCase = true)) {
-                    segs[1]
-                } else {
-                    uri.getQueryParameter("u") ?: uri.getQueryParameter("username")
-                }
-            }
-            else -> null
-        }
-        return candidate?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.length in 3..24 }
+        val uriString = intent.data?.toString() ?: return null
+        return UChatDeepLinks.extractProfileUsername(uriString)
     }
 
     private fun captureIncomingIntent(intent: Intent?) {
@@ -557,6 +543,7 @@ private fun AuthenticatedUChatApp(
     var sendingIncomingShare by remember { mutableStateOf(false) }
     // 0 = normal app, 1 = piracy-proof 6-digit passcode prompt, 2 = 3-tab Admin Panel
     var adminOverlayStage by remember { mutableStateOf(0) }
+    var showProfileQrOverlay by remember { mutableStateOf(false) }
     var showStorageAccessDialog by remember {
         mutableStateOf(
             grantedStorageUri == null && !StorageAccessManager.hasPromptedOnce(context)
@@ -800,7 +787,8 @@ private fun AuthenticatedUChatApp(
                         val activeLockFlowOverlay by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
                         val isAlwaysDarkOverlay = adminOverlayStage == 1 ||
                             activeCall != null ||
-                            activeLockFlowOverlay != null
+                            activeLockFlowOverlay != null ||
+                            showProfileQrOverlay
                         SideEffect {
                             val window = (hostView.context as? Activity)?.window
                             if (window != null) {
@@ -893,6 +881,7 @@ private fun AuthenticatedUChatApp(
                                                 onSignOutAccount = { performSignOutSpecific(it) },
                                                 onSignOutAllAccounts = { performSignOutAll() },
                                                 onOpenAdminPanel = { adminOverlayStage = 1 },
+                                                onOpenProfileQr = { showProfileQrOverlay = true },
                                                 savedAccounts = savedAccounts,
                                                 onSwitchAccount = onSwitchAccount,
                                                 onAddAccount = onAddAccount
@@ -1036,6 +1025,7 @@ private fun AuthenticatedUChatApp(
                                             onSignOutAccount = { performSignOutSpecific(it) },
                                             onSignOutAllAccounts = { performSignOutAll() },
                                             onOpenAdminPanel = { adminOverlayStage = 1 },
+                                            onOpenProfileQr = { showProfileQrOverlay = true },
                                             savedAccounts = savedAccounts,
                                             onSwitchAccount = onSwitchAccount,
                                             onAddAccount = onAddAccount
@@ -1076,6 +1066,21 @@ private fun AuthenticatedUChatApp(
                                 onExitAdmin = {
                                     adminOverlayStage = 0
                                 }
+                            )
+                        }
+
+                        // Full-Screen Telegram-Style Profile QR Code Studio + In-App QR Scanner
+                        if (showProfileQrOverlay) {
+                            val qrProfile = pState.data
+                            ProfileQrCodeScreen(
+                                username = qrProfile.username.ifBlank { suggestedUsername },
+                                displayName = qrProfile.displayName.ifBlank { suggestedDisplayName },
+                                onClose = { showProfileQrOverlay = false },
+                                onScannedUsername = { scannedHandle ->
+                                    showProfileQrOverlay = false
+                                    viewModel.openDirectChatByUsername(scannedHandle)
+                                },
+                                onShowMessage = { msg -> viewModel.showStatus(msg) }
                             )
                         }
 
@@ -1218,6 +1223,7 @@ private fun TabPageContent(
     onSignOutAccount: (UChatSession) -> Unit,
     onSignOutAllAccounts: () -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenProfileQr: () -> Unit,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
     onAddAccount: () -> Unit
@@ -1238,6 +1244,7 @@ private fun TabPageContent(
             onSignOutAccount = onSignOutAccount,
             onSignOutAllAccounts = onSignOutAllAccounts,
             onOpenAdminPanel = onOpenAdminPanel,
+            onOpenProfileQr = onOpenProfileQr,
             savedAccounts = savedAccounts,
             onSwitchAccount = onSwitchAccount,
             onAddAccount = onAddAccount
@@ -1253,6 +1260,7 @@ private fun TabMasterContent(
     onSignOutAccount: (UChatSession) -> Unit,
     onSignOutAllAccounts: () -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenProfileQr: () -> Unit,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
     onAddAccount: () -> Unit
@@ -1265,6 +1273,7 @@ private fun TabMasterContent(
             onSignOutAccount = onSignOutAccount,
             onSignOutAllAccounts = onSignOutAllAccounts,
             onOpenAdminPanel = onOpenAdminPanel,
+            onOpenProfileQr = onOpenProfileQr,
             savedAccounts = savedAccounts,
             onSwitchAccount = onSwitchAccount,
             onAddAccount = onAddAccount

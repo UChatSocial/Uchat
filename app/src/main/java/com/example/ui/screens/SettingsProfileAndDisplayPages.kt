@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.UChatDeepLinks
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
 import com.example.data.supabase.UChatSession
@@ -93,6 +94,7 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassSubpageTopBar
+import com.example.ui.components.SwipeDirection
 import com.example.ui.components.UChatWallpaperPresets
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppIconManager
@@ -252,10 +254,10 @@ fun MyProfileSubpage(
                         }
                         val shareHandle = (profile?.username?.takeIf { it.isNotBlank() } ?: username).trim().removePrefix("@").lowercase()
                         if (shareHandle.isNotBlank()) {
-                            val profileLink = "https://uchatsocial.pages.dev/u/$shareHandle"
+                            val profileLink = UChatDeepLinks.profileWebLink(shareHandle)
                             OutlinedButton(
                                 onClick = {
-                                    val shareText = "Chat with me on UChat! $profileLink"
+                                    val shareText = UChatDeepLinks.profileShareMessage(shareHandle)
                                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, "Chat with @$shareHandle on UChat")
@@ -793,7 +795,8 @@ fun ChatAndDisplaySubpage(
     val selectedAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
     val syncAccentWithIcon by AppIconManager.syncAccentWithIcon.collectAsStateWithLifecycle()
     val bubbleCornerDp by UChatUiPreferences.bubbleCornerDp.collectAsStateWithLifecycle()
-    val swipeAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
+    val swipeLeftToRightAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
+    val swipeRightToLeftAction by UChatUiPreferences.chatSwipeRightToLeftAction.collectAsStateWithLifecycle()
 
     // Map fontScale (0.85..1.35) to Telegram-style display text size 12..24 sp
     var textSizeSp by remember(settings.fontScale) {
@@ -1275,14 +1278,35 @@ fun ChatAndDisplaySubpage(
                 }
             }
 
-            // 5. Chat List Swipe Gesture with 3D Crowning Scroll Wheel + Haptic & Sound Effect
+            // 5. Chat List Swipe Gesture — Left to Right (3D Crowning Scroll Wheel + No Action)
             item {
                 GlassCard {
                     ChatSwipeGesturePickerCard(
-                        selectedAction = swipeAction,
+                        selectedAction = swipeLeftToRightAction,
                         strings = strings,
+                        direction = SwipeDirection.LEFT_TO_RIGHT,
+                        title = "${strings.chatListSwipeGesture} (Left → Right)",
+                        subtitle = "Swipe from left edge past middle to run this action",
+                        testTagPrefix = "swipe_ltr",
                         onActionSelected = { option ->
                             UChatUiPreferences.setChatSwipeAction(context, option)
+                        }
+                    )
+                }
+            }
+
+            // 6. Chat List Swipe Gesture — Right to Left (3D Crowning Scroll Wheel + No Action)
+            item {
+                GlassCard {
+                    ChatSwipeGesturePickerCard(
+                        selectedAction = swipeRightToLeftAction,
+                        strings = strings,
+                        direction = SwipeDirection.RIGHT_TO_LEFT,
+                        title = "${strings.chatListSwipeGesture} (Right → Left)",
+                        subtitle = "Swipe from right edge past middle to run this action",
+                        testTagPrefix = "swipe_rtl",
+                        onActionSelected = { option ->
+                            UChatUiPreferences.setChatSwipeRightToLeftAction(context, option)
                         }
                     )
                 }

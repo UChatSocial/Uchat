@@ -817,8 +817,13 @@ fun ChatDetailScreen(
                                         onRetrySend = { viewModel.retryMessage(msg.id) },
                                         onRedownloadMedia = { viewModel.redownloadMessageMedia(msg.id) },
                                         onOpenUrl = { url ->
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            val uchatHandle = com.example.data.UChatDeepLinks.extractProfileUsername(url)
+                                            if (uchatHandle != null) {
+                                                viewModel.openDirectChatByUsername(uchatHandle)
+                                            } else {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                }
                                             }
                                         },
                                         onOpenDocument = { file, displayName ->

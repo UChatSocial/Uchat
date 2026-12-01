@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
@@ -115,6 +116,7 @@ fun SettingsTabScreen(
     onSignOutAccount: (UChatSession) -> Unit = {},
     onSignOutAllAccounts: () -> Unit = onSignOut,
     onOpenAdminPanel: () -> Unit = {},
+    onOpenProfileQr: () -> Unit = {},
     savedAccounts: List<UChatSession> = emptyList(),
     onSwitchAccount: (UChatSession) -> Unit = {},
     onAddAccount: () -> Unit = {}
@@ -145,7 +147,8 @@ fun SettingsTabScreen(
                 settings = settings,
                 viewModel = viewModel,
                 onOpenSubpage = { activeSubpage = it },
-                onOpenAdminPanel = onOpenAdminPanel
+                onOpenAdminPanel = onOpenAdminPanel,
+                onOpenProfileQr = onOpenProfileQr
             )
             SettingsSubpage.MY_PROFILE -> MyProfileSubpage(
                 profile = profile,
@@ -198,7 +201,8 @@ private fun SettingsMainOverview(
     settings: UserSettings,
     viewModel: UChatViewModel,
     onOpenSubpage: (SettingsSubpage) -> Unit,
-    onOpenAdminPanel: () -> Unit
+    onOpenAdminPanel: () -> Unit,
+    onOpenProfileQr: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -316,14 +320,38 @@ private fun SettingsMainOverview(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top bar with top-right circular glass Search icon (PDF Page 2)
+            // Top bar with top-left circular glass QR Code icon & top-right circular glass Search icon
             item {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.80f),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .border(
+                                    1.dp,
+                                    if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f),
+                                    CircleShape
+                                )
+                        ) {
+                            IconButton(
+                                onClick = onOpenProfileQr,
+                                modifier = Modifier.testTag("settings_qr_code_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.QrCode2,
+                                    contentDescription = "My Profile QR Code",
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+
                         Surface(
                             shape = CircleShape,
                             color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.80f),

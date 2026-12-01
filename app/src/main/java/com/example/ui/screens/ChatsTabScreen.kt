@@ -130,7 +130,8 @@ fun ChatsTabScreen(
         }
     }
 
-    val swipeAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
+    val swipeLeftToRightAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
+    val swipeRightToLeftAction by UChatUiPreferences.chatSwipeRightToLeftAction.collectAsStateWithLifecycle()
     val strings = LocalAppStrings.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -352,34 +353,45 @@ fun ChatsTabScreen(
                             items(visibleConversations, key = { it.id }) { conv ->
                                 val pref = chatPrefs[conv.id]
                                 val peerProfile = conv.peerUid(myUid)?.let { profileByUid[it] }
-                                val removesRow = swipeAction == ChatSwipeAction.DELETE ||
-                                    swipeAction == ChatSwipeAction.ARCHIVE
-                                val swipeLabel = when (swipeAction) {
+                                fun swipeLabelFor(act: ChatSwipeAction): String = when (act) {
+                                    ChatSwipeAction.NONE -> strings.swipeNoAction
                                     ChatSwipeAction.MUTE -> if (pref?.muted == true) "Unmute" else strings.swipeMute
                                     ChatSwipeAction.PIN -> if (pref?.pinned == true) "Unpin" else strings.swipePin
                                     ChatSwipeAction.ARCHIVE -> if (pref?.archived == true) "Unarchive" else strings.swipeArchive
                                     ChatSwipeAction.DELETE -> strings.swipeDelete
                                 }
-                                val swipeIcon = when (swipeAction) {
+                                fun swipeIconFor(act: ChatSwipeAction) = when (act) {
                                     ChatSwipeAction.MUTE -> if (pref?.muted == true) Icons.Filled.NotificationsActive else Icons.AutoMirrored.Filled.VolumeOff
                                     ChatSwipeAction.ARCHIVE -> if (pref?.archived == true) Icons.Filled.Unarchive else Icons.Filled.Archive
                                     else -> null
                                 }
+                                fun executeSwipeAction(act: ChatSwipeAction) {
+                                    when (act) {
+                                        ChatSwipeAction.NONE -> Unit
+                                        ChatSwipeAction.MUTE -> viewModel.toggleMute(conv.id, pref?.muted == true)
+                                        ChatSwipeAction.DELETE -> viewModel.hideConversation(conv.id)
+                                        ChatSwipeAction.ARCHIVE -> viewModel.toggleArchive(conv.id, pref?.archived == true)
+                                        ChatSwipeAction.PIN -> viewModel.togglePin(conv.id, pref?.pinned == true)
+                                    }
+                                }
+                                val ltrRemovesRow = swipeLeftToRightAction == ChatSwipeAction.DELETE ||
+                                    swipeLeftToRightAction == ChatSwipeAction.ARCHIVE
+                                val rtlRemovesRow = swipeRightToLeftAction == ChatSwipeAction.DELETE ||
+                                    swipeRightToLeftAction == ChatSwipeAction.ARCHIVE
                                 Column(modifier = Modifier.animateItem()) {
                                     WipeSwipeChatRow(
-                                        action = swipeAction,
+                                        leftToRightAction = swipeLeftToRightAction,
+                                        rightToLeftAction = swipeRightToLeftAction,
                                         strings = strings,
-                                        removesRowOnTrigger = removesRow,
-                                        overrideLabel = swipeLabel,
-                                        overrideIcon = swipeIcon,
-                                        onTriggerAction = {
-                                            when (swipeAction) {
-                                                ChatSwipeAction.MUTE -> viewModel.toggleMute(conv.id, pref?.muted == true)
-                                                ChatSwipeAction.DELETE -> viewModel.hideConversation(conv.id)
-                                                ChatSwipeAction.ARCHIVE -> viewModel.toggleArchive(conv.id, pref?.archived == true)
-                                                ChatSwipeAction.PIN -> viewModel.togglePin(conv.id, pref?.pinned == true)
-                                            }
-                                        }
+                                        leftToRightRemovesRow = ltrRemovesRow,
+                                        rightToLeftRemovesRow = rtlRemovesRow,
+                                        stateResetKey = Triple(conv.id, pref?.pinned == true, pref?.muted == true),
+                                        leftToRightOverrideLabel = swipeLabelFor(swipeLeftToRightAction),
+                                        leftToRightOverrideIcon = swipeIconFor(swipeLeftToRightAction),
+                                        rightToLeftOverrideLabel = swipeLabelFor(swipeRightToLeftAction),
+                                        rightToLeftOverrideIcon = swipeIconFor(swipeRightToLeftAction),
+                                        onTriggerLeftToRight = { executeSwipeAction(swipeLeftToRightAction) },
+                                        onTriggerRightToLeft = { executeSwipeAction(swipeRightToLeftAction) }
                                     ) {
                                         ConversationRow(
                                             conversation = conv,

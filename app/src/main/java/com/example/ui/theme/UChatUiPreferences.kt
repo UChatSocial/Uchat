@@ -6,14 +6,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class ChatSwipeAction(val id: String, val label: String) {
+    NONE("none", "No Action"),
     MUTE("mute", "Mute"),
     DELETE("delete", "Delete"),
     ARCHIVE("archive", "Archive"),
     PIN("pin", "Pin");
 
     companion object {
-        fun fromId(raw: String?): ChatSwipeAction =
-            entries.firstOrNull { it.id == raw } ?: ARCHIVE
+        fun fromId(raw: String?, default: ChatSwipeAction = ARCHIVE): ChatSwipeAction =
+            entries.firstOrNull { it.id == raw } ?: default
     }
 }
 
@@ -32,13 +33,18 @@ enum class PrivacyAudience(val id: String, val label: String) {
 
 /**
  * Reactive local preferences manager for UChat UI customization, privacy extensions,
- * chat list swipe gestures, birthday metadata, and automatic media download settings.
+ * bidirectional chat list swipe gestures, QR card personalization, birthday metadata,
+ * and automatic media download settings.
  */
 object UChatUiPreferences {
     private const val PREFS_NAME = "uchat_ui_prefs_v1"
 
     private const val KEY_BUBBLE_CORNER_DP = "bubble_corner_dp"
     private const val KEY_SWIPE_ACTION = "chat_swipe_action"
+    private const val KEY_SWIPE_ACTION_RTL = "chat_swipe_action_rtl"
+    private const val KEY_QR_BG_INDEX = "qr_bg_index"
+    private const val KEY_QR_EMOJIS = "qr_emojis"
+    private const val KEY_QR_RECENT_EMOJIS = "qr_recent_emojis"
     private const val KEY_BIRTHDAY = "user_birthday"
     private const val KEY_PROFILE_PHOTO_PRIVACY = "privacy_profile_photo"
     private const val KEY_BIRTHDAY_PRIVACY = "privacy_birthday"
@@ -50,8 +56,24 @@ object UChatUiPreferences {
     private val _bubbleCornerDp = MutableStateFlow(18)
     val bubbleCornerDp: StateFlow<Int> = _bubbleCornerDp.asStateFlow()
 
+    /** Left-to-Right swipe gesture action on chat list rows */
     private val _chatSwipeAction = MutableStateFlow(ChatSwipeAction.ARCHIVE)
     val chatSwipeAction: StateFlow<ChatSwipeAction> = _chatSwipeAction.asStateFlow()
+
+    /** Right-to-Left swipe gesture action on chat list rows */
+    private val _chatSwipeRightToLeftAction = MutableStateFlow(ChatSwipeAction.MUTE)
+    val chatSwipeRightToLeftAction: StateFlow<ChatSwipeAction> = _chatSwipeRightToLeftAction.asStateFlow()
+
+    private val _qrBackgroundIndex = MutableStateFlow(1)
+    val qrBackgroundIndex: StateFlow<Int> = _qrBackgroundIndex.asStateFlow()
+
+    private val _qrEmojis = MutableStateFlow<List<String>>(listOf("\uD83D\uDD25", "\uD83E\uDD84", "\u2764\uFE0F"))
+    val qrEmojis: StateFlow<List<String>> = _qrEmojis.asStateFlow()
+
+    private val _qrRecentEmojis = MutableStateFlow<List<String>>(
+        listOf("\uD83D\uDE80", "\uD83D\uDCB8", "\uD83E\uDD29", "\uD83D\uDDFF", "\uD83D\uDC25", "\uD83E\uDD84", "\uD83D\uDE0E")
+    )
+    val qrRecentEmojis: StateFlow<List<String>> = _qrRecentEmojis.asStateFlow()
 
     private val _birthday = MutableStateFlow("")
     val birthday: StateFlow<String> = _birthday.asStateFlow()
@@ -77,7 +99,23 @@ object UChatUiPreferences {
     fun init(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _bubbleCornerDp.value = prefs.getInt(KEY_BUBBLE_CORNER_DP, 18).coerceIn(4, 26)
-        _chatSwipeAction.value = ChatSwipeAction.fromId(prefs.getString(KEY_SWIPE_ACTION, null))
+        _chatSwipeAction.value = ChatSwipeAction.fromId(
+            prefs.getString(KEY_SWIPE_ACTION, null),
+            default = ChatSwipeAction.ARCHIVE
+        )
+        _chatSwipeRightToLeftAction.value = ChatSwipeAction.fromId(
+            prefs.getString(KEY_SWIPE_ACTION_RTL, null),
+            default = ChatSwipeAction.MUTE
+        )
+        _qrBackgroundIndex.value = prefs.getInt(KEY_QR_BG_INDEX, 1).coerceAtLeast(0)
+        val savedQrEmojis = prefs.getString(KEY_QR_EMOJIS, null)
+        if (savedQrEmojis != null) {
+            _qrEmojis.value = savedQrEmojis.split("|").filter { it.isNotBlank() }
+        }
+        val savedRecents = prefs.getString(KEY_QR_RECENT_EMOJIS, null)
+        if (!savedRecents.isNullOrBlank()) {
+            _qrRecentEmojis.value = savedRecents.split("|").filter { it.isNotBlank() }
+        }
         _birthday.value = prefs.getString(KEY_BIRTHDAY, "").orEmpty()
         _profilePhotoPrivacy.value = PrivacyAudience.fromId(prefs.getString(KEY_PROFILE_PHOTO_PRIVACY, null))
         _birthdayPrivacy.value = PrivacyAudience.fromId(prefs.getString(KEY_BIRTHDAY_PRIVACY, null))
@@ -96,6 +134,31 @@ object UChatUiPreferences {
     fun setChatSwipeAction(context: Context, action: ChatSwipeAction) {
         _chatSwipeAction.value = action
         prefs(context).edit().putString(KEY_SWIPE_ACTION, action.id).apply()
+    }
+
+    fun setChatSwipeRightToLeftAction(context: Context, action: ChatSwipeAction) {
+        _chatSwipeRightToLeftAction.value = action
+        prefs(context).edit().putString(KEY_SWIPE_ACTION_RTL, action.id).apply()
+    }
+
+    fun setQrBackgroundIndex(context: Context, index: Int) {
+        val safe = index.coerceAtLeast(0)
+        _qrBackgroundIndex.value = safe
+        prefs(context).edit().putInt(KEY_QR_BG_INDEX, safe).apply()
+    }
+
+    fun setQrEmojis(context: Context, emojis: List<String>) {
+        val cleaned = emojis.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(6)
+        _qrEmojis.value = cleaned
+        prefs(context).edit().putString(KEY_QR_EMOJIS, cleaned.joinToString("|")).apply()
+    }
+
+    fun recordQrRecentEmoji(context: Context, emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isBlank()) return
+        val next = (listOf(clean) + _qrRecentEmojis.value.filterNot { it == clean }).take(14)
+        _qrRecentEmojis.value = next
+        prefs(context).edit().putString(KEY_QR_RECENT_EMOJIS, next.joinToString("|")).apply()
     }
 
     fun setBirthday(context: Context, value: String) {
