@@ -264,6 +264,7 @@ fun UChatAppRoot(
     var showWelcomeOverlay by remember { mutableStateOf(false) }
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
     var newlyCreatedUserId by remember { mutableStateOf<String?>(null) }
+    var freshlySignedInUserId by remember { mutableStateOf<String?>(null) }
     var showAddAccountOverlay by remember { mutableStateOf(false) }
 
     // Track background/foreground transitions against the configured Auto-Lock timer (1 min default)
@@ -319,7 +320,9 @@ fun UChatAppRoot(
                     authManager = authManager,
                     onAuthSuccess = { isNew ->
                         welcomeIsNewAccount = isNew
-                        newlyCreatedUserId = if (isNew) authManager.currentUserId() else null
+                        val uid = authManager.currentUserId()
+                        newlyCreatedUserId = if (isNew) uid else null
+                        freshlySignedInUserId = if (!isNew) uid else null
                         showWelcomeOverlay = true
                     },
                     onAuthModeChanged = { isSignUp ->
@@ -340,6 +343,12 @@ fun UChatAppRoot(
                     onConsumedNewAccountFlag = {
                         if (newlyCreatedUserId == activeSession.userId) {
                             newlyCreatedUserId = null
+                        }
+                    },
+                    isFreshSignIn = freshlySignedInUserId == activeSession.userId,
+                    onConsumedFreshSignInFlag = {
+                        if (freshlySignedInUserId == activeSession.userId) {
+                            freshlySignedInUserId = null
                         }
                     },
                     supabase = supabase,
@@ -399,7 +408,9 @@ fun UChatAppRoot(
                             onAuthSuccess = { isNew ->
                                 showAddAccountOverlay = false
                                 welcomeIsNewAccount = isNew
-                                newlyCreatedUserId = if (isNew) authManager.currentUserId() else null
+                                val uid = authManager.currentUserId()
+                                newlyCreatedUserId = if (isNew) uid else null
+                                freshlySignedInUserId = if (!isNew) uid else null
                                 showWelcomeOverlay = true
                             },
                             onAuthModeChanged = { isSignUp ->
@@ -474,6 +485,8 @@ private fun AuthenticatedUChatApp(
     suggestedUsername: String,
     isNewlyCreatedAccount: Boolean,
     onConsumedNewAccountFlag: () -> Unit,
+    isFreshSignIn: Boolean,
+    onConsumedFreshSignInFlag: () -> Unit,
     supabase: SupabaseClient,
     savedAccounts: List<UChatSession>,
     onSwitchAccount: (UChatSession) -> Unit,
@@ -510,7 +523,7 @@ private fun AuthenticatedUChatApp(
                     chatRepo = ChatRepository(supabase, localCache, localDatabase, localMediaStore, context.applicationContext),
                     channelRepo = ChannelRepository(supabase, localCache),
                     callRepo = CallRepository(supabase, localCache),
-                    linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase),
+                    linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase, context.applicationContext),
                     localCache = localCache,
                     updateChecker = updateChecker,
                     adminRepo = AdminRepository(supabase)
@@ -617,9 +630,14 @@ private fun AuthenticatedUChatApp(
                 )
                 onConsumedNewAccountFlag()
             } else {
-                ServiceNotificationManager.recordLoginAndNotifyIfOtherDevice(
+                val explicit = isFreshSignIn
+                if (explicit) {
+                    onConsumedFreshSignInFlag()
+                }
+                ServiceNotificationManager.recordLoginAndNotify(
                     context = context,
-                    supabase = supabase
+                    supabase = supabase,
+                    isExplicitLogin = explicit
                 )
             }
         }

@@ -98,8 +98,11 @@ data class UserProfile(
     fun blocksRepliesFromOthers(): Boolean =
         isServiceNotificationAccount() || (hasPrivilegedMessagingPerks() && noOneCanReply)
 
+    fun hidesPresenceAndCalls(): Boolean =
+        isAffiliate || isServiceNotificationAccount()
+
     fun isCurrentlyOnline(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (isServiceNotificationAccount()) return false
+        if (hidesPresenceAndCalls()) return false
         if (!online || !showOnline) return false
         val lastSeenMs = lastSeen?.toDate()?.time ?: return true
         return (nowMillis - lastSeenMs) <= PRESENCE_STALE_MS
@@ -219,10 +222,10 @@ data class Conversation(
         if (isSelfChat(myUid)) return "Message yourself"
         val peer = peerUid(myUid) ?: return "Message yourself"
         if (peer.equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)) {
-            return "Official UChat Notification"
+            return "Official UChat notification"
         }
         val live = liveProfiles[peer]
-        if (live?.isServiceNotificationAccount() == true) return "Official UChat Notification"
+        if (live?.isServiceNotificationAccount() == true) return "Official UChat notification"
         return live?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: memberUsernames[peer]?.takeIf { it.isNotBlank() }?.let { "@$it" }
             ?: ""

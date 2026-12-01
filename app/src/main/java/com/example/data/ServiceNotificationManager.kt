@@ -83,7 +83,7 @@ object ServiceNotificationManager {
         append("📍 Location: ${info.location}")
     }
 
-    private suspend fun collectLoginContextInfo(context: Context): LoginContextInfo = withContext(Dispatchers.IO) {
+    suspend fun collectLoginContextInfo(context: Context): LoginContextInfo = withContext(Dispatchers.IO) {
         val now = Date()
         val loginDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now)
         val loginTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)
@@ -93,7 +93,7 @@ object ServiceNotificationManager {
         var ip = "Unavailable"
         var location = "Unavailable"
 
-        // Fixed trusted geolocation endpoint (never user-supplied URL) with short timeout
+        // Fixed trusted geolocation endpoints (never user-supplied URLs) with short timeout + fallback
         runCatching {
             val req = Request.Builder()
                 .url("https://ipwho.is/")
@@ -119,6 +119,35 @@ object ServiceNotificationManager {
             }
         }
 
+        if (ip == "Unavailable" || location == "Unavailable") {
+            runCatching {
+                val fallbackReq = Request.Builder()
+                    .url("https://ipapi.co/json/")
+                    .addHeader("Accept", "application/json")
+                    .get()
+                    .build()
+                geoHttp.newCall(fallbackReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val obj = JSONObject(body)
+                        val parsedIp = obj.optString("ip", "").trim()
+                        if (ip == "Unavailable" && parsedIp.isNotBlank()) {
+                            ip = parsedIp.take(64)
+                        }
+                        if (location == "Unavailable") {
+                            val city = obj.optString("city", "").trim()
+                            val region = obj.optString("region", "").trim()
+                            val country = obj.optString("country_name", "").trim()
+                            val locParts = listOf(city, region, country).filter { it.isNotBlank() }
+                            if (locParts.isNotEmpty()) {
+                                location = locParts.joinToString(", ").take(120)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         LoginContextInfo(
             deviceId = deviceId,
             deviceName = deviceName,
@@ -131,7 +160,8 @@ object ServiceNotificationManager {
 
     /**
      * Triggers the automated Welcome message from Service Notification on new account creation.
-     * Safe & idempotent: the Postgres RPC ensures it is only delivered once per account.
+     * Safe & idempotent: the Postgres RPC ensures it is only delivered once per account,
+     * and also registers the signup device so future logins on other devices are detected immediately.
      */
     suspend fun notifyNewAccountCreated(
         context: Context,
@@ -155,12 +185,13 @@ object ServiceNotificationManager {
 
     /**
      * Records this device login for an existing account and triggers the automated
-     * "New Login Detected – UChat" message from Service Notification if the account
-     * was already used on another device.
+     * "New Login Detected – UChat" message from Service Notification immediately on every
+     * explicit sign-in or whenever a new unrecognized device opens the account.
      */
-    suspend fun recordLoginAndNotifyIfOtherDevice(
+    suspend fun recordLoginAndNotify(
         context: Context,
-        supabase: SupabaseClient
+        supabase: SupabaseClient,
+        isExplicitLogin: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val info = collectLoginContextInfo(context)
         runCatching {
@@ -171,14 +202,20 @@ object ServiceNotificationManager {
                 .put("p_location", info.location)
                 .put("p_login_date", info.loginDate)
                 .put("p_login_time", info.loginTime)
+                .put("p_is_explicit_login", isExplicitLogin)
             val result = supabase.restRpc("uchat_service_record_device_login", payload)
-            if (result.trim().equals("true", ignoreCase = true)) {
+            if (result.trim().equals("true", ignoreCase = true) || isExplicitLogin) {
                 supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
             }
         }.onFailure { err ->
             Log.w(SVC_NOTIF_TAG, "New-device login notification skipped: ${err.message}")
         }
     }
+
+    suspend fun recordLoginAndNotifyIfOtherDevice(
+        context: Context,
+        supabase: SupabaseClient
+    ) = recordLoginAndNotify(context, supabase, isExplicitLogin = false)
 
     fun syntheticServiceProfile(): UserProfile = UserProfile(
         id = UserProfile.SERVICE_NOTIFICATION_UID,

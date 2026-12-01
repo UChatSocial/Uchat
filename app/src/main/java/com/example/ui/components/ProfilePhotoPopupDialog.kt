@@ -390,8 +390,10 @@ fun UserDetailsPrivacyDialog(
     onOpenChat: () -> Unit
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
-    val isOnline = !isSelf && profile.isCurrentlyOnline(presenceNowMs)
-    val lastSeenLabel = if (!isSelf && !isOnline && profile.showLastSeen && profile.lastSeen != null) {
+    val isService = profile.isServiceNotificationAccount()
+    val hidePresence = profile.hidesPresenceAndCalls()
+    val isOnline = !isSelf && !hidePresence && profile.isCurrentlyOnline(presenceNowMs)
+    val lastSeenLabel = if (!isSelf && !hidePresence && !isOnline && profile.showLastSeen && profile.lastSeen != null) {
         "Last seen ${formatTimeOnly(profile.lastSeen)}"
     } else null
 
@@ -442,7 +444,7 @@ fun UserDetailsPrivacyDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "User Details",
+                            text = if (isService) "Service Notification" else "User Details",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground
@@ -465,10 +467,10 @@ fun UserDetailsPrivacyDialog(
                         name = displayTitle,
                         avatarBase64 = visiblePhoto,
                         size = 86.dp,
-                        online = isOnline && !profile.isServiceNotificationAccount(),
-                        showOfflineDot = !isSelf && profile.showOnline && !profile.isServiceNotificationAccount(),
+                        online = isOnline && !hidePresence,
+                        showOfflineDot = !isSelf && profile.showOnline && !hidePresence,
                         isSelfChat = isSelf && visiblePhoto == null,
-                        isServiceNotification = profile.isServiceNotificationAccount()
+                        isServiceNotification = isService
                     )
 
                     Spacer(Modifier.height(12.dp))
@@ -491,67 +493,69 @@ fun UserDetailsPrivacyDialog(
                         }
                     }
 
-                    if (!isSelf && !profile.isServiceNotificationAccount() && (profile.showOnline || lastSeenLabel != null)) {
+                    if (!isSelf && !hidePresence && (profile.showOnline || lastSeenLabel != null)) {
                         Spacer(Modifier.height(6.dp))
                         PresenceStatusPill(
                             online = isOnline,
                             lastSeenText = lastSeenLabel
                         )
-                    } else if (profile.isServiceNotificationAccount()) {
+                    } else if (isService) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Official Automated System Account",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF1D9BF0),
-                            fontWeight = FontWeight.SemiBold
+                            text = "Official UChat notification",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    if (!isService) {
+                        Spacer(Modifier.height(16.dp))
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isDark) Color.White.copy(alpha = 0.05f) else Color(0xFFF4F7FB),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            UserDetailFieldRow(
-                                icon = Icons.Filled.Person,
-                                label = "Name",
-                                value = profile.displayName.ifBlank { displayTitle }
-                            )
-                            if (profile.username.isNotBlank() && !profile.isServiceNotificationAccount()) {
-                                HorizontalDivider(
-                                    color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
-                                    modifier = Modifier.padding(horizontal = 14.dp)
-                                )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isDark) Color.White.copy(alpha = 0.05f) else Color(0xFFF4F7FB),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 UserDetailFieldRow(
-                                    icon = Icons.Filled.AlternateEmail,
-                                    label = "Username",
-                                    value = "@${profile.username}"
+                                    icon = Icons.Filled.Person,
+                                    label = "Name",
+                                    value = profile.displayName.ifBlank { displayTitle }
                                 )
-                            }
-                            if (!visibleBio.isNullOrBlank()) {
-                                HorizontalDivider(
-                                    color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
-                                    modifier = Modifier.padding(horizontal = 14.dp)
-                                )
-                                UserDetailFieldRow(
-                                    icon = Icons.Filled.Info,
-                                    label = "Bio",
-                                    value = visibleBio
-                                )
-                            }
-                            if (!visibleBirthday.isNullOrBlank()) {
-                                HorizontalDivider(
-                                    color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
-                                    modifier = Modifier.padding(horizontal = 14.dp)
-                                )
-                                UserDetailFieldRow(
-                                    icon = Icons.Filled.Cake,
-                                    label = "Birthday",
-                                    value = visibleBirthday
-                                )
+                                if (profile.username.isNotBlank()) {
+                                    HorizontalDivider(
+                                        color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                    UserDetailFieldRow(
+                                        icon = Icons.Filled.AlternateEmail,
+                                        label = "Username",
+                                        value = "@${profile.username}"
+                                    )
+                                }
+                                if (!visibleBio.isNullOrBlank()) {
+                                    HorizontalDivider(
+                                        color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                    UserDetailFieldRow(
+                                        icon = Icons.Filled.Info,
+                                        label = "Bio",
+                                        value = visibleBio
+                                    )
+                                }
+                                if (!visibleBirthday.isNullOrBlank()) {
+                                    HorizontalDivider(
+                                        color = LocalUChatColors.current.divider.copy(alpha = 0.5f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                    UserDetailFieldRow(
+                                        icon = Icons.Filled.Cake,
+                                        label = "Birthday",
+                                        value = visibleBirthday
+                                    )
+                                }
                             }
                         }
                     }

@@ -1349,6 +1349,16 @@ class UChatViewModel(
     }
 
     fun reactToMessage(conversationId: String, message: ChatMessage, emoji: String) {
+        val conv = (conversationsState.value as? UiState.Success)?.data
+            ?.firstOrNull { it.id == conversationId }
+        val peerUid = conv?.peerUid(currentUserId)
+        val peerProfile = peerUid?.let { presenceByUidState.value[it] }
+        val isServiceConv = conv?.isServiceNotificationChat(currentUserId) == true ||
+            conversationId.contains(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)
+        if (isServiceConv || peerProfile?.blocksRepliesFromOthers() == true) {
+            showStatus("You cannot react with emojis in this chat")
+            return
+        }
         viewModelScope.launch {
             chatRepo.reactToMessage(conversationId, message, emoji)
         }
@@ -1497,8 +1507,13 @@ class UChatViewModel(
             showStatus("Cannot start a call with yourself")
             return
         }
+        val livePeer = presenceByUidState.value[peer.userId] ?: peer
+        if (peer.hidesPresenceAndCalls() || livePeer.hidesPresenceAndCalls()) {
+            showStatus("Voice and video calls are unavailable for this account")
+            return
+        }
         viewModelScope.launch {
-            callRepo.startCall(me, peer, callType)
+            callRepo.startCall(me, livePeer, callType)
                 .onFailure { showStatus(it.message ?: "Unable to place call") }
         }
     }

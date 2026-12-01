@@ -638,10 +638,11 @@ private fun ConversationRow(
 ) {
     val isSelfChat = conversation.isSelfChat(myUid)
     val isServiceChat = conversation.isServiceNotificationChat(myUid)
+    val hidePresence = isServiceChat || peerProfile?.hidesPresenceAndCalls() == true
     val showVerifiedBadge = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.hasVerifiedBadge() == true)
-    val isOnline = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
-    val isTyping = !isSelfChat && !isServiceChat && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
+    val isOnline = !isSelfChat && !hidePresence && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
+    val isTyping = !isSelfChat && !hidePresence && !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid
     val avatar = when {
         conversation.kind == "group" -> conversation.avatarBase64
         isServiceChat -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
@@ -674,7 +675,7 @@ private fun ConversationRow(
                 avatarBase64 = avatar,
                 size = 54.dp,
                 online = isOnline,
-                showOfflineDot = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile != null,
+                showOfflineDot = !isSelfChat && !hidePresence && conversation.kind == "direct" && peerProfile != null,
                 isGroup = conversation.kind == "group",
                 isSelfChat = isSelfChat,
                 isServiceNotification = isServiceChat
@@ -721,7 +722,7 @@ private fun ConversationRow(
                     text = when {
                         isTyping -> "typing..."
                         previewLastMessage.isNotBlank() -> previewLastMessage
-                        isServiceChat -> "Official UChat Notification"
+                        isServiceChat -> "Official UChat notification"
                         else -> livePeerHandle
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -806,8 +807,9 @@ fun UserDirectoryRow(
     onClick: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    val isOnline = profile.isCurrentlyOnline(presenceNowMs)
-    val lastSeenShort = if (!isOnline && profile.showLastSeen && profile.lastSeen != null) {
+    val hidePresence = profile.hidesPresenceAndCalls()
+    val isOnline = !hidePresence && profile.isCurrentlyOnline(presenceNowMs)
+    val lastSeenShort = if (!hidePresence && !isOnline && profile.showLastSeen && profile.lastSeen != null) {
         formatTimeOnly(profile.lastSeen)
     } else null
 
@@ -823,8 +825,8 @@ fun UserDirectoryRow(
             name = profile.displayName.ifBlank { profile.username },
             avatarBase64 = profile.avatarBase64,
             size = 46.dp,
-            online = isOnline && !profile.isServiceNotificationAccount(),
-            showOfflineDot = !profile.isServiceNotificationAccount(),
+            online = isOnline && !hidePresence,
+            showOfflineDot = !hidePresence,
             isServiceNotification = profile.isServiceNotificationAccount()
         )
         Spacer(Modifier.width(14.dp))
@@ -874,7 +876,7 @@ fun UserDirectoryRow(
         }
         if (trailing != null) {
             trailing()
-        } else if (showPresenceBadge) {
+        } else if (showPresenceBadge && !hidePresence) {
             PresenceStatusPill(
                 online = isOnline,
                 lastSeenText = lastSeenShort,
@@ -1059,8 +1061,10 @@ fun UserProfilePreviewSheet(
     onBlock: () -> Unit,
     onReport: () -> Unit
 ) {
-    val isOnline = profile.isCurrentlyOnline(presenceNowMs)
-    val lastSeenLabel = if (!isOnline && profile.showLastSeen && profile.lastSeen != null) {
+    val isService = profile.isServiceNotificationAccount()
+    val hidePresenceAndCalls = profile.hidesPresenceAndCalls()
+    val isOnline = !hidePresenceAndCalls && profile.isCurrentlyOnline(presenceNowMs)
+    val lastSeenLabel = if (!hidePresenceAndCalls && !isOnline && profile.showLastSeen && profile.lastSeen != null) {
         "Last seen ${formatTimeOnly(profile.lastSeen)}"
     } else null
 
@@ -1076,13 +1080,12 @@ fun UserProfilePreviewSheet(
                 .padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val isService = profile.isServiceNotificationAccount()
             UserAvatar(
                 name = profile.displayName,
                 avatarBase64 = profile.avatarBase64,
                 size = 82.dp,
-                online = isOnline && !isService,
-                showOfflineDot = !isSelf && !isService,
+                online = isOnline && !hidePresenceAndCalls,
+                showOfflineDot = !isSelf && !hidePresenceAndCalls,
                 isServiceNotification = isService
             )
             Spacer(Modifier.height(14.dp))
@@ -1100,21 +1103,28 @@ fun UserProfilePreviewSheet(
                     VerifiedBlueBadge(size = 20.dp)
                 }
             }
-            if (profile.username.isNotBlank() && !isService) {
+            if (isService) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Official UChat notification",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (profile.username.isNotBlank()) {
                 Text(
                     text = "@${profile.username}",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            if (!isSelf && !isService) {
+            if (!isSelf && !hidePresenceAndCalls) {
                 Spacer(Modifier.height(8.dp))
                 PresenceStatusPill(
                     online = isOnline,
                     lastSeenText = lastSeenLabel
                 )
             }
-            if (profile.showAbout && profile.about.isNotBlank()) {
+            if (!isService && profile.showAbout && profile.about.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = profile.about,
@@ -1137,7 +1147,7 @@ fun UserProfilePreviewSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(if (isSelf) "Message Self" else "Chat")
                 }
-                if (!isSelf && !isService) {
+                if (!isSelf && !hidePresenceAndCalls) {
                     OutlinedButton(
                         onClick = onAudioCall,
                         shape = RoundedCornerShape(14.dp),

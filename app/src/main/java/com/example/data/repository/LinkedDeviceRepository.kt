@@ -1,10 +1,12 @@
 package com.example.data.repository
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.data.ServiceNotificationManager
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
 import com.example.data.local.UChatDatabase
@@ -41,7 +43,8 @@ data class HistorySyncState(
 
 class LinkedDeviceRepository(
     private val supabase: SupabaseClient,
-    private val database: UChatDatabase? = null
+    private val database: UChatDatabase? = null,
+    private val appContext: Context? = null
 ) {
     suspend fun listLinkedDevices(): Result<List<LinkedDevice>> = runCatching {
         val raw = supabase.restRpc("uchat_list_linked_devices", JSONObject())
@@ -55,14 +58,26 @@ class LinkedDeviceRepository(
     ): Result<LinkedDevice> = runCatching {
         val cleanedCode = normalizeCode(code)
             ?: throw IllegalArgumentException("Invalid UChat Web QR or pairing code.")
+        val now = Date()
+        val fallbackDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now)
+        val fallbackTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)
+        val loginInfo = appContext?.let { ctx ->
+            runCatching { ServiceNotificationManager.collectLoginContextInfo(ctx) }.getOrNull()
+        }
         val body = JSONObject().apply {
             put("p_code", cleanedCode)
             if (!customDeviceName.isNullOrBlank()) {
                 put("p_custom_device_name", sanitizeLabel(customDeviceName, 60))
             }
+            put("p_ip_address", loginInfo?.ipAddress ?: "Unavailable")
+            put("p_location", loginInfo?.location ?: "Unavailable")
+            put("p_login_date", loginInfo?.loginDate ?: fallbackDate)
+            put("p_login_time", loginInfo?.loginTime ?: fallbackTime)
         }
         val raw = supabase.restRpc("uchat_approve_qr_link", body)
-        parseLinkedDevice(JSONObject(raw))
+        val linked = parseLinkedDevice(JSONObject(raw))
+        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+        linked
     }
 
     suspend fun revokeLinkedDevice(sessionId: String): Result<Boolean> = runCatching {

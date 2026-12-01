@@ -278,17 +278,21 @@ fun CallsTabScreen(
                                 val peerProfile = profileByUid[call.peerUid(myUid)]
                                 val livePeerName = call.peerName(myUid, profileByUid)
                                 val livePeerUsername = call.peerUsername(myUid, profileByUid)
+                                val canCallback = peerProfile?.hidesPresenceAndCalls() != true &&
+                                    !call.peerUid(myUid).equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)
                                 val isSelected = call.id in selectedCallIds
                                 CallHistoryRow(
                                     call = call,
                                     myUid = myUid,
                                     peerDisplayName = livePeerName,
                                     avatarBase64 = peerProfile?.avatarBase64,
+                                    canCallback = canCallback,
                                     selected = isSelected,
                                     inSelectionMode = inSelectionMode,
                                     onLongPress = { toggleCallSelection(call) },
                                     onToggleSelect = { toggleCallSelection(call) },
                                     onCallback = { callType ->
+                                        if (!canCallback) return@CallHistoryRow
                                         val target = peerProfile ?: UserProfile(
                                             userId = call.peerUid(myUid),
                                             username = livePeerUsername,
@@ -374,7 +378,11 @@ fun CallsTabScreen(
     }
 
     if (showNewCallSheet) {
-        val callable = allProfiles.filter { it.userId != myUid && it.userId !in blockedIds }
+        val callable = allProfiles.filter {
+            it.userId != myUid &&
+                it.userId !in blockedIds &&
+                !it.hidesPresenceAndCalls()
+        }
         ModalBottomSheet(
             onDismissRequest = { showNewCallSheet = false },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -435,6 +443,7 @@ private fun CallHistoryRow(
     myUid: String,
     peerDisplayName: String,
     avatarBase64: String?,
+    canCallback: Boolean = true,
     selected: Boolean,
     inSelectionMode: Boolean,
     onLongPress: () -> Unit,
@@ -460,7 +469,8 @@ private fun CallHistoryRow(
             )
             .combinedClickable(
                 onClick = {
-                    if (inSelectionMode) onToggleSelect() else onCallback(call.callType)
+                    if (inSelectionMode) onToggleSelect()
+                    else if (canCallback) onCallback(call.callType)
                 },
                 onLongClick = onLongPress
             )
@@ -507,7 +517,7 @@ private fun CallHistoryRow(
                 )
             }
         }
-        if (!inSelectionMode) {
+        if (!inSelectionMode && canCallback) {
             IconButton(onClick = { onCallback("audio") }) {
                 Icon(Icons.Filled.Call, contentDescription = "Audio callback", tint = MaterialTheme.colorScheme.primary)
             }

@@ -213,8 +213,12 @@ fun ChatDetailScreen(
     }
     val peerHasVerifiedBadge = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.hasVerifiedBadge() == true)
+    val isAffiliatePeer = !isSelfChat && !isServiceChat && conversation.kind == "direct" &&
+        peerProfile?.isAffiliate == true
+    val hidePeerPresenceAndCalls = isServiceChat || isAffiliatePeer
     val peerBlocksReplies = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true)
+    val disallowEmojiReactions = isServiceChat || peerBlocksReplies
     val canFormatRichText = myProfile?.hasPrivilegedMessagingPerks() == true && !peerBlocksReplies
     val liveChatTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
@@ -580,7 +584,7 @@ fun ChatDetailScreen(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val isOnline = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
+                            val isOnline = !isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
                             val headerAvatar = when {
                                 conversation.kind == "group" -> conversation.avatarBase64
                                 isServiceChat -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
@@ -593,7 +597,7 @@ fun ChatDetailScreen(
                                 avatarBase64 = headerAvatar,
                                 size = 40.dp,
                                 online = isOnline,
-                                showOfflineDot = !isSelfChat && !isServiceChat && conversation.kind == "direct" && peerProfile != null,
+                                showOfflineDot = !isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct" && peerProfile != null,
                                 isGroup = conversation.kind == "group",
                                 isSelfChat = isSelfChat,
                                 isServiceNotification = isServiceChat
@@ -613,7 +617,7 @@ fun ChatDetailScreen(
                                         Spacer(Modifier.width(5.dp))
                                         VerifiedBlueBadge(size = 16.dp)
                                     }
-                                    if (!isSelfChat && !isServiceChat && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
+                                    if (!isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
                                         Spacer(Modifier.width(5.dp))
                                         Icon(
                                             imageVector = Icons.Filled.Lock,
@@ -624,7 +628,8 @@ fun ChatDetailScreen(
                                     }
                                 }
                                 val subtitle = when {
-                                    isServiceChat -> "Official UChat Notification"
+                                    isServiceChat -> "Official UChat notification"
+                                    isAffiliatePeer -> livePeerHandle
                                     isSelfChat -> "Message yourself • Synced across devices"
                                     !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid -> "typing..."
                                     conversation.kind == "group" -> "${conversation.memberUids.size} members • Tap for group info"
@@ -648,7 +653,7 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        if (conversation.kind == "direct" && !isSelfChat && !isServiceChat && peerUid != null) {
+                        if (conversation.kind == "direct" && !isSelfChat && !hidePeerPresenceAndCalls && peerUid != null) {
                             val callTarget = peerProfile ?: UserProfile(
                                 userId = peerUid,
                                 username = livePeerHandle.removePrefix("@"),
@@ -1310,7 +1315,8 @@ fun ChatDetailScreen(
                         items(shareable.size) { idx ->
                             val (uid, name, uname) = shareable[idx]
                             val liveContact = presenceByUid[uid]
-                            val isContactOnline = liveContact?.isCurrentlyOnline(presenceNowMs) == true
+                            val hideContactPresence = liveContact?.hidesPresenceAndCalls() == true
+                            val isContactOnline = !hideContactPresence && liveContact?.isCurrentlyOnline(presenceNowMs) == true
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1334,13 +1340,13 @@ fun ChatDetailScreen(
                                     avatarBase64 = liveContact?.avatarBase64,
                                     size = 38.dp,
                                     online = isContactOnline,
-                                    showOfflineDot = true
+                                    showOfflineDot = !hideContactPresence
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column {
                                     Text(name, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = "@$uname • ${if (isContactOnline) "Online" else "Offline"}",
+                                        text = if (hideContactPresence) "@$uname" else "@$uname • ${if (isContactOnline) "Online" else "Offline"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isContactOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1366,26 +1372,28 @@ fun ChatDetailScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(modifier = Modifier.padding(bottom = 28.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmojiReactionBar(
-                        selectedEmoji = msg.reactions[myUid],
-                        onSelectEmoji = { emoji ->
-                            viewModel.reactToMessage(conversation.id, msg, emoji)
-                            selectedMessage = null
-                        },
-                        onOpenCustomEmojiPicker = {
-                            val targetId = msg.id
-                            selectedMessage = null
-                            customEmojiTargetMessageId = targetId
-                        }
-                    )
+                if (!disallowEmojiReactions) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EmojiReactionBar(
+                            selectedEmoji = msg.reactions[myUid],
+                            onSelectEmoji = { emoji ->
+                                viewModel.reactToMessage(conversation.id, msg, emoji)
+                                selectedMessage = null
+                            },
+                            onOpenCustomEmojiPicker = {
+                                val targetId = msg.id
+                                selectedMessage = null
+                                customEmojiTargetMessageId = targetId
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = LocalUChatColors.current.divider)
                 }
-                HorizontalDivider(color = LocalUChatColors.current.divider)
                 if (!peerBlocksReplies) {
                     MessageActionOption(Icons.AutoMirrored.Filled.Reply, "Reply") {
                         replyTarget = msg
@@ -1602,7 +1610,7 @@ fun ChatDetailScreen(
     val customEmojiMsg = remember(customEmojiTargetMessageId, messagesList) {
         customEmojiTargetMessageId?.let { id -> messagesList.firstOrNull { it.id == id } }
     }
-    if (customEmojiMsg != null) {
+    if (customEmojiMsg != null && !disallowEmojiReactions) {
         CustomEmojiInputDialog(
             onDismiss = { customEmojiTargetMessageId = null },
             onEmojiSelected = { emoji ->
@@ -1637,7 +1645,7 @@ fun ChatDetailScreen(
                     fileName = fullScreenMsg.mediaName,
                     reactions = fullScreenMsg.reactions,
                     myUid = myUid,
-                    canReact = true,
+                    canReact = !disallowEmojiReactions,
                     onReact = { emoji -> viewModel.reactToMessage(conversation.id, fullScreenMsg, emoji) },
                     onSaveToDevice = { saveChatImageToDevice(fullScreenMsg) },
                     onForward = { forwardMessage = fullScreenMsg }
