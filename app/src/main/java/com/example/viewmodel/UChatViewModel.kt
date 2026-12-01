@@ -1025,11 +1025,9 @@ class UChatViewModel(
                         return@mapNotNull null
                     }
                     val encoded = if (item.messageType == "image") {
-                        MediaUtils.compressUriToBase64(
+                        MediaUtils.readFullQualityImageAsBase64(
                             context = context.applicationContext,
-                            uri = Uri.fromFile(file),
-                            maxDimension = 760,
-                            maxBase64Chars = 250_000
+                            uri = Uri.fromFile(file)
                         )
                     } else {
                         val raw = runCatching { file.readBytes() }.getOrNull()
@@ -1527,6 +1525,19 @@ class UChatViewModel(
         }
     }
 
+    fun publishMyE2eePublicKey() {
+        viewModelScope.launch {
+            val pubKey = com.example.data.security.E2eeCryptoManager.getOrCreatePublicKeyBase64(currentUserId)
+            if (!pubKey.isNullOrBlank()) {
+                profileRepo.publishE2eePublicKey(currentUserId, pubKey)
+            }
+        }
+    }
+
+    suspend fun checkSevenDayInactivityDeletion(): Boolean {
+        return profileRepo.checkAndDeleteIfInactiveSevenDays(currentUserId).getOrDefault(false)
+    }
+
     fun refreshAdminData() {
         val repo = adminRepo ?: return
         viewModelScope.launch {
@@ -1539,6 +1550,13 @@ class UChatViewModel(
             if (_adminReportsState.value !is UiState.Success) {
                 _adminReportsState.value = UiState.Loading
             }
+
+            // Automatically clean up any unauthorized channel created by non-admin users
+            val purgedChannels = repo.purgeNonAdminChannels().getOrDefault(0)
+            if (purgedChannels > 0) {
+                showStatus("Removed $purgedChannels non-admin channel(s) from Supabase")
+            }
+
             repo.fetchDashboardStats()
                 .onSuccess { _adminDashboardStats.value = UiState.Success(it) }
                 .onFailure { _adminDashboardStats.value = UiState.Error(it.message ?: "Unable to load admin stats.") }
@@ -1550,6 +1568,57 @@ class UChatViewModel(
             repo.fetchAllReports()
                 .onSuccess { _adminReportsState.value = UiState.Success(it) }
                 .onFailure { _adminReportsState.value = UiState.Error(it.message ?: "Unable to load submitted reports.") }
+        }
+    }
+
+    fun adminDeleteChannel(channel: Channel) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.deleteChannel(channel.id)
+                .onSuccess {
+                    showStatus("Channel \"${channel.name}\" deleted")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to delete channel") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminPurgeNonAdminChannels() {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.purgeNonAdminChannels()
+                .onSuccess { count ->
+                    showStatus(
+                        if (count > 0) "Deleted $count non-admin channel(s)"
+                        else "No non-admin channels found"
+                    )
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to purge non-admin channels") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminPurgeInactiveAccounts(inactiveDays: Int = 7) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.purgeInactiveAccounts(inactiveDays)
+                .onSuccess { count ->
+                    showStatus(
+                        if (count > 0) "Deleted $count account(s) inactive for $inactiveDays+ days"
+                        else "No accounts inactive for $inactiveDays+ days"
+                    )
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to clean up inactive accounts") }
+            _adminActionBusy.value = false
         }
     }
 

@@ -535,17 +535,99 @@ class ProfileRepository(
     suspend fun submitReport(category: String, details: String, targetUid: String? = null): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanDetails = details.trim().take(1000)
+        val cleanCategory = category.trim().take(40).ifBlank { "general" }
+        val cleanTarget = targetUid?.trim()?.take(128)?.ifBlank { null }
         if (cleanDetails.isBlank()) return Result.failure(IllegalArgumentException("Please describe the issue."))
         return try {
-            val payload = JSONObject().apply {
-                put("reporter_id", uid)
-                if (!targetUid.isNullOrBlank()) put("target_uid", targetUid.take(128))
-                put("category", category.trim().take(40).ifBlank { "general" })
-                put("details", cleanDetails)
+            // Primary path: SECURITY DEFINER RPC (works regardless of SELECT RLS policy)
+            val rpcSuccess = runCatching {
+                val rpcBody = JSONObject().apply {
+                    put("p_category", cleanCategory)
+                    put("p_details", cleanDetails)
+                    if (cleanTarget != null) put("p_target_uid", cleanTarget) else put("p_target_uid", JSONObject.NULL)
+                }
+                supabase.restRpc("uchat_submit_report", rpcBody)
+                true
+            }.getOrDefault(false)
+
+            if (!rpcSuccess) {
+                // Fallback path: direct REST insert with Prefer: return=minimal so PostgREST does NOT
+                // evaluate admin-only SELECT RLS (RETURNING *) when a regular user submits a bug report.
+                val payload = JSONObject().apply {
+                    put("reporter_id", uid)
+                    if (cleanTarget != null) put("target_uid", cleanTarget)
+                    put("category", cleanCategory)
+                    put("details", cleanDetails)
+                }
+                supabase.restPost("reports", payload, returnRepresentation = false)
             }
-            supabase.restPost("reports", payload)
             supabase.notifyLocalChange("reports")
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Publishes this device's E2EE ECDH public key to the user's Supabase profile (best-effort so
+     * older schemas without the e2ee_public_key column continue working gracefully).
+     */
+    suspend fun publishE2eePublicKey(userId: String, publicKeyBase64: String) {
+        if (userId.isBlank() || publicKeyBase64.isBlank()) return
+        runCatching {
+            val body = JSONObject().apply {
+                put("e2ee_public_key", publicKeyBase64)
+            }
+            supabase.restPatch("profiles", listOf("id" to "eq.$userId"), body)
+        }
+    }
+
+    /**
+     * Enforces the 7-day inactivity account auto-deletion rule BEFORE updating presence/last_seen.
+     * Returns Result.success(true) if the signed-in account had been inactive for >= 7 days
+     * and was automatically deleted; Result.success(false) if the account is active or admin.
+     */
+    suspend fun checkAndDeleteIfInactiveSevenDays(userId: String): Result<Boolean> {
+        if (userId.isBlank()) return Result.success(false)
+        return try {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf("id" to "eq.$userId", "limit" to "1")
+            )
+            if (rows.length() == 0) return Result.success(false)
+            val profile = parseProfile(rows.getJSONObject(0))
+            if (profile.isAdminAccount()) return Result.success(false)
+
+            val lastActiveMs = maxOf(
+                profile.lastSeen?.epochMillis ?: 0L,
+                profile.updatedAt?.epochMillis ?: 0L,
+                profile.createdAt?.epochMillis ?: 0L
+            )
+            val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+            if (lastActiveMs <= 0L || (System.currentTimeMillis() - lastActiveMs) < sevenDaysMs) {
+                return Result.success(false)
+            }
+
+            // Account exceeded 7 days of inactivity -> delete account server-side
+            val rpcDeleted = runCatching {
+                supabase.restRpc("uchat_delete_own_account", JSONObject())
+                true
+            }.getOrDefault(false)
+
+            if (!rpcDeleted) {
+                // Best-effort cleanup of user-owned tables if RPC hasn't been deployed yet
+                runCatching { supabase.restDelete("contacts", listOf("owner_id" to "eq.$userId")) }
+                runCatching { supabase.restDelete("blocked_users", listOf("owner_id" to "eq.$userId")) }
+                runCatching { supabase.restDelete("chat_prefs", listOf("owner_id" to "eq.$userId")) }
+                runCatching { supabase.restDelete("followed_channels", listOf("owner_id" to "eq.$userId")) }
+                runCatching { supabase.restDelete("user_settings", listOf("user_id" to "eq.$userId")) }
+                runCatching { supabase.restDelete("profiles", listOf("id" to "eq.$userId")) }
+            }
+            cache?.clearUserCache(userId)
+            com.example.data.security.E2eeCryptoManager.clearUserKeys(userId)
+            Result.success(true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -576,6 +658,7 @@ class ProfileRepository(
             discoverable = obj.optBoolean("discoverable", true),
             isAdmin = obj.optBoolean("is_admin", false) || obj.optString("username_lower", "").equals("uchat", ignoreCase = true),
             isBlocked = obj.optBoolean("is_blocked", false),
+            e2eePublicKey = optNullableString(obj, "e2ee_public_key"),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),
             updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
         )

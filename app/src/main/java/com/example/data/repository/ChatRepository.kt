@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.example.data.cache.LocalChatCache
@@ -14,6 +15,7 @@ import com.example.data.model.ChatPref
 import com.example.data.model.Conversation
 import com.example.data.model.LocalStorageSummary
 import com.example.data.model.UserProfile
+import com.example.data.security.E2eeCryptoManager
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseClient.Companion.jsonArrayToLongList
 import com.example.data.supabase.SupabaseClient.Companion.jsonArrayToStringList
@@ -39,25 +41,95 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.SecretKey
 
 private const val CHAT_REPO_TAG = "ChatRepository"
-// Conservative multi-device retention windows before pruning temporary server copies
-// AFTER all intended recipients have acknowledged local persistence.
-private const val SERVER_MEDIA_RETENTION_GRACE_MS = 24L * 60L * 60L * 1000L
-private const val SERVER_TEXT_RETENTION_GRACE_MS = 72L * 60L * 60L * 1000L
-private const val PRUNE_COOLDOWN_MS = 15L * 60L * 1000L
+private const val SEEN_TIMERS_PREFS = "uchat_seen_timers_v1"
+// Server auto-delete timers start STRICTLY AFTER a message is delivered AND seen by all recipients:
+//   - Images / photos: 3 hours after seen
+//   - Text, voice messages, and other payloads: 12 hours after seen
+// Local Room database and local full-quality media files are NEVER deleted by server cleanup.
+private const val SERVER_IMAGE_AFTER_SEEN_MS = 3L * 60L * 60L * 1000L
+private const val SERVER_TEXT_VOICE_AFTER_SEEN_MS = 12L * 60L * 60L * 1000L
+private const val PRUNE_COOLDOWN_MS = 2L * 60L * 1000L
 
 class ChatRepository(
     private val supabase: SupabaseClient,
     private val cache: LocalChatCache? = null,
     private val database: UChatDatabase,
-    val mediaStore: LocalMediaStore
+    val mediaStore: LocalMediaStore,
+    private val appContext: Context? = null
 ) {
     private val conversationDao = database.conversationDao()
     private val messageDao = database.messageDao()
     private val migratedUsers = ConcurrentHashMap.newKeySet<String>()
     private val lastPruneByConversation = ConcurrentHashMap<String, Long>()
     private val activeMediaDownloads = ConcurrentHashMap.newKeySet<String>()
+    private val peerPublicKeyCache = ConcurrentHashMap<String, String>()
+    private val peerKeyLastFetchMs = ConcurrentHashMap<String, Long>()
+    private val inMemorySeenAtMs = ConcurrentHashMap<String, Long>()
+
+    private fun seenTimerPrefs() =
+        appContext?.getSharedPreferences(SEEN_TIMERS_PREFS, Context.MODE_PRIVATE)
+
+    private fun getRecordedSeenAtMs(messageId: String): Long? {
+        inMemorySeenAtMs[messageId]?.let { return it }
+        val stored = seenTimerPrefs()?.getLong("seen_$messageId", 0L) ?: 0L
+        return if (stored > 0L) {
+            inMemorySeenAtMs[messageId] = stored
+            stored
+        } else {
+            null
+        }
+    }
+
+    private fun recordSeenAtMsIfAbsent(messageId: String, seenAtMs: Long): Long {
+        getRecordedSeenAtMs(messageId)?.let { return it }
+        val safeTs = seenAtMs.coerceAtLeast(1L)
+        inMemorySeenAtMs[messageId] = safeTs
+        seenTimerPrefs()?.edit()?.putLong("seen_$messageId", safeTs)?.apply()
+        return safeTs
+    }
+
+    private fun clearSeenAtMs(messageId: String) {
+        inMemorySeenAtMs.remove(messageId)
+        seenTimerPrefs()?.edit()?.remove("seen_$messageId")?.apply()
+    }
+
+    private suspend fun fetchPeerPublicKey(peerUid: String): String? {
+        if (peerUid.isBlank()) return null
+        val cached = peerPublicKeyCache[peerUid]
+        val lastFetch = peerKeyLastFetchMs[peerUid] ?: 0L
+        if (!cached.isNullOrBlank() && (System.currentTimeMillis() - lastFetch) < 5 * 60_000L) {
+            return cached
+        }
+        return runCatching {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf("id" to "eq.$peerUid", "limit" to "1")
+            )
+            peerKeyLastFetchMs[peerUid] = System.currentTimeMillis()
+            if (rows.length() > 0) {
+                val pub = optNullableString(rows.getJSONObject(0), "e2ee_public_key")
+                if (!pub.isNullOrBlank()) {
+                    peerPublicKeyCache[peerUid] = pub
+                    pub
+                } else null
+            } else null
+        }.getOrNull() ?: cached
+    }
+
+    private suspend fun resolveDirectE2eeKey(
+        myUid: String,
+        conversationId: String,
+        memberUids: List<String>
+    ): SecretKey? {
+        val distinct = memberUids.distinct()
+        if (distinct.size != 2 || myUid !in distinct) return null
+        val peerUid = distinct.firstOrNull { it != myUid } ?: return null
+        val peerPub = fetchPeerPublicKey(peerUid) ?: return null
+        return E2eeCryptoManager.deriveConversationKey(myUid, conversationId, peerPub)
+    }
 
     private fun requireUserId(): String = supabase.requireUserId()
 
@@ -210,17 +282,51 @@ class ChatRepository(
                     List(rows.length()) { idx -> parseMessage(rows.getJSONObject(idx)) }.asReversed()
                 }.collect { remoteMessages ->
                     if (remoteMessages.isNotEmpty()) {
+                        val sampleMembers = remoteMessages.firstOrNull { it.memberUids.isNotEmpty() }?.memberUids.orEmpty()
+                        val convE2eeKey = resolveDirectE2eeKey(userId, conversationId, sampleMembers)
+
                         val toUpsert = mutableListOf<MessageEntity>()
-                        for (msg in remoteMessages) {
-                            if (msg.id.isBlank()) continue
-                            val existing = messageDao.getById(userId, msg.id)
+                        for (rawMsg in remoteMessages) {
+                            if (rawMsg.id.isBlank()) continue
+                            val existing = messageDao.getById(userId, rawMsg.id)
+
+                            // Decrypt E2EE text & reply preview transparently before persisting to local Room
+                            val decryptedText = if (E2eeCryptoManager.isEncryptedText(rawMsg.text)) {
+                                convE2eeKey?.let { E2eeCryptoManager.decryptText(rawMsg.text, it) }
+                                    ?: existing?.text?.takeIf { !E2eeCryptoManager.isEncryptedText(it) }
+                                    ?: "🔒 Encrypted message"
+                            } else {
+                                rawMsg.text
+                            }
+                            val decryptedReply = if (E2eeCryptoManager.isEncryptedText(rawMsg.replyToText)) {
+                                convE2eeKey?.let { E2eeCryptoManager.decryptText(rawMsg.replyToText.orEmpty(), it) }
+                                    ?: existing?.replyToText?.takeIf { !E2eeCryptoManager.isEncryptedText(it) }
+                                    ?: "🔒 Encrypted message"
+                            } else {
+                                rawMsg.replyToText
+                            }
+                            val msg = rawMsg.copy(text = decryptedText, replyToText = decryptedReply)
+
+                            // Start seen-triggered auto-delete timer the first moment ALL recipients have delivered AND seen
+                            val members = msg.memberUids.distinct()
+                            if (msg.senderId == userId && members.size > 1) {
+                                val deliveredSet = msg.deliveredTo.toSet()
+                                val readSet = msg.readBy.toSet()
+                                if (members.all { it in deliveredSet && it in readSet }) {
+                                    val serverSeenMs = msg.seenAt?.epochMillis
+                                        ?: msg.updatedAt?.epochMillis
+                                        ?: System.currentTimeMillis()
+                                    recordSeenAtMsIfAbsent(msg.id, serverSeenMs)
+                                }
+                            }
+
                             toUpsert.add(msg.toEntity(userId, existing = existing))
                         }
                         if (toUpsert.isNotEmpty()) {
                             messageDao.upsertAll(toUpsert)
                         }
 
-                        // Cache incoming media locally & avoid repeated downloads
+                        // Cache incoming full-quality media locally & decrypt E2EE media transparently
                         toUpsert.forEach { entity ->
                             if (LocalMediaStore.isMediaMessageType(entity.messageType) &&
                                 !entity.deleted &&
@@ -231,7 +337,20 @@ class ChatRepository(
                             ) {
                                 launch(Dispatchers.IO) {
                                     try {
-                                        mediaStore.ensureMediaCachedLocally(userId, entity)
+                                        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { key ->
+                                            { rawBytes ->
+                                                if (E2eeCryptoManager.isEncryptedBytes(rawBytes)) {
+                                                    E2eeCryptoManager.decryptBytes(rawBytes, key)
+                                                } else {
+                                                    rawBytes
+                                                }
+                                            }
+                                        }
+                                        mediaStore.ensureMediaCachedLocally(
+                                            ownerUid = userId,
+                                            entity = entity,
+                                            decryptTransform = decryptor
+                                        )
                                     } finally {
                                         activeMediaDownloads.remove(entity.id)
                                     }
@@ -249,7 +368,7 @@ class ChatRepository(
                             }
                         }
 
-                        // Conservatively prune eligible temporary server copies after multi-device grace window
+                        // Prune server copies strictly AFTER delivered + seen + expiry (3h photos / 12h text & voice)
                         launch(Dispatchers.IO) {
                             pruneDeliveredServerCopiesIfEligible(userId, conversationId)
                         }
@@ -291,13 +410,15 @@ class ChatRepository(
     }
 
     /**
-     * Conservative temporary server retention cleanup:
-     * Only deletes a sender's server-side temporary copy from Supabase when:
+     * Seen-triggered server auto-delete cleanup:
+     * Deletes a sender's temporary server copy from Supabase Storage + messages table ONLY when:
      * 1. It is a multi-user conversation (never auto-prune Saved Messages self-chat),
-     * 2. ALL intended recipients in memberUids have acknowledged local persistence (delivered_to),
-     * 3. The message is safely persisted in local Room storage, AND
-     * 4. The multi-device sync grace window has elapsed (24h media / 72h text) so secondary devices can sync.
-     * Local Room history and local device media files are NEVER deleted by this cleanup.
+     * 2. ALL intended recipients in memberUids have BOTH delivered (`delivered_to`) AND seen (`read_by`),
+     * 3. The message & local full-quality media are safely persisted on-device in Room / LocalMediaStore, AND
+     * 4. The post-seen retention window has elapsed AFTER the message was delivered & seen:
+     *      - Images / photos: 3 hours after seen
+     *      - Text, voice messages, and other messages: 12 hours after seen
+     * Local Room history and local full-quality media files are NEVER deleted by this cleanup.
      */
     private suspend fun pruneDeliveredServerCopiesIfEligible(userId: String, conversationId: String) {
         val nowMs = System.currentTimeMillis()
@@ -306,26 +427,41 @@ class ChatRepository(
         lastPruneByConversation[conversationId] = nowMs
 
         val candidates = messageDao.getSentUnprunedMessages(userId, conversationId)
-        for (entity in candidates.take(15)) {
+        for (entity in candidates.take(25)) {
             val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
                 .getOrDefault(emptyList())
                 .distinct()
-            if (members.size <= 1) continue // Preserve Saved Messages self-chat for cross-device notes
+            if (members.size <= 1) continue // Preserve Saved Messages self-chat
 
             val delivered = runCatching { jsonArrayToStringList(JSONArray(entity.deliveredToJson)) }
                 .getOrDefault(emptyList())
                 .toSet()
+            val readBy = runCatching { jsonArrayToStringList(JSONArray(entity.readByJson)) }
+                .getOrDefault(emptyList())
+                .toSet()
+
+            // Timer starts STRICTLY after delivered AND seen by all recipients
             val allRecipientsDelivered = members.all { it in delivered }
-            if (!allRecipientsDelivered) continue // Never prune while any recipient is still offline
+            val allRecipientsSeen = members.all { it in readBy }
+            if (!allRecipientsDelivered || !allRecipientsSeen) continue
 
-            val ageMs = nowMs - entity.createdAtMs
+            val seenAtMs = recordSeenAtMsIfAbsent(
+                messageId = entity.id,
+                seenAtMs = entity.updatedAtMs.coerceAtMost(nowMs)
+            )
+            val elapsedSinceSeenMs = nowMs - seenAtMs
+            val isImage = entity.messageType.equals("image", ignoreCase = true)
+            val requiredAfterSeenMs = if (isImage) {
+                SERVER_IMAGE_AFTER_SEEN_MS
+            } else {
+                SERVER_TEXT_VOICE_AFTER_SEEN_MS
+            }
+            if (elapsedSinceSeenMs < requiredAfterSeenMs) continue
+
             val hasMedia = LocalMediaStore.isMediaMessageType(entity.messageType) && !entity.remoteMediaUrl.isNullOrBlank()
-            val requiredGrace = if (hasMedia) SERVER_MEDIA_RETENTION_GRACE_MS else SERVER_TEXT_RETENTION_GRACE_MS
-            if (ageMs < requiredGrace) continue
-
             // Confirm local copy exists before cleaning up temporary server copy
             val localMediaReady = !hasMedia || entity.mediaClearedLocally ||
-                mediaStore.isLocalFileValid(entity.localMediaPath, entity.messageType == "image")
+                mediaStore.isLocalFileValid(entity.localMediaPath, isImage)
             if (!localMediaReady) continue
 
             var storageCleaned = true
@@ -339,6 +475,7 @@ class ChatRepository(
                         listOf("id" to "eq.${entity.id}", "sender_id" to "eq.$userId")
                     )
                     messageDao.markServerPruned(userId, entity.id)
+                    clearSeenAtMs(entity.id)
                 }
             }
         }
@@ -676,42 +813,80 @@ class ChatRepository(
         inlineMediaBase64: String?
     ): Result<Unit> {
         return try {
+            val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
+                .getOrDefault(listOf(uid))
+            val convE2eeKey = resolveDirectE2eeKey(uid, entity.conversationId, members)
+
             var storedMediaUrl = entity.remoteMediaUrl?.takeIf {
                 it.startsWith("https://") || it.startsWith("http://")
             }
             if (storedMediaUrl == null && LocalMediaStore.isMediaMessageType(entity.messageType)) {
-                val base64Source = inlineMediaBase64 ?: entity.localMediaPath?.let { path ->
+                val rawBytes: ByteArray? = entity.localMediaPath?.let { path ->
                     withContext(Dispatchers.IO) {
                         val file = File(path)
-                        if (file.exists() && file.length() > 0L) {
-                            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                        } else null
+                        if (file.exists() && file.length() > 0L) file.readBytes() else null
                     }
+                } ?: inlineMediaBase64?.let { b64 ->
+                    runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
                 }
-                if (!base64Source.isNullOrBlank()) {
-                    // Avoid re-uploading identical media if already uploaded
-                    storedMediaUrl = mediaStore.findReusableRemoteUrlForBase64(uid, base64Source)
-                        ?: run {
-                            val category = LocalMediaStore.categoryForMessageType(entity.messageType)
-                            val ext = LocalMediaStore.defaultExtensionForCategory(category, entity.mediaName)
-                            val mime = LocalMediaStore.defaultMimeForCategory(category, entity.mediaName)
-                            supabase.uploadBase64ToStorageOrFallback(
+
+                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                    val category = LocalMediaStore.categoryForMessageType(entity.messageType)
+                    val ext = LocalMediaStore.defaultExtensionForCategory(category, entity.mediaName)
+                    val mime = LocalMediaStore.defaultMimeForCategory(category, entity.mediaName)
+                    if (convE2eeKey != null) {
+                        // Encrypt full-quality original bytes on-device before uploading to Supabase Storage
+                        val encryptedBlob = E2eeCryptoManager.encryptBytes(rawBytes, convE2eeKey)
+                        storedMediaUrl = supabase.uploadBytesToStorage(
+                            ownerUid = uid,
+                            folder = category,
+                            bytes = encryptedBlob,
+                            extension = "enc",
+                            contentType = "application/octet-stream"
+                        ) ?: supabase.uploadBase64ToStorageOrFallback(
+                            ownerUid = uid,
+                            folder = category,
+                            mediaValue = Base64.encodeToString(encryptedBlob, Base64.NO_WRAP),
+                            extension = "enc",
+                            contentType = "application/octet-stream"
+                        )
+                    } else {
+                        // Direct raw binary upload preserves 100% original photo quality with zero downscaling
+                        val base64Source = inlineMediaBase64 ?: Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                        storedMediaUrl = mediaStore.findReusableRemoteUrlForBase64(uid, base64Source)
+                            ?: supabase.uploadBytesToStorage(
+                                ownerUid = uid,
+                                folder = category,
+                                bytes = rawBytes,
+                                extension = ext,
+                                contentType = mime
+                            )
+                            ?: supabase.uploadBase64ToStorageOrFallback(
                                 ownerUid = uid,
                                 folder = category,
                                 mediaValue = base64Source,
                                 extension = ext,
                                 contentType = mime
                             )
-                        }
+                    }
                 }
             }
 
             val nowMs = System.currentTimeMillis()
             val nowStr = nowIso(nowMs)
-            val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
-                .getOrDefault(listOf(uid))
             val waveform = entity.waveformJson?.let {
                 runCatching { jsonArrayToLongList(JSONArray(it)) }.getOrNull()
+            }
+
+            val outgoingText = if (convE2eeKey != null && entity.text.isNotBlank() && !entity.deleted) {
+                E2eeCryptoManager.encryptText(entity.text, convE2eeKey)
+            } else {
+                entity.text
+            }
+            val outgoingReplyText = if (convE2eeKey != null && !entity.replyToText.isNullOrBlank()) {
+                E2eeCryptoManager.encryptText(entity.replyToText, convE2eeKey)
+            } else {
+                entity.replyToText.orEmpty()
             }
 
             val msgPayload = JSONObject().apply {
@@ -721,7 +896,7 @@ class ChatRepository(
                 put("sender_name", entity.senderName)
                 put("member_uids", listToJsonArray(members))
                 put("message_type", entity.messageType)
-                put("text", entity.text)
+                put("text", outgoingText)
                 if (!storedMediaUrl.isNullOrBlank()) put("media_url", storedMediaUrl)
                 if (!entity.mediaName.isNullOrBlank()) put("media_name", entity.mediaName)
                 if (entity.mediaDurationSec != null) put("media_duration_sec", entity.mediaDurationSec)
@@ -732,7 +907,7 @@ class ChatRepository(
                 if (!entity.contactUsername.isNullOrBlank()) put("contact_username", entity.contactUsername)
                 if (!entity.replyToId.isNullOrBlank()) {
                     put("reply_to_id", entity.replyToId)
-                    put("reply_to_text", entity.replyToText.orEmpty())
+                    put("reply_to_text", outgoingReplyText)
                     put("reply_to_sender", entity.replyToSender.orEmpty())
                 }
                 put("forwarded", entity.forwarded)
@@ -755,15 +930,26 @@ class ChatRepository(
                 updatedAtMs = nowMs
             )
 
-            val preview = buildConversationPreview(
-                entity.messageType,
-                entity.text,
-                entity.mediaName,
-                entity.mediaDurationSec?.toInt(),
-                entity.contactName
-            )
+            val remotePreview = if (convE2eeKey != null) {
+                when (entity.messageType) {
+                    "image" -> "🔒 Photo"
+                    "voice" -> "🔒 Voice message"
+                    "document" -> "🔒 Document"
+                    "audio" -> "🔒 Audio"
+                    "sticker" -> "🔒 Sticker"
+                    else -> "🔒 Encrypted message"
+                }
+            } else {
+                buildConversationPreview(
+                    entity.messageType,
+                    entity.text,
+                    entity.mediaName,
+                    entity.mediaDurationSec?.toInt(),
+                    entity.contactName
+                )
+            }
             val convUpdate = JSONObject().apply {
-                put("last_message_text", preview)
+                put("last_message_text", remotePreview)
                 put("last_message_type", entity.messageType)
                 put("last_message_sender_id", uid)
                 put("last_message_at", nowStr)
@@ -831,9 +1017,15 @@ class ChatRepository(
         return try {
             val uid = requireUserId()
             val nowMs = System.currentTimeMillis()
+            val existing = messageDao.getById(uid, messageId)
             messageDao.updateEditedText(uid, messageId, clean, nowMs)
+            val members = existing?.memberUidsJson?.let {
+                runCatching { jsonArrayToStringList(JSONArray(it)) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val convKey = resolveDirectE2eeKey(uid, conversationId, members)
+            val outgoing = if (convKey != null) E2eeCryptoManager.encryptText(clean, convKey) else clean
             val body = JSONObject().apply {
-                put("text", clean)
+                put("text", outgoing)
                 put("edited", true)
                 put("updated_at", nowIso(nowMs))
             }
@@ -998,7 +1190,24 @@ class ChatRepository(
     suspend fun redownloadMessageMedia(userId: String, messageId: String): Result<String> {
         val entity = messageDao.getById(userId, messageId)
             ?: return Result.failure(IllegalStateException("Message record not found locally."))
-        val downloadedPath = mediaStore.ensureMediaCachedLocally(userId, entity, forceRedownload = true)
+        val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
+            .getOrDefault(emptyList())
+        val convE2eeKey = resolveDirectE2eeKey(userId, entity.conversationId, members)
+        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { key ->
+            { rawBytes ->
+                if (E2eeCryptoManager.isEncryptedBytes(rawBytes)) {
+                    E2eeCryptoManager.decryptBytes(rawBytes, key)
+                } else {
+                    rawBytes
+                }
+            }
+        }
+        val downloadedPath = mediaStore.ensureMediaCachedLocally(
+            ownerUid = userId,
+            entity = entity,
+            forceRedownload = true,
+            decryptTransform = decryptor
+        )
         return if (!downloadedPath.isNullOrBlank()) {
             Result.success(downloadedPath)
         } else {
@@ -1140,6 +1349,7 @@ class ChatRepository(
             starredBy = jsonArrayToStringList(obj.optJSONArray("starred_by")),
             reactions = jsonObjectToStringMap(obj.optJSONObject("reactions")),
             syncStatus = "sent",
+            seenAt = AppTimestamp.parseIso(optNullableString(obj, "seen_at")),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at")),
             updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
         )

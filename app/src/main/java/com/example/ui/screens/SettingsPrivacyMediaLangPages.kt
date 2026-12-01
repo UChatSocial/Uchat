@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
@@ -1237,6 +1238,29 @@ fun HelpAndLegalSubpage(
                     )
                     GlassDivider(startIndent = 54.dp)
                     HelpLinkRow(
+                        icon = Icons.Filled.Email,
+                        title = "Contact Us",
+                        subtitle = "services.uchat@gmail.com",
+                        trailing = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = {
+                            val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                data = Uri.parse("mailto:services.uchat@gmail.com")
+                                putExtra(Intent.EXTRA_EMAIL, arrayOf("services.uchat@gmail.com"))
+                                putExtra(Intent.EXTRA_SUBJECT, "UChat Support")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching {
+                                context.startActivity(mailIntent)
+                            }.onFailure {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("UChat Support Email", "services.uchat@gmail.com"))
+                                viewModel.showStatus("No email app found. Copied services.uchat@gmail.com")
+                            }
+                        },
+                        testTag = "help_contact_us_row"
+                    )
+                    GlassDivider(startIndent = 54.dp)
+                    HelpLinkRow(
                         icon = Icons.Filled.Description,
                         title = strings.termsAndConditions,
                         subtitle = UCHAT_TERMS_URL,
@@ -1313,11 +1337,12 @@ fun HelpAndLegalSubpage(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.submitReport("app_feedback", details)
+                        viewModel.submitReport("app_feedback", details.trim())
                         showReportDialog = false
                     },
-                    enabled = details.isNotBlank()
-                ) { Text(strings.save) }
+                    enabled = details.isNotBlank(),
+                    modifier = Modifier.testTag("help_submit_report_button")
+                ) { Text("Submit Report") }
             },
             dismissButton = {
                 TextButton(onClick = { showReportDialog = false }) { Text(strings.cancel) }

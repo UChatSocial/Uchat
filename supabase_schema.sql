@@ -1659,4 +1659,308 @@ create policy "channel_posts_delete_owner_or_admin" on public.channel_posts
     )
   );
 
+-- ============================================================================
+-- E2EE KEYS, SEEN-TRIGGERED AUTO-DELETE (3H PHOTOS / 12H TEXT & VOICE),
+-- 7-DAY INACTIVITY AUTO-DELETE, SUPABASE STORAGE STATS, BUG REPORT RPC,
+-- AND ADMIN-ONLY CHANNELS CLEANUP
+-- ============================================================================
+
+-- 1. E2EE public key column on profiles
+alter table public.profiles add column if not exists e2ee_public_key text;
+
+-- 2. Track exact seen_at timestamp on messages once delivered AND seen by all recipients
+alter table public.messages add column if not exists seen_at timestamptz;
+create index if not exists idx_messages_seen_at on public.messages (seen_at) where seen_at is not null;
+
+create or replace function public.uchat_stamp_message_seen_at()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+begin
+  if new.seen_at is null
+     and coalesce(array_length(new.member_uids, 1), 0) > 1
+     and new.delivered_to @> new.member_uids
+     and new.read_by @> new.member_uids then
+    new.seen_at := now();
+  end if;
+  return new;
+end;
+$fn$;
+
+drop trigger if exists trg_messages_set_seen_at on public.messages;
+create trigger trg_messages_set_seen_at
+before insert or update of delivered_to, read_by on public.messages
+for each row execute function public.uchat_stamp_message_seen_at();
+
+-- 3. Restrict channel creation strictly to @UChat admin + allow admin delete + delete existing non-admin channels
+drop policy if exists "channels_insert_owner" on public.channels;
+create policy "channels_insert_owner" on public.channels
+  for insert to anon, authenticated
+  with check (public.uchat_uid() = owner_id and public.uchat_is_admin(public.uchat_uid()));
+
+drop policy if exists "channels_admin_delete" on public.channels;
+create policy "channels_admin_delete" on public.channels
+  for delete to anon, authenticated
+  using (public.uchat_is_admin(public.uchat_uid()));
+
+-- Immediately remove any unauthorized channel created by a non-admin user
+delete from public.channels
+where coalesce(is_official, false) = false
+  and coalesce(is_verified, false) = false
+  and not public.uchat_is_admin(owner_id);
+
+-- 4. Reliable bug/issue report submission RPC (bypasses admin-only SELECT RLS cleanly)
+create or replace function public.uchat_submit_report(
+  p_category text default 'app_feedback',
+  p_details text default '',
+  p_target_uid text default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_clean_details text := left(trim(coalesce(p_details, '')), 1000);
+  v_clean_cat text := left(coalesce(nullif(trim(coalesce(p_category, '')), ''), 'general'), 40);
+  v_clean_target text := nullif(left(trim(coalesce(p_target_uid, '')), 128), '');
+  v_id uuid;
+begin
+  if v_uid is null then
+    raise exception 'Please sign in before submitting a report.';
+  end if;
+  if v_clean_details = '' then
+    raise exception 'Please describe the issue.';
+  end if;
+
+  insert into public.reports (reporter_id, target_uid, category, details, status, created_at)
+  values (v_uid, v_clean_target, v_clean_cat, v_clean_details, 'open', now())
+  returning id into v_id;
+
+  return v_id;
+end;
+$fn$;
+
+-- 5. Admin RPC: Supabase Storage & Database usage analytics
+create or replace function public.uchat_admin_storage_stats()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $fn$
+declare
+  v_storage_bytes bigint := 0;
+  v_storage_files bigint := 0;
+  v_db_bytes bigint := 0;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select
+    coalesce(sum(coalesce((o.metadata ->> 'size')::bigint, 0)), 0),
+    count(*)
+  into v_storage_bytes, v_storage_files
+  from storage.objects o
+  where o.bucket_id = 'uchat-media';
+
+  select coalesce(pg_database_size(current_database()), 0) into v_db_bytes;
+
+  return jsonb_build_object(
+    'storage_used_bytes', v_storage_bytes,
+    'storage_file_count', v_storage_files,
+    'database_used_bytes', v_db_bytes
+  );
+end;
+$fn$;
+
+-- 6. Admin RPC: Delete a specific channel & purge all non-admin channels
+create or replace function public.uchat_admin_delete_channel(p_channel_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_deleted int := 0;
+begin
+  perform public.uchat_require_verified_admin();
+  delete from public.channel_posts where channel_id = p_channel_id;
+  delete from public.followed_channels where channel_id = p_channel_id;
+  delete from public.channels where id = p_channel_id;
+  get diagnostics v_deleted = row_count;
+  return v_deleted > 0;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_purge_non_admin_channels()
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_deleted int := 0;
+begin
+  perform public.uchat_require_verified_admin();
+  delete from public.channels
+  where coalesce(is_official, false) = false
+    and coalesce(is_verified, false) = false
+    and not public.uchat_is_admin(owner_id);
+  get diagnostics v_deleted = row_count;
+  return v_deleted;
+end;
+$fn$;
+
+-- 7. Self-delete & 7-day inactivity account deletion RPCs
+create or replace function public.uchat_delete_own_account()
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+begin
+  if v_uid is null then
+    raise exception 'Please sign in first.';
+  end if;
+  if public.uchat_is_admin(v_uid) then
+    raise exception 'The official admin account cannot be auto-deleted.';
+  end if;
+
+  delete from public.history_sync_batches where user_id = v_uid;
+  delete from public.qr_link_requests where approved_user_id = v_uid;
+  delete from public.user_sessions where user_id = v_uid;
+  delete from public.contacts where owner_id = v_uid or contact_uid = v_uid;
+  delete from public.blocked_users where owner_id = v_uid or blocked_uid = v_uid;
+  delete from public.chat_prefs where owner_id = v_uid;
+  delete from public.followed_channels where owner_id = v_uid;
+  delete from public.user_settings where user_id = v_uid;
+  delete from public.reports where reporter_id = v_uid or target_uid = v_uid;
+  delete from public.profiles where id = v_uid;
+  delete from public.user_accounts where user_id = v_uid;
+  return true;
+end;
+$fn$;
+
+create or replace function public.uchat_purge_inactive_accounts_internal(p_inactive_days int default 7)
+returns int
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $fn$
+declare
+  v_days int := greatest(1, coalesce(p_inactive_days, 7));
+  v_cutoff timestamptz := now() - make_interval(days => v_days);
+  v_uid text;
+  v_count int := 0;
+begin
+  for v_uid in
+    select p.id
+    from public.profiles p
+    where coalesce(p.is_admin, false) = false
+      and lower(coalesce(p.username_lower, '')) <> 'uchat'
+      and coalesce(p.online, false) = false
+      and greatest(
+        coalesce(p.last_seen, p.created_at),
+        coalesce(p.updated_at, p.created_at),
+        p.created_at
+      ) <= v_cutoff
+  loop
+    delete from public.history_sync_batches where user_id = v_uid;
+    delete from public.qr_link_requests where approved_user_id = v_uid;
+    delete from public.user_sessions where user_id = v_uid;
+    delete from public.contacts where owner_id = v_uid or contact_uid = v_uid;
+    delete from public.blocked_users where owner_id = v_uid or blocked_uid = v_uid;
+    delete from public.chat_prefs where owner_id = v_uid;
+    delete from public.followed_channels where owner_id = v_uid;
+    delete from public.user_settings where user_id = v_uid;
+    delete from public.reports where reporter_id = v_uid or target_uid = v_uid;
+    delete from public.profiles where id = v_uid;
+    delete from public.user_accounts where user_id = v_uid;
+    v_count := v_count + 1;
+  end loop;
+  return v_count;
+end;
+$fn$;
+
+create or replace function public.uchat_admin_purge_inactive_accounts(p_inactive_days int default 7)
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+begin
+  perform public.uchat_require_verified_admin();
+  return public.uchat_purge_inactive_accounts_internal(p_inactive_days);
+end;
+$fn$;
+
+-- 8. Server-side pruning helper for seen messages (3h photos / 12h text & voice AFTER delivered & seen)
+create or replace function public.uchat_prune_seen_messages_cron()
+returns int
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $fn$
+declare
+  v_msg record;
+  v_obj_path text;
+  v_marker text := '/storage/v1/object/public/uchat-media/';
+  v_deleted int := 0;
+begin
+  for v_msg in
+    select m.id, m.media_url, m.message_type
+    from public.messages m
+    where m.seen_at is not null
+      and coalesce(array_length(m.member_uids, 1), 0) > 1
+      and m.delivered_to @> m.member_uids
+      and m.read_by @> m.member_uids
+      and (
+        (lower(m.message_type) = 'image' and m.seen_at <= now() - interval '3 hours')
+        or (lower(m.message_type) <> 'image' and m.seen_at <= now() - interval '12 hours')
+      )
+    limit 200
+  loop
+    if v_msg.media_url is not null and position(v_marker in v_msg.media_url) > 0 then
+      v_obj_path := substring(v_msg.media_url from position(v_marker in v_msg.media_url) + length(v_marker));
+      if v_obj_path <> '' then
+        delete from storage.objects where bucket_id = 'uchat-media' and name = v_obj_path;
+      end if;
+    end if;
+    delete from public.messages where id = v_msg.id;
+    v_deleted := v_deleted + 1;
+  end loop;
+  return v_deleted;
+end;
+$fn$;
+
+-- Schedule automatic pg_cron jobs if pg_cron extension is available on the Supabase project
+do $cron$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule(
+      'uchat_prune_seen_messages_3h_12h',
+      '*/15 * * * *',
+      $$select public.uchat_prune_seen_messages_cron();$$
+    );
+    perform cron.schedule(
+      'uchat_purge_inactive_7d_accounts',
+      '0 3 * * *',
+      $$select public.uchat_purge_inactive_accounts_internal(7);$$
+    );
+  end if;
+exception when others then
+  null;
+end $cron$;
+
+grant execute on function public.uchat_submit_report(text, text, text) to anon, authenticated;
+grant execute on function public.uchat_admin_storage_stats() to anon, authenticated;
+grant execute on function public.uchat_admin_delete_channel(uuid) to anon, authenticated;
+grant execute on function public.uchat_admin_purge_non_admin_channels() to anon, authenticated;
+grant execute on function public.uchat_delete_own_account() to anon, authenticated;
+grant execute on function public.uchat_admin_purge_inactive_accounts(int) to anon, authenticated;
+
 notify pgrst, 'reload schema';

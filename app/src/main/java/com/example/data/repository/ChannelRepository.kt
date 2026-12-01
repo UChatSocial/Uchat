@@ -76,46 +76,7 @@ class ChannelRepository(
         ownerName: String,
         avatarBase64: String?
     ): Result<String> {
-        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val cleanName = name.trim().take(80)
-        if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("Channel name is required."))
-        return try {
-            val storedAvatar = supabase.uploadBase64ToStorageOrFallback(
-                ownerUid = uid,
-                folder = "channels",
-                mediaValue = avatarBase64,
-                extension = "jpg",
-                contentType = "image/jpeg"
-            )
-            val now = nowIso()
-            val channelPayload = JSONObject().apply {
-                put("name", cleanName)
-                put("description", description.trim().take(300))
-                put("owner_id", uid)
-                put("owner_name", ownerName.trim().take(60).ifBlank { "UChat Creator" })
-                if (!storedAvatar.isNullOrBlank()) put("avatar_url", storedAvatar)
-                put("follower_count", 1L)
-                put("discoverable", true)
-                put("last_post_text", "")
-                put("updated_at", now)
-            }
-            val created = supabase.restPost("channels", channelPayload)
-            val channelId = if (created.length() > 0) created.getJSONObject(0).optString("id", "") else ""
-            if (channelId.isBlank()) {
-                return Result.failure(IllegalStateException("Failed to create channel."))
-            }
-            val followPayload = JSONObject().apply {
-                put("owner_id", uid)
-                put("channel_id", channelId)
-                put("channel_name", cleanName)
-            }
-            supabase.restPost("followed_channels", followPayload, upsert = true, onConflict = "owner_id,channel_id")
-            Result.success(channelId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        return Result.failure(IllegalStateException("Only the official @UChat Admin can create channels."))
     }
 
     suspend fun updateChannelAvatar(

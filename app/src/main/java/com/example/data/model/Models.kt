@@ -74,6 +74,7 @@ data class UserProfile(
     val discoverable: Boolean = true,
     val isAdmin: Boolean = false,
     val isBlocked: Boolean = false,
+    val e2eePublicKey: String? = null,
     val createdAt: AppTimestamp? = null,
     val updatedAt: AppTimestamp? = null
 ) {
@@ -228,6 +229,7 @@ data class ChatMessage(
     val reactions: Map<String, String> = emptyMap(),
     val syncStatus: String = "sent",
     val mediaClearedLocally: Boolean = false,
+    val seenAt: AppTimestamp? = null,
     val createdAt: AppTimestamp? = null,
     val updatedAt: AppTimestamp? = null
 )
@@ -397,8 +399,13 @@ data class AdminDashboardStats(
     val deactiveUsers: Long = 0L,
     val blockedUsers: Long = 0L,
     val officialChannels: Long = 0L,
+    val nonAdminChannels: Long = 0L,
     val openReports: Long = 0L,
-    val totalReports: Long = 0L
+    val totalReports: Long = 0L,
+    val storageUsedBytes: Long = 0L,
+    val storageFileCount: Long = 0L,
+    val databaseUsedBytes: Long = 0L,
+    val inactiveOver7Days: Long = 0L
 )
 
 data class AdminReportRecord(

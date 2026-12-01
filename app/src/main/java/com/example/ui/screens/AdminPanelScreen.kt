@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Group
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Group
@@ -62,6 +64,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -298,14 +301,19 @@ fun AdminPanelScreen(
             when (selectedTab) {
                 AdminTab.DASHBOARD -> AdminDashboardPage(
                     statsState = statsState,
+                    busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
-                    onNavigateTab = { selectedTab = it }
+                    onNavigateTab = { selectedTab = it },
+                    onPurgeInactiveAccounts = { viewModel.adminPurgeInactiveAccounts(7) },
+                    onPurgeNonAdminChannels = { viewModel.adminPurgeNonAdminChannels() }
                 )
                 AdminTab.SERVICE_CHANNELS -> AdminServiceChannelsPage(
                     channelsState = channelsState,
                     adminUid = viewModel.currentUserId,
+                    busy = busy,
                     onCreateOfficialChannel = { showCreateServiceChannelSheet = true },
-                    onOpenChannel = onOpenChannelInApp
+                    onOpenChannel = onOpenChannelInApp,
+                    onDeleteChannel = { ch -> viewModel.adminDeleteChannel(ch) }
                 )
                 AdminTab.ALL_MEMBERS -> AdminAllMembersPage(
                     membersState = membersState,
@@ -352,8 +360,11 @@ fun AdminPanelScreen(
 @Composable
 private fun AdminDashboardPage(
     statsState: UiState<AdminDashboardStats>,
+    busy: Boolean,
     onRetry: () -> Unit,
-    onNavigateTab: (AdminTab) -> Unit
+    onNavigateTab: (AdminTab) -> Unit,
+    onPurgeInactiveAccounts: () -> Unit,
+    onPurgeNonAdminChannels: () -> Unit
 ) {
     when (statsState) {
         is UiState.Loading -> {
@@ -476,7 +487,96 @@ private fun AdminDashboardPage(
                     }
                 }
 
-                // Quick Navigation Summary Card
+                // Supabase Storage Used Analytics Card
+                item {
+                    val storageLimitBytes = 1024L * 1024L * 1024L // 1 GB Supabase Storage quota
+                    val storageRatio = (s.storageUsedBytes.toFloat() / storageLimitBytes.toFloat()).coerceIn(0f, 1f)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                            .testTag("admin_supabase_storage_card")
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = Color(0xFF00BFA5).copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudQueue,
+                                            contentDescription = null,
+                                            tint = Color(0xFF00BFA5),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Supabase Storage Used",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${s.storageFileCount} file(s) in uchat-media bucket",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = MediaUtils.formatBytes(s.storageUsedBytes),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF00BFA5)
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                progress = { storageRatio },
+                                color = if (storageRatio > 0.85f) MaterialTheme.colorScheme.error else Color(0xFF00BFA5),
+                                trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${MediaUtils.formatBytes(s.storageUsedBytes)} of 1.00 GB media quota",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (s.databaseUsedBytes > 0L) {
+                                    Text(
+                                        text = "DB: ${MediaUtils.formatBytes(s.databaseUsedBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Auto-cleanup: Photos pruned 3h after seen • Text & voice 12h after seen • Accounts deleted after 7 days inactive",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Quick Navigation & Maintenance Summary Card
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -535,6 +635,48 @@ private fun AdminDashboardPage(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onPurgeInactiveAccounts,
+                                enabled = !busy,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_purge_inactive_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.PersonOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Purge 7-Day Inactive Accounts (${s.inactiveOver7Days})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            if (s.nonAdminChannels > 0L) {
+                                Spacer(Modifier.height(10.dp))
+                                Button(
+                                    onClick = onPurgeNonAdminChannels,
+                                    enabled = !busy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_purge_non_admin_channels_btn")
+                                ) {
+                                    Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Delete ${s.nonAdminChannels} Non-Admin Channel(s)", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -602,8 +744,10 @@ private fun AdminMetricCard(
 private fun AdminServiceChannelsPage(
     channelsState: UiState<List<Channel>>,
     adminUid: String,
+    busy: Boolean,
     onCreateOfficialChannel: () -> Unit,
-    onOpenChannel: (String) -> Unit
+    onOpenChannel: (String) -> Unit,
+    onDeleteChannel: (Channel) -> Unit
 ) {
     when (channelsState) {
         is UiState.Loading -> {
@@ -617,6 +761,9 @@ private fun AdminServiceChannelsPage(
         is UiState.Success -> {
             val officialChannels = remember(channelsState.data, adminUid) {
                 channelsState.data.filter { it.isVerified || it.isOfficial }
+            }
+            val nonAdminChannels = remember(channelsState.data) {
+                channelsState.data.filter { !it.isVerified && !it.isOfficial }
             }
 
             LazyColumn(
@@ -664,6 +811,72 @@ private fun AdminServiceChannelsPage(
                                 Icon(Icons.Filled.Add, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Create Official Verified Channel", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (nonAdminChannels.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Filled.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Non-Admin Channels (${nonAdminChannels.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                nonAdminChannels.forEach { badCh ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = badCh.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Created by ${badCh.ownerName.ifBlank { badCh.ownerId }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onDeleteChannel(badCh) },
+                                            enabled = !busy,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError
+                                            ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("admin_delete_non_admin_ch_${badCh.id}")
+                                        ) {
+                                            Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Delete")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

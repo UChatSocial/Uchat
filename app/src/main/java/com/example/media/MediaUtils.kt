@@ -72,6 +72,100 @@ object MediaUtils {
         }
     }
 
+    /**
+     * Reads the original image bytes from a content Uri with ZERO quality loss whenever the file
+     * fits within the upload budget (7.5 MB). Only very large files (> 7.5 MB) are gently encoded
+     * at high JPEG quality (95% -> 86%) while preserving high resolution up to 2560px.
+     */
+    suspend fun readFullQualityImageAsBase64(
+        context: Context,
+        uri: Uri,
+        maxRawBytes: Int = 7_500_000
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                var overflow = false
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxRawBytes) {
+                        overflow = true
+                        break
+                    }
+                    baos.write(buf, 0, read)
+                }
+                if (overflow) null else baos.toByteArray()
+            }
+            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                // Verify it's a decodable image before sending raw original bytes untouched
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    return@withContext Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                }
+            }
+            // Fallback for oversized (>7.5 MB) or exotic formats: preserve high quality up to 2560px
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            var sampleSize = 1
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            while (longest / sampleSize > 2560 * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@withContext null
+            compressBitmapHighQualityInternal(rawBitmap, maxDimension = 2560, maxRawBytes = maxRawBytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun bitmapToFullQualityBase64(
+        bitmap: Bitmap,
+        maxRawBytes: Int = 7_500_000
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            compressBitmapHighQualityInternal(bitmap, maxDimension = 2560, maxRawBytes = maxRawBytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun compressBitmapHighQualityInternal(
+        source: Bitmap,
+        maxDimension: Int,
+        maxRawBytes: Int
+    ): String? {
+        val ratio = maxDimension.toFloat() / max(source.width, source.height).coerceAtLeast(1)
+        val scaled = if (ratio < 1f) {
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * ratio).toInt().coerceAtLeast(1),
+                (source.height * ratio).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            source
+        }
+        var quality = 96
+        val baos = ByteArrayOutputStream()
+        do {
+            baos.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            quality -= 6
+        } while (baos.size() > maxRawBytes && quality >= 70)
+        val out = baos.toByteArray()
+        return if (out.size <= maxRawBytes) Base64.encodeToString(out, Base64.NO_WRAP) else null
+    }
+
     private fun compressBitmapInternal(
         source: Bitmap,
         maxDimension: Int,
@@ -151,6 +245,8 @@ object MediaUtils {
         val kb = bytes / 1024.0
         if (kb < 1024.0) return String.format("%.1f KB", kb)
         val mb = kb / 1024.0
-        return String.format("%.2f MB", mb)
+        if (mb < 1024.0) return String.format("%.2f MB", mb)
+        val gb = mb / 1024.0
+        return String.format("%.2f GB", gb)
     }
 }

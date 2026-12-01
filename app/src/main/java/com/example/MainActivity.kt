@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
         UChatUiPreferences.init(this)
         AppLockManager.init(this)
         AppLanguageManager.init(this)
+        com.example.data.security.E2eeCryptoManager.init(this)
         NotificationHelper.ensureChannels(this)
         captureIncomingIntent(intent)
         setContent {
@@ -494,7 +495,7 @@ private fun AuthenticatedUChatApp(
                 UChatViewModel(
                     currentUserId = currentUserId,
                     profileRepo = ProfileRepository(supabase, localCache),
-                    chatRepo = ChatRepository(supabase, localCache, localDatabase, localMediaStore),
+                    chatRepo = ChatRepository(supabase, localCache, localDatabase, localMediaStore, context.applicationContext),
                     channelRepo = ChannelRepository(supabase, localCache),
                     callRepo = CallRepository(supabase, localCache),
                     linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase),
@@ -577,8 +578,24 @@ private fun AuthenticatedUChatApp(
         }
     }
 
-    // Start background push notification service, request Android 13+ notification permission, and check updates
+    var inactivityCheckPassed by remember(currentUserId) { mutableStateOf(false) }
+
+    // Enforce 7-day inactivity auto-deletion BEFORE updating online presence, then publish E2EE key & start services
     LaunchedEffect(currentUserId) {
+        val deletedForInactivity = viewModel.checkSevenDayInactivityDeletion()
+        if (deletedForInactivity) {
+            android.widget.Toast.makeText(
+                context,
+                "Your UChat account was deleted after 7 days of inactivity.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            onSignOutCurrentAccount {
+                viewModel.clearUserLocalCache()
+            }
+            return@LaunchedEffect
+        }
+        inactivityCheckPassed = true
+        viewModel.publishMyE2eePublicKey()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !NotificationHelper.hasNotificationPermission(context)
         ) {
@@ -646,19 +663,23 @@ private fun AuthenticatedUChatApp(
     }
 
     // Keep visibility and Supabase presence synced with lifecycle
-    DisposableEffect(lifecycleOwner, currentUserId) {
+    DisposableEffect(lifecycleOwner, currentUserId, inactivityCheckPassed) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     UChatAppVisibility.isForeground = true
-                    viewModel.setPresenceOnline(true)
+                    if (inactivityCheckPassed) {
+                        viewModel.setPresenceOnline(true)
+                    }
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.resumePendingInstallIfPermitted()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     UChatAppVisibility.isForeground = false
-                    viewModel.setPresenceOnline(false)
+                    if (inactivityCheckPassed) {
+                        viewModel.setPresenceOnline(false)
+                    }
                 }
                 else -> Unit
             }
@@ -675,7 +696,8 @@ private fun AuthenticatedUChatApp(
     }
 
     // Periodic foreground heartbeat so stale sessions flip to offline automatically
-    LaunchedEffect(lifecycleOwner, currentUserId) {
+    LaunchedEffect(lifecycleOwner, currentUserId, inactivityCheckPassed) {
+        if (!inactivityCheckPassed) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 viewModel.setPresenceOnline(true)

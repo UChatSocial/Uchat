@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -346,12 +347,12 @@ fun ChatDetailScreen(
                     viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
                     return@launch
                 }
-                val base64 = MediaUtils.compressUriToBase64(context, uri, maxDimension = 760, maxBase64Chars = 250_000)
+                val base64 = MediaUtils.readFullQualityImageAsBase64(context, uri)
                 if (base64 != null) {
                     viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
                     replyTarget = null
                 } else {
-                    viewModel.showStatus("Image could not be compressed under 300KB limit.")
+                    viewModel.showStatus("Photo exceeds the 8 MB upload limit or could not be read.")
                 }
             }
         }
@@ -360,7 +361,7 @@ fun ChatDetailScreen(
     val cameraPreviewLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
         if (bmp != null) {
             scope.launch {
-                val base64 = MediaUtils.compressBitmapToBase64(bmp, maxDimension = 760, maxBase64Chars = 250_000)
+                val base64 = MediaUtils.bitmapToFullQualityBase64(bmp)
                 if (base64 != null) {
                     viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
                     replyTarget = null
@@ -404,7 +405,7 @@ fun ChatDetailScreen(
                     return@launch
                 }
                 if (classified == "image") {
-                    val base64 = MediaUtils.compressUriToBase64(context, uri, maxDimension = 760, maxBase64Chars = 250_000)
+                    val base64 = MediaUtils.readFullQualityImageAsBase64(context, uri)
                     if (base64 != null) {
                         viewModel.sendMessage(
                             conversation = conversation,
@@ -416,7 +417,7 @@ fun ChatDetailScreen(
                         )
                         replyTarget = null
                     } else {
-                        viewModel.showStatus("Image could not be compressed under limit.")
+                        viewModel.showStatus("Photo exceeds the 8 MB upload limit or could not be read.")
                     }
                 } else {
                     val encoded = withContext(Dispatchers.Default) {
@@ -586,13 +587,25 @@ fun ChatDetailScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = liveChatTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = liveChatTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (!isSelfChat && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = "End-to-end encrypted",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                                 val subtitle = when {
                                     isSelfChat -> "Message yourself • Synced across devices"
                                     !conversation.typingUid.isNullOrBlank() && conversation.typingUid != myUid -> "typing..."

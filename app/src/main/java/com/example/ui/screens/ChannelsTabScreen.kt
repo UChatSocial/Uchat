@@ -199,7 +199,8 @@ fun ChannelsTabScreen(
                     val q = searchQuery.trim().lowercase()
                     val filtered = remember(state.data, q) {
                         state.data.filter { ch ->
-                            q.isBlank() || ch.name.lowercase().contains(q) || ch.description.lowercase().contains(q)
+                            (ch.isOfficial || ch.isVerified) &&
+                                (q.isBlank() || ch.name.lowercase().contains(q) || ch.description.lowercase().contains(q))
                         }
                     }
                     val following = filtered.filter { it.id in followedIds }

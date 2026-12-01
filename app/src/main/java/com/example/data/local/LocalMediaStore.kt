@@ -186,7 +186,8 @@ class LocalMediaStore(
     suspend fun ensureMediaCachedLocally(
         ownerUid: String,
         entity: MessageEntity,
-        forceRedownload: Boolean = false
+        forceRedownload: Boolean = false,
+        decryptTransform: ((ByteArray) -> ByteArray?)? = null
     ): String? = withContext(Dispatchers.IO) {
         if (!isMediaMessageType(entity.messageType) || entity.deleted) return@withContext null
         if (entity.mediaClearedLocally && !forceRedownload) return@withContext null
@@ -215,8 +216,8 @@ class LocalMediaStore(
             }
         }
 
-        // 3. Download remote bytes (or decode legacy inline base64) and persist atomically
-        val bytes = try {
+        // 3. Download remote bytes (or decode legacy inline base64), decrypt if E2EE, and persist atomically
+        val rawBytes = try {
             if (remote.startsWith("https://") || remote.startsWith("http://")) {
                 supabase.downloadBytes(remote)
             } else {
@@ -226,6 +227,12 @@ class LocalMediaStore(
             Log.w(MEDIA_STORE_TAG, "Media download/decode skipped: ${e.message}")
             null
         } ?: return@withContext null
+
+        val bytes = if (decryptTransform != null) {
+            decryptTransform(rawBytes) ?: return@withContext null
+        } else {
+            rawBytes
+        }
 
         if (bytes.isEmpty()) return@withContext null
         if (isImage) {

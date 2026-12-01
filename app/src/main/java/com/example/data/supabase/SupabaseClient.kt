@@ -373,11 +373,13 @@ class SupabaseClient(
         table: String,
         body: JSONObject,
         upsert: Boolean = false,
-        onConflict: String? = null
+        onConflict: String? = null,
+        returnRepresentation: Boolean = true
     ): JSONArray {
         val params = if (!onConflict.isNullOrBlank()) listOf("on_conflict" to onConflict) else emptyList()
         val url = buildRestUrl(table, params)
-        val prefer = if (upsert) "resolution=merge-duplicates,return=representation" else "return=representation"
+        val returnMode = if (returnRepresentation) "return=representation" else "return=minimal"
+        val prefer = if (upsert) "resolution=merge-duplicates,$returnMode" else returnMode
         val jsonBody = body.toString()
         val (code, text) = executeAuthedRequest { token ->
             Request.Builder()
@@ -523,6 +525,104 @@ class SupabaseClient(
             Log.w(SB_TAG, "Media download failed: ${e.message}")
             null
         }
+    }
+
+    suspend fun uploadBytesToStorage(
+        ownerUid: String,
+        folder: String,
+        bytes: ByteArray,
+        extension: String,
+        contentType: String
+    ): String? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext null
+        try {
+            SupabaseConfig.requireConfigured()
+            val token = auth.currentSessionToken() ?: return@withContext null
+            val safeOwner = ownerUid.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "user" }
+            val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "files" }
+            val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "bin" }
+            val objectPath = "$safeOwner/$safeFolder/${UUID.randomUUID()}.$safeExt"
+            val uploadUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath"
+            val req = Request.Builder()
+                .url(uploadUrl)
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("x-uchat-token", token)
+                .addHeader("x-upsert", "true")
+                .addHeader("Content-Type", contentType)
+                .post(bytes.toRequestBody(contentType.toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    "${SupabaseConfig.baseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
+                } else {
+                    Log.w(SB_TAG, "Supabase Storage binary upload failed (HTTP ${resp.code})")
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(SB_TAG, "Supabase Storage binary upload warning: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Walks the Supabase Storage media bucket via the Storage List API to compute real
+     * total storage bytes and file count as a fallback when SQL storage stats RPC isn't deployed.
+     */
+    suspend fun listBucketStorageUsage(): Pair<Long, Long> = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured) return@withContext 0L to 0L
+        val token = auth.currentSessionToken() ?: return@withContext 0L to 0L
+        var totalBytes = 0L
+        var totalFiles = 0L
+        var apiCalls = 0
+        val maxApiCalls = 80
+
+        fun walkPrefix(prefix: String, depth: Int) {
+            if (depth > 3 || apiCalls >= maxApiCalls) return
+            apiCalls++
+            val listUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/list/$MEDIA_BUCKET"
+            val body = JSONObject().apply {
+                put("prefix", prefix)
+                put("limit", 1000)
+                put("offset", 0)
+            }
+            val req = Request.Builder()
+                .url(listUrl)
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("x-uchat-token", token)
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON_TYPE))
+                .build()
+            runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return
+                    val raw = resp.body?.string().orEmpty()
+                    if (raw.isBlank()) return
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim()
+                        if (name.isBlank() || name == ".emptyFolderPlaceholder") continue
+                        val idVal = optNullableString(obj, "id")
+                        val meta = obj.optJSONObject("metadata")
+                        if (idVal == null && meta == null) {
+                            // Virtual folder prefix -> recurse
+                            val nextPrefix = if (prefix.isBlank()) name else "$prefix/$name"
+                            walkPrefix(nextPrefix, depth + 1)
+                        } else {
+                            val size = meta?.optLong("size", 0L) ?: 0L
+                            totalBytes += size.coerceAtLeast(0L)
+                            totalFiles += 1L
+                        }
+                    }
+                }
+            }
+        }
+
+        walkPrefix("", 0)
+        totalBytes to totalFiles
     }
 
     suspend fun deleteStorageObjectByPublicUrl(publicUrl: String?): Boolean = withContext(Dispatchers.IO) {
