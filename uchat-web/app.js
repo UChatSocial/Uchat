@@ -22,6 +22,10 @@
   let activeConversationId = null;
   let messagesByConv = new Map();
   let profilesById = new Map();
+  let chatPrefsByConv = new Map();
+  let unreadCountsByConv = new Map();
+  let lastNotifiedMsgIds = new Set();
+  let unreadBaselineReady = false;
 
   // DOM refs
   const setupScreen = document.getElementById("setup-screen");
@@ -92,37 +96,57 @@
     return "";
   }
 
-  function isServiceProfile(uid, profile) {
-    return uid === SERVICE_NOTIFICATION_UID || Boolean(profile?.is_service_account);
+  function getPeerUsernameHint(uid, profile, conv) {
+    const raw = profile?.username_lower || profile?.username || (conv?.member_usernames || {})[uid] || "";
+    return String(raw).trim().replace(/^@+/, "").toLowerCase();
   }
 
-  function isAdminProfile(profile) {
-    if (!profile) return false;
-    const uname = String(profile.username_lower || profile.username || "").toLowerCase();
-    return Boolean(profile.is_admin) || uname === "uchat";
+  function getPeerNameHint(uid, profile, conv) {
+    const raw = profile?.display_name || (conv?.member_names || {})[uid] || "";
+    return String(raw).trim().toLowerCase();
   }
 
-  function isAffiliateProfile(profile) {
-    return Boolean(profile?.is_affiliate);
+  function isServiceProfile(uid, profile, conv) {
+    if (uid === SERVICE_NOTIFICATION_UID) return true;
+    if (Boolean(profile?.is_service_account)) return true;
+    const uname = getPeerUsernameHint(uid, profile, conv);
+    const name = getPeerNameHint(uid, profile, conv);
+    return uname === "uchat_service" || uname === "service_notification" || name === "service notification";
   }
 
-  function hasVerifiedBadge(uid, profile) {
-    return isServiceProfile(uid, profile) || isAdminProfile(profile) || isAffiliateProfile(profile);
+  function isAdminProfile(uid, profile, conv) {
+    if (Boolean(profile?.is_admin)) return true;
+    const uname = getPeerUsernameHint(uid, profile, conv);
+    return uname === "uchat";
   }
 
-  function hidesPresenceAndCalls(uid, profile) {
-    return isServiceProfile(uid, profile) || isAdminProfile(profile) || isAffiliateProfile(profile);
+  function isAffiliateProfile(uid, profile, conv) {
+    if (Boolean(profile?.is_affiliate)) return true;
+    const uname = getPeerUsernameHint(uid, profile, conv);
+    const name = getPeerNameHint(uid, profile, conv);
+    return uname === "uchat_affiliate" || uname === "uchataffiliate" || name === "uchat affiliate";
   }
 
-  function blocksRepliesFromOthers(uid, profile) {
-    if (isServiceProfile(uid, profile)) return true;
-    return Boolean(profile?.no_one_can_reply) && (isAdminProfile(profile) || isAffiliateProfile(profile));
+  function hasVerifiedBadge(uid, profile, conv) {
+    return isServiceProfile(uid, profile, conv) || isAdminProfile(uid, profile, conv) || isAffiliateProfile(uid, profile, conv);
+  }
+
+  function hidesPresenceAndCalls(uid, profile, conv) {
+    return isServiceProfile(uid, profile, conv) || isAdminProfile(uid, profile, conv) || isAffiliateProfile(uid, profile, conv);
+  }
+
+  function blocksRepliesFromOthers(uid, profile, conv) {
+    if (isServiceProfile(uid, profile, conv)) return true;
+    if (isAdminProfile(uid, profile, conv) || isAffiliateProfile(uid, profile, conv)) return true;
+    return Boolean(profile?.no_one_can_reply);
   }
 
   function createVerifiedBadgeSvg() {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
     svg.setAttribute("class", "verified-badge");
     svg.setAttribute("aria-label", "Verified account");
     svg.setAttribute("role", "img");
@@ -137,6 +161,35 @@
     check.setAttribute("d", "M10.54 16.2L6.8 12.46l1.41-1.42 2.33 2.33 5.25-5.25 1.42 1.41-6.67 6.67z");
     svg.appendChild(circle);
     svg.appendChild(check);
+    return svg;
+  }
+
+  function createUChatLogoSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 48 48");
+    svg.setAttribute("width", "24");
+    svg.setAttribute("height", "24");
+    svg.setAttribute("class", "uchat-logo-svg");
+    svg.setAttribute("aria-label", "UChat official logo");
+    svg.setAttribute("role", "img");
+
+    const bubble = document.createElementNS(ns, "path");
+    bubble.setAttribute("fill", "#25D366");
+    bubble.setAttribute(
+      "d",
+      "M24 5C13.5 5 5 12.9 5 22.6c0 4.2 1.6 8.1 4.3 11.1L7 43l9.7-2.8c2.3.7 4.7 1.1 7.3 1.1 10.5 0 19-7.9 19-17.7C43 12.9 34.5 5 24 5z"
+    );
+
+    const uMark = document.createElementNS(ns, "path");
+    uMark.setAttribute("fill", "#041A0E");
+    uMark.setAttribute(
+      "d",
+      "M16.5 14.5h4.2v10.2c0 2.5 1.4 3.9 3.3 3.9s3.3-1.4 3.3-3.9V14.5h4.2v10.4c0 4.7-3.1 7.6-7.5 7.6s-7.5-2.9-7.5-7.6V14.5z"
+    );
+
+    svg.appendChild(bubble);
+    svg.appendChild(uMark);
     return svg;
   }
 
@@ -156,7 +209,7 @@
     el.classList.toggle("service-avatar", Boolean(isService));
     const initial = String(name || "U").trim().slice(0, 1).toUpperCase() || "U";
     if (isService) {
-      el.textContent = "U";
+      el.appendChild(createUChatLogoSvg());
       return;
     }
     const src = normalizeAvatarSrc(avatarUrl);
@@ -624,6 +677,11 @@
     conversations = [];
     messagesByConv.clear();
     profilesById.clear();
+    chatPrefsByConv.clear();
+    unreadCountsByConv.clear();
+    lastNotifiedMsgIds.clear();
+    unreadBaselineReady = false;
+    document.title = "UChat Web";
     startQrSession();
   }
 
@@ -675,7 +733,7 @@
     }
     const peer = getDirectPeerId(conv);
     const profile = peer ? profilesById.get(peer) : null;
-    if (isServiceProfile(peer, profile)) {
+    if (isServiceProfile(peer, profile, conv)) {
       return { name: "Service Notification", avatarUrl: "", isService: true };
     }
     const allowPhoto = profile ? profile.show_profile_photo !== false : true;
@@ -694,7 +752,8 @@
     const avatarUrl = me?.avatar_url || activeSession.avatar_url || "";
     renderAvatar(meAvatarEl, { name: displayName, avatarUrl, isService: false });
     meNameEl.classList.add("title-with-badge");
-    renderNameWithBadge(meNameEl, displayName, hasVerifiedBadge(activeSession.user_id, me));
+    const meVerified = hasVerifiedBadge(activeSession.user_id, me || { username }, null);
+    renderNameWithBadge(meNameEl, displayName, meVerified);
     meUsernameEl.textContent = username ? `@${username.replace(/^@+/, "")}` : "";
   }
 
@@ -706,10 +765,10 @@
     const peerUid = getDirectPeerId(conv);
     const peerProfile = peerUid ? profilesById.get(peerUid) : null;
     const isSelf = isSelfConv(conv);
-    const isService = !isSelf && conv.kind === "direct" && isServiceProfile(peerUid, peerProfile);
+    const isService = !isSelf && conv.kind === "direct" && isServiceProfile(peerUid, peerProfile, conv);
     const isOfficial = !isSelf && !isService && conv.kind === "direct" &&
-      (isAffiliateProfile(peerProfile) || isAdminProfile(peerProfile));
-    const verified = !isSelf && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile);
+      (isAffiliateProfile(peerUid, peerProfile, conv) || isAdminProfile(peerUid, peerProfile, conv));
+    const verified = !isSelf && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile, conv);
 
     renderAvatar(peerAvatarEl, convAvatarMeta(conv));
     renderNameWithBadge(peerTitleEl, title, verified);
@@ -722,7 +781,7 @@
       peerSubtitleEl.textContent = convPeerHandle(conv);
     } else if (isSelf) {
       peerSubtitleEl.textContent = "Message yourself • Synced across devices";
-    } else if (peerProfile && !hidesPresenceAndCalls(peerUid, peerProfile)) {
+    } else if (peerProfile && !hidesPresenceAndCalls(peerUid, peerProfile, conv)) {
       if (peerProfile.online && peerProfile.show_online !== false) {
         peerSubtitleEl.textContent = "Online";
       } else if (peerProfile.show_last_seen !== false && peerProfile.last_seen) {
@@ -735,15 +794,18 @@
       peerSubtitleEl.textContent = convPeerHandle(conv) || "UChat";
     }
 
-    const readOnly = !isSelf && conv.kind === "direct" && blocksRepliesFromOthers(peerUid, peerProfile);
+    const readOnly = !isSelf && conv.kind === "direct" && blocksRepliesFromOthers(peerUid, peerProfile, conv);
     if (readOnly) {
       composerForm.classList.add("hidden");
+      messageInput.disabled = true;
+      messageInput.value = "";
       readonlyBannerEl.classList.remove("hidden");
       readonlyBannerEl.textContent = isService
         ? "Official UChat notification — replies are disabled"
-        : "You cannot reply to this account";
+        : "Replies are disabled for this official account";
     } else {
       readonlyBannerEl.classList.add("hidden");
+      messageInput.disabled = false;
       composerForm.classList.remove("hidden");
     }
   }
@@ -762,15 +824,21 @@
     const ids = Array.from(idSet).slice(0, 200);
     if (!ids.length) return;
     try {
-      for (let i = 0; i < ids.length; i += 50) {
-        const batch = ids.slice(i, i + 50);
-        const rows = await rest(
-          `profiles?select=id,username,username_lower,display_name,avatar_url,online,last_seen,show_online,show_last_seen,show_profile_photo,is_admin,is_affiliate,is_service_account,no_one_can_reply&id=${encodeURIComponent(`in.(${batch.join(",")})`)}`
-        );
+      for (let i = 0; i < ids.length; i += 40) {
+        const batch = ids.slice(i, i + 40);
+        const inClause = `in.(${batch.map((id) => encodeURIComponent(id)).join(",")})`;
+        const rows = await rest(`profiles?select=*&id=${inClause}`);
         if (Array.isArray(rows)) {
           rows.forEach((p) => {
             if (p?.id) profilesById.set(p.id, p);
           });
+        }
+      }
+      // Fallback: ensure own profile is always loaded even if batch failed
+      if (activeSession.user_id && !profilesById.has(activeSession.user_id)) {
+        const meRows = await rest(`profiles?select=*&id=eq.${encodeURIComponent(activeSession.user_id)}&limit=1`);
+        if (Array.isArray(meRows) && meRows[0]?.id) {
+          profilesById.set(meRows[0].id, meRows[0]);
         }
       }
       updateMeHeader();
@@ -778,6 +846,150 @@
       updateActiveChatHeader();
       if (activeConversationId) renderMessages(activeConversationId);
     } catch (_) {}
+  }
+
+  function updateDocumentUnreadTitle() {
+    let total = 0;
+    unreadCountsByConv.forEach((cnt) => {
+      if (cnt > 0) total += cnt;
+    });
+    document.title = total > 0 ? `(${total > 99 ? "99+" : total}) UChat Web` : "UChat Web";
+  }
+
+  function maybeShowWebNotification(msg, conv) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    if (!document.hidden && msg.conversation_id === activeConversationId) return;
+    const senderProfile = profilesById.get(msg.sender_id);
+    const title = conv ? convTitle(conv) : (senderProfile?.display_name || msg.sender_name || "UChat");
+    const body = msg.text || (msg.message_type && msg.message_type !== "text" ? `[${msg.message_type}]` : "New message");
+    try {
+      const notif = new Notification(title, {
+        body: body.slice(0, 140),
+        tag: `uchat_conv_${msg.conversation_id}`
+      });
+      notif.onclick = () => {
+        window.focus();
+        if (msg.conversation_id) selectConversation(msg.conversation_id);
+        notif.close();
+      };
+    } catch (_) {}
+  }
+
+  async function refreshUnreadCounts() {
+    if (!activeSession) return;
+    const uid = activeSession.user_id;
+    try {
+      const [prefRows, recentIncoming] = await Promise.all([
+        rest(`chat_prefs?owner_id=eq.${encodeURIComponent(uid)}`).catch(() => []),
+        rest(
+          `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,read_by,deleted,created_at&member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&sender_id=neq.${encodeURIComponent(uid)}&deleted=eq.false&order=created_at.desc&limit=200`
+        ).catch(() => [])
+      ]);
+
+      chatPrefsByConv.clear();
+      if (Array.isArray(prefRows)) {
+        prefRows.forEach((p) => {
+          if (p?.conversation_id) chatPrefsByConv.set(p.conversation_id, p);
+        });
+      }
+
+      const computedCounts = new Map();
+      const convById = new Map(conversations.map((c) => [c.id, c]));
+
+      if (Array.isArray(recentIncoming)) {
+        // Process oldest-to-newest for notifications
+        const chronological = recentIncoming.slice().reverse();
+        chronological.forEach((m) => {
+          if (!m?.id || !m.conversation_id) return;
+          const readBy = Array.isArray(m.read_by) ? m.read_by : [];
+          const isReadByMe = readBy.includes(uid);
+          const pref = chatPrefsByConv.get(m.conversation_id);
+          const prefUpdatedMs = pref?.updated_at ? new Date(pref.updated_at).getTime() : 0;
+          const msgMs = m.created_at ? new Date(m.created_at).getTime() : 0;
+          const markedReadAfterMsg = pref && Number(pref.unread_count || 0) === 0 && prefUpdatedMs > 0 && msgMs <= prefUpdatedMs;
+
+          if (!isReadByMe && !markedReadAfterMsg && m.conversation_id !== activeConversationId) {
+            computedCounts.set(m.conversation_id, (computedCounts.get(m.conversation_id) || 0) + 1);
+            if (unreadBaselineReady && !lastNotifiedMsgIds.has(m.id)) {
+              maybeShowWebNotification(m, convById.get(m.conversation_id));
+            }
+          }
+          lastNotifiedMsgIds.add(m.id);
+        });
+        if (lastNotifiedMsgIds.size > 400) {
+          const keep = Array.from(lastNotifiedMsgIds).slice(-250);
+          lastNotifiedMsgIds = new Set(keep);
+        }
+        unreadBaselineReady = true;
+      }
+
+      unreadCountsByConv.clear();
+      conversations.forEach((c) => {
+        if (c.id === activeConversationId) {
+          unreadCountsByConv.set(c.id, 0);
+          return;
+        }
+        const prefCount = Number(chatPrefsByConv.get(c.id)?.unread_count || 0);
+        const computed = computedCounts.get(c.id) || 0;
+        unreadCountsByConv.set(c.id, Math.max(prefCount, computed));
+      });
+
+      updateDocumentUnreadTitle();
+      renderConversations();
+    } catch (_) {}
+  }
+
+  async function markConversationReadOnWeb(convId) {
+    if (!activeSession || !convId) return;
+    const uid = activeSession.user_id;
+    unreadCountsByConv.set(convId, 0);
+    const nowIso = new Date().toISOString();
+    const existingPref = chatPrefsByConv.get(convId) || {};
+    chatPrefsByConv.set(convId, { ...existingPref, conversation_id: convId, unread_count: 0, updated_at: nowIso });
+    updateDocumentUnreadTitle();
+    renderConversations();
+
+    try {
+      await rest("chat_prefs?on_conflict=owner_id,conversation_id", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
+        body: JSON.stringify({
+          owner_id: uid,
+          conversation_id: convId,
+          unread_count: 0,
+          hidden: false,
+          updated_at: nowIso
+        })
+      });
+    } catch (_) {}
+
+    // Also mark unread messages in this conversation as read_by me
+    try {
+      const list = messagesByConv.get(convId) || [];
+      const unreadMsgs = list.filter((m) => m.sender_id !== uid && !(Array.isArray(m.read_by) && m.read_by.includes(uid))).slice(-20);
+      for (const m of unreadMsgs) {
+        const nextRead = Array.from(new Set([...(Array.isArray(m.read_by) ? m.read_by : []), uid]));
+        const nextDelivered = Array.from(new Set([...(Array.isArray(m.delivered_to) ? m.delivered_to : []), uid]));
+        m.read_by = nextRead;
+        m.delivered_to = nextDelivered;
+        await rest(`messages?id=eq.${encodeURIComponent(m.id)}&conversation_id=eq.${encodeURIComponent(convId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ read_by: nextRead, delivered_to: nextDelivered, updated_at: nowIso })
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function formatConvTime(isoStr) {
+    if (!isoStr) return "";
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return "";
+    const now = new Date();
+    const sameDay = dt.toDateString() === now.toDateString();
+    return sameDay
+      ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : dt.toLocaleDateString([], { day: "2-digit", month: "short" });
   }
 
   function renderConversations() {
@@ -797,7 +1009,8 @@
       const title = convTitle(conv);
       const peerUid = getDirectPeerId(conv);
       const peerProfile = peerUid ? profilesById.get(peerUid) : null;
-      const verified = !isSelfConv(conv) && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile);
+      const verified = !isSelfConv(conv) && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile, conv);
+      const unread = conv.id === activeConversationId ? 0 : (unreadCountsByConv.get(conv.id) || 0);
 
       const av = document.createElement("div");
       av.className = "avatar";
@@ -805,16 +1018,40 @@
 
       const body = document.createElement("div");
       body.className = "conv-body";
+
+      const topRow = document.createElement("div");
+      topRow.className = "conv-top-row";
+
       const tEl = document.createElement("div");
       tEl.className = "conv-title";
       renderNameWithBadge(tEl, title, verified);
-      const pEl = document.createElement("div");
-      pEl.className = "conv-preview";
-      pEl.textContent = conv.last_message_text ||
-        (isServiceProfile(peerUid, peerProfile) ? "Official UChat notification" : "No messages yet");
 
-      body.appendChild(tEl);
-      body.appendChild(pEl);
+      const timeEl = document.createElement("span");
+      timeEl.className = `conv-time${unread > 0 ? " unread" : ""}`;
+      timeEl.textContent = formatConvTime(conv.last_message_at);
+
+      topRow.appendChild(tEl);
+      topRow.appendChild(timeEl);
+
+      const bottomRow = document.createElement("div");
+      bottomRow.className = "conv-bottom-row";
+
+      const pEl = document.createElement("div");
+      pEl.className = `conv-preview${unread > 0 ? " unread" : ""}`;
+      pEl.textContent = conv.last_message_text ||
+        (isServiceProfile(peerUid, peerProfile, conv) ? "Official UChat notification" : "No messages yet");
+      bottomRow.appendChild(pEl);
+
+      if (unread > 0) {
+        const badge = document.createElement("span");
+        badge.className = "unread-badge";
+        badge.textContent = unread > 99 ? "99+" : String(unread);
+        badge.setAttribute("aria-label", `${unread} unread messages`);
+        bottomRow.appendChild(badge);
+      }
+
+      body.appendChild(topRow);
+      body.appendChild(bottomRow);
       btn.appendChild(av);
       btn.appendChild(body);
       convListEl.appendChild(btn);
@@ -838,8 +1075,9 @@
         const sender = document.createElement("div");
         sender.className = "msg-sender title-with-badge";
         const senderProfile = profilesById.get(msg.sender_id);
+        const activeConv = conversations.find((c) => c.id === convId);
         const senderLabel = senderProfile?.display_name || msg.sender_name;
-        renderNameWithBadge(sender, senderLabel, hasVerifiedBadge(msg.sender_id, senderProfile));
+        renderNameWithBadge(sender, senderLabel, hasVerifiedBadge(msg.sender_id, senderProfile, activeConv));
         bubble.appendChild(sender);
       }
 
@@ -882,6 +1120,7 @@
       renderConversations();
       updateActiveChatHeader();
       refreshProfilesForConversations();
+      refreshUnreadCounts();
     }
   }
 
@@ -904,11 +1143,15 @@
       cachePutAll("messages", ordered);
       if (activeConversationId === convId) {
         renderMessages(convId);
+        markConversationReadOnWeb(convId);
       }
     }
   }
 
   async function selectConversation(convId) {
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
     activeConversationId = convId;
     const conv = conversations.find((c) => c.id === convId);
     if (!conv) return;
@@ -923,7 +1166,8 @@
       messagesByConv.set(convId, cached);
     }
     renderMessages(convId);
-    refreshMessages(convId);
+    await refreshMessages(convId);
+    markConversationReadOnWeb(convId);
   }
 
   async function pullPhoneHistorySync() {
@@ -1005,6 +1249,12 @@
     if (!text || !activeConversationId || !activeSession) return;
     const conv = conversations.find((c) => c.id === activeConversationId);
     if (!conv) return;
+    const peerUid = getDirectPeerId(conv);
+    const peerProfile = peerUid ? profilesById.get(peerUid) : null;
+    if (!isSelfConv(conv) && conv.kind === "direct" && blocksRepliesFromOthers(peerUid, peerProfile, conv)) {
+      updateActiveChatHeader();
+      return;
+    }
     messageInput.value = "";
 
     const nowIso = new Date().toISOString();

@@ -98,6 +98,7 @@ class SupabaseClient(
         .build()
 
     private val _tableChanges = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val tableChanges: kotlinx.coroutines.flow.SharedFlow<String> get() = _tableChanges
 
     @Volatile
     private var realtimeSocket: WebSocket? = null

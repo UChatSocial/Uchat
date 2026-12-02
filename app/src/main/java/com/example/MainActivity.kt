@@ -2,6 +2,8 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -14,29 +16,41 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Settings
@@ -63,6 +77,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +90,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -185,6 +202,7 @@ class MainActivity : ComponentActivity() {
         AppLanguageManager.init(this)
         com.example.data.security.E2eeCryptoManager.init(this)
         NotificationHelper.ensureChannels(this)
+        applyCallLockscreenFlags(intent)
         captureIncomingIntent(intent)
         setContent {
             UChatAppRoot(
@@ -204,7 +222,30 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyCallLockscreenFlags(intent)
         captureIncomingIntent(intent)
+    }
+
+    private fun applyCallLockscreenFlags(intent: Intent?) {
+        val isCallIntent = intent?.hasExtra(NotificationHelper.EXTRA_CALL_ID) == true ||
+            intent?.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID) == true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            if (isCallIntent && intent?.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID) == true) {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    runCatching { km.requestDismissKeyguard(this, null) }
+                }
+            }
+        } else if (isCallIntent) {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+            )
+        }
     }
 
     private fun extractProfileUsernameFromIntent(intent: Intent): String? {
@@ -232,7 +273,8 @@ class MainActivity : ComponentActivity() {
         }
         val hasTarget = intent.hasExtra(NotificationHelper.EXTRA_CONVERSATION_ID) ||
             intent.hasExtra(NotificationHelper.EXTRA_CALL_ID) ||
-            intent.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID)
+            intent.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID) ||
+            intent.hasExtra(NotificationHelper.EXTRA_REOPEN_CALL)
         if (hasTarget) {
             _pendingNotificationIntent.value = Intent(intent)
         }
@@ -538,6 +580,7 @@ private fun AuthenticatedUChatApp(
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
     val activeChannelId by viewModel.activeChannelId.collectAsStateWithLifecycle()
     val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
+    val chatPrefs by viewModel.chatPrefsState.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val followedChannelIds by viewModel.followedChannelIdsState.collectAsStateWithLifecycle()
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
@@ -666,21 +709,28 @@ private fun AuthenticatedUChatApp(
         viewModel.checkForAppUpdate(silent = true)
     }
 
-    // Handle deep links from incoming message & lockscreen call push notifications
+    // Handle deep links from incoming message, lockscreen call & ongoing-call notifications
+    var reopenCallSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(pendingNotificationIntent) {
         val intent = pendingNotificationIntent ?: return@LaunchedEffect
         val convId = intent.getStringExtra(NotificationHelper.EXTRA_CONVERSATION_ID)
         val acceptCallId = intent.getStringExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID)
         val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID)
+        val reopenCall = intent.getBooleanExtra(NotificationHelper.EXTRA_REOPEN_CALL, false)
         if (!convId.isNullOrBlank()) {
+            NotificationHelper.clearConversationNotification(context, convId)
             viewModel.selectTab(MainTab.CHATS)
             viewModel.openConversation(convId)
         }
         if (!acceptCallId.isNullOrBlank()) {
             pendingAutoAcceptCallId = acceptCallId
+            reopenCallSignal = System.currentTimeMillis()
             NotificationHelper.cancelCallNotification(context, acceptCallId)
-        } else if (!callId.isNullOrBlank()) {
-            NotificationHelper.cancelCallNotification(context, callId)
+        } else if (!callId.isNullOrBlank() || reopenCall) {
+            reopenCallSignal = System.currentTimeMillis()
+            if (!callId.isNullOrBlank()) {
+                NotificationHelper.cancelCallNotification(context, callId)
+            }
         }
         onConsumePendingIntent()
     }
@@ -754,6 +804,7 @@ private fun AuthenticatedUChatApp(
 
     LaunchedEffect(activeConversationId) {
         UChatAppVisibility.activeConversationId = activeConversationId
+        activeConversationId?.let { NotificationHelper.clearConversationNotification(context, it) }
     }
 
     // Periodic foreground heartbeat so stale sessions flip to offline automatically
@@ -774,35 +825,82 @@ private fun AuthenticatedUChatApp(
         }
     }
 
-    // Real-time incoming call notification trigger & active call notification cleanup
+    // Real-time incoming call notification trigger, active call minimization & green ongoing-call notification
     val allCalls = (callsState as? UiState.Success)?.data ?: emptyList()
     val activeCall = remember(allCalls) { allCalls.firstOrNull { it.activeCall() } }
     var lastNotifiedCallId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(activeCall?.id, activeCall?.status) {
+    var isCallMinimized by remember(activeCall?.id) { mutableStateOf(false) }
+    var ongoingCallElapsedSec by remember(activeCall?.id) { mutableLongStateOf(0L) }
+    var ongoingCallConnected by remember(activeCall?.id) { mutableStateOf(false) }
+    var ongoingCallIncomingRinging by remember(activeCall?.id) { mutableStateOf(false) }
+    var ongoingCallConnectedAtMs by remember(activeCall?.id) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(reopenCallSignal) {
+        if (reopenCallSignal > 0L) {
+            isCallMinimized = false
+        }
+    }
+
+    LaunchedEffect(activeCall?.id, ongoingCallConnected) {
+        if (activeCall != null && ongoingCallConnected && ongoingCallConnectedAtMs == 0L) {
+            ongoingCallConnectedAtMs = System.currentTimeMillis() - (ongoingCallElapsedSec * 1000L)
+        }
+    }
+
+    val allProfilesForCall = (discoverableProfilesState as? UiState.Success)?.data ?: emptyList()
+    val liveCallProfiles = remember(allProfilesForCall, presenceByUid) {
+        buildMap {
+            allProfilesForCall.forEach { put(it.userId, it) }
+            putAll(presenceByUid)
+        }
+    }
+    val liveCallPeerName = activeCall?.peerName(currentUserId, liveCallProfiles).orEmpty()
+    val liveCallPeerProfile = activeCall?.let { liveCallProfiles[it.peerUid(currentUserId)] }
+    val liveCallPeerAvatar = liveCallPeerProfile?.takeIf { it.showProfilePhoto }?.avatarBase64
+
+    LaunchedEffect(activeCall?.id, activeCall?.status, ongoingCallConnected, ongoingCallConnectedAtMs, ongoingCallIncomingRinging, liveCallPeerName) {
         UChatAppVisibility.activeCallId = activeCall?.id
         if (activeCall == null) {
             lastNotifiedCallId?.let { NotificationHelper.cancelCallNotification(context, it) }
+            NotificationHelper.cancelOngoingCallNotification(context)
             lastNotifiedCallId = null
             pendingAutoAcceptCallId = null
-        } else if (activeCall.status != "ringing") {
-            NotificationHelper.cancelCallNotification(context, activeCall.id)
-            if (pendingAutoAcceptCallId == activeCall.id) {
-                pendingAutoAcceptCallId = null
+        } else {
+            if (activeCall.status != "ringing") {
+                NotificationHelper.cancelCallNotification(context, activeCall.id)
+                if (pendingAutoAcceptCallId == activeCall.id) {
+                    pendingAutoAcceptCallId = null
+                }
+            } else if (!activeCall.outgoing(currentUserId) &&
+                settings.callNotif &&
+                lastNotifiedCallId != activeCall.id &&
+                !UChatAppVisibility.isForeground
+            ) {
+                lastNotifiedCallId = activeCall.id
+                NotificationHelper.notifyIncomingCall(
+                    context = context,
+                    callId = activeCall.id,
+                    callerName = activeCall.callerName,
+                    callerUsername = activeCall.callerUsername,
+                    callType = activeCall.callType,
+                    soundEnabled = settings.soundEnabled
+                )
             }
-        } else if (!activeCall.outgoing(currentUserId) &&
-            settings.callNotif &&
-            lastNotifiedCallId != activeCall.id &&
-            !UChatAppVisibility.isForeground
-        ) {
-            lastNotifiedCallId = activeCall.id
-            NotificationHelper.notifyIncomingCall(
-                context = context,
-                callId = activeCall.id,
-                callerName = activeCall.callerName,
-                callerUsername = activeCall.callerUsername,
-                callType = activeCall.callType,
-                soundEnabled = settings.soundEnabled
-            )
+
+            // Show live WhatsApp-style green ongoing call banner/chip whenever a call is active/outgoing
+            val isStillIncomingRinging = activeCall.status == "ringing" &&
+                !activeCall.outgoing(currentUserId) &&
+                ongoingCallIncomingRinging
+            if (!isStillIncomingRinging) {
+                NotificationHelper.showOngoingCallNotification(
+                    context = context,
+                    callId = activeCall.id,
+                    peerName = liveCallPeerName.ifBlank { activeCall.peerName(currentUserId) },
+                    callType = activeCall.callType,
+                    isConnected = ongoingCallConnected || activeCall.status == "connected",
+                    connectedSinceMs = ongoingCallConnectedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }
         }
     }
 
@@ -860,6 +958,16 @@ private fun AuthenticatedUChatApp(
                     val activeConversation = conversations.firstOrNull { it.id == activeConversationId }
                     val channels = (channelsState as? UiState.Success)?.data ?: emptyList()
                     val activeChannel = channels.firstOrNull { it.id == activeChannelId }
+                    val totalUnreadCount = remember(conversations, chatPrefs, activeConversationId) {
+                        conversations.sumOf { conv ->
+                            if (conv.id == activeConversationId) {
+                                0L
+                            } else {
+                                val pref = chatPrefs[conv.id]
+                                if (pref?.archived == true || pref?.hidden == true) 0L else (pref?.unreadCount ?: 0L)
+                            }
+                        }
+                    }
 
                     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                         val isExpanded = maxWidth >= 700.dp
@@ -868,8 +976,10 @@ private fun AuthenticatedUChatApp(
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val hostView = LocalView.current
                         val activeLockFlowOverlay by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
+                        val showMinimizedGreenBar = activeCall != null && isCallMinimized
                         val isAlwaysDarkOverlay = adminOverlayStage == 1 ||
-                            activeCall != null ||
+                            (activeCall != null && !isCallMinimized) ||
+                            showMinimizedGreenBar ||
                             activeLockFlowOverlay != null ||
                             showProfileQrOverlay
                         SideEffect {
@@ -888,6 +998,32 @@ private fun AuthenticatedUChatApp(
                             MainTab.SETTINGS -> appStrings.tabSettings
                         }
 
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // WhatsApp-style green top call timer bar when the user presses Back on a running call
+                            AnimatedVisibility(
+                                visible = showMinimizedGreenBar,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                val runningCall = activeCall
+                                if (runningCall != null) {
+                                    MinimizedCallGreenTopBar(
+                                        peerName = liveCallPeerName.ifBlank { runningCall.peerName(currentUserId) },
+                                        isVideo = runningCall.callType.equals("video", ignoreCase = true),
+                                        isConnected = ongoingCallConnected || runningCall.status == "connected",
+                                        elapsedSec = ongoingCallElapsedSec,
+                                        onReturnToCall = { isCallMinimized = false },
+                                        onEndCall = {
+                                            NotificationHelper.cancelCallNotification(context, runningCall.id)
+                                            NotificationHelper.cancelOngoingCallNotification(context)
+                                            val terminal = if (runningCall.status == "ringing") "cancelled" else "ended"
+                                            viewModel.finishCall(runningCall.id, terminal, ongoingCallElapsedSec)
+                                        }
+                                    )
+                                }
+                            }
+
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (!isExpanded && activeConversation != null) {
                             // Full-screen Chat Detail on compact mobile
                             ChatDetailScreen(
@@ -927,9 +1063,21 @@ private fun AuthenticatedUChatApp(
                                                     onClick = { viewModel.selectTab(spec.tab) },
                                                     icon = {
                                                         val showDot = spec.tab == MainTab.SETTINGS && hasAppUpdate
+                                                        val showUnread = spec.tab == MainTab.CHATS && totalUnreadCount > 0L
                                                         BadgedBox(
                                                             badge = {
-                                                                if (showDot) {
+                                                                if (showUnread) {
+                                                                    Badge(
+                                                                        containerColor = Color(0xFF25D366),
+                                                                        contentColor = Color(0xFF03150A)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = if (totalUnreadCount > 99L) "99+" else totalUnreadCount.toString(),
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontWeight = FontWeight.Bold
+                                                                        )
+                                                                    }
+                                                                } else if (showDot) {
                                                                     Badge(
                                                                         containerColor = MaterialTheme.colorScheme.primary,
                                                                         modifier = Modifier.size(8.dp)
@@ -1055,9 +1203,21 @@ private fun AuthenticatedUChatApp(
                                                 },
                                                 icon = {
                                                     val showDot = spec.tab == MainTab.SETTINGS && hasAppUpdate
+                                                    val showUnread = spec.tab == MainTab.CHATS && totalUnreadCount > 0L
                                                     BadgedBox(
                                                         badge = {
-                                                            if (showDot) {
+                                                            if (showUnread) {
+                                                                Badge(
+                                                                    containerColor = Color(0xFF25D366),
+                                                                    contentColor = Color(0xFF03150A)
+                                                                ) {
+                                                                    Text(
+                                                                        text = if (totalUnreadCount > 99L) "99+" else totalUnreadCount.toString(),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontWeight = FontWeight.Bold
+                                                                    )
+                                                                }
+                                                            } else if (showDot) {
                                                                 Badge(
                                                                     containerColor = MaterialTheme.colorScheme.primary,
                                                                     modifier = Modifier.size(8.dp)
@@ -1114,12 +1274,14 @@ private fun AuthenticatedUChatApp(
                                             onAddAccount = onAddAccount
                                         )
                                     }
-                                    if (pagerState.currentPage != MainTab.SETTINGS.ordinal && selectedTab != MainTab.SETTINGS) {
+                                    if (!showMinimizedGreenBar && pagerState.currentPage != MainTab.SETTINGS.ordinal && selectedTab != MainTab.SETTINGS) {
                                         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                                     }
                                 }
                             }
                         }
+                            } // end Box(weight(1f))
+                        } // end Column
 
                         // Piracy-Proof Admin Passcode Screen (FLAG_SECURE + Numeric Pad Only)
                         if (adminOverlayStage == 1) {
@@ -1245,21 +1407,11 @@ private fun AuthenticatedUChatApp(
                             )
                         }
 
-                        // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay
+                        // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay (stays mounted when minimized!)
                         if (activeCall != null) {
                             val candidatesFlow = remember(activeCall.id) {
                                 viewModel.observeCallCandidates(activeCall.id)
                             }
-                            val allProfiles = (discoverableProfilesState as? UiState.Success)?.data ?: emptyList()
-                            val liveCallProfiles = remember(allProfiles, presenceByUid) {
-                                buildMap {
-                                    allProfiles.forEach { put(it.userId, it) }
-                                    putAll(presenceByUid)
-                                }
-                            }
-                            val liveCallPeerName = activeCall.peerName(currentUserId, liveCallProfiles)
-                            val liveCallPeerProfile = liveCallProfiles[activeCall.peerUid(currentUserId)]
-                            val liveCallPeerAvatar = liveCallPeerProfile?.takeIf { it.showProfilePhoto }?.avatarBase64
                             ActiveCallOverlay(
                                 call = activeCall,
                                 myUid = currentUserId,
@@ -1269,6 +1421,13 @@ private fun AuthenticatedUChatApp(
                                 soundEnabled = settings.soundEnabled,
                                 candidatesFlow = candidatesFlow,
                                 autoAcceptIncoming = pendingAutoAcceptCallId == activeCall.id,
+                                minimized = isCallMinimized,
+                                onMinimize = { isCallMinimized = true },
+                                onCallStatusSnapshot = { sec, connected, incomingRinging ->
+                                    ongoingCallElapsedSec = sec
+                                    ongoingCallConnected = connected
+                                    ongoingCallIncomingRinging = incomingRinging
+                                },
                                 onPublishOffer = { offerSdp ->
                                     viewModel.publishSdpOffer(activeCall.id, offerSdp)
                                 },
@@ -1285,15 +1444,106 @@ private fun AuthenticatedUChatApp(
                                 },
                                 onReject = {
                                     NotificationHelper.cancelCallNotification(context, activeCall.id)
+                                    NotificationHelper.cancelOngoingCallNotification(context)
                                     viewModel.finishCall(activeCall.id, "rejected", 0L)
                                 },
                                 onEnd = { dur ->
                                     NotificationHelper.cancelCallNotification(context, activeCall.id)
+                                    NotificationHelper.cancelOngoingCallNotification(context)
                                     val terminal = if (activeCall.status == "ringing") "cancelled" else "ended"
                                     viewModel.finishCall(activeCall.id, terminal, dur)
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimizedCallGreenTopBar(
+    peerName: String,
+    isVideo: Boolean,
+    isConnected: Boolean,
+    elapsedSec: Long,
+    onReturnToCall: () -> Unit,
+    onEndCall: () -> Unit
+) {
+    val mins = elapsedSec / 60L
+    val secs = elapsedSec % 60L
+    val timerText = if (isConnected) {
+        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    } else {
+        "Connecting..."
+    }
+    Surface(
+        color = Color(0xFF1EA952),
+        contentColor = Color.White,
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onReturnToCall)
+            .testTag("minimized_call_green_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                    contentDescription = "Ongoing call",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tap to return to call • $peerName",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = timerText,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(onClick = onEndCall)
+                    .testTag("minimized_call_end_button")
+            ) {
+                Surface(
+                    color = Color(0xFFE53935),
+                    shape = CircleShape,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.CallEnd,
+                            contentDescription = "End call",
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                 }
             }

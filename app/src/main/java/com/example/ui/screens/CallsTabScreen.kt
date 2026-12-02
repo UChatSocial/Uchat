@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
@@ -547,6 +548,9 @@ fun ActiveCallOverlay(
     soundEnabled: Boolean,
     candidatesFlow: Flow<List<IceCandidateRecord>>,
     autoAcceptIncoming: Boolean = false,
+    minimized: Boolean = false,
+    onMinimize: () -> Unit = {},
+    onCallStatusSnapshot: (elapsedSec: Long, isConnected: Boolean, isIncomingRinging: Boolean) -> Unit = { _, _, _ -> },
     onPublishOffer: (String) -> Unit,
     onAcceptWithAnswer: (String) -> Unit,
     onMarkConnected: () -> Unit,
@@ -648,8 +652,8 @@ fun ActiveCallOverlay(
         CallAudioController.setProximityScreenOffEnabled(context, useProximitySensor)
     }
 
-    // Keep screen awake during video calls or speakerphone calls
-    val keepScreenOn = isVideo || speakerOn
+    // Keep screen awake while active call UI is visible for video or speakerphone calls
+    val keepScreenOn = !minimized && (isVideo || speakerOn)
     DisposableEffect(call.id, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -795,6 +799,19 @@ fun ActiveCallOverlay(
             CallAudioController.resetAudioRouting(context)
         }
     }
+
+    // Report live call status & elapsed timer upward for the green top call bar & ongoing call notification
+    LaunchedEffect(call.id, elapsedSec, isLiveConnected, isIncomingRinging) {
+        onCallStatusSnapshot(elapsedSec, isLiveConnected, isIncomingRinging)
+    }
+
+    // Pressing Back during a running call minimizes it to the green top call timer bar (like WhatsApp)
+    BackHandler(enabled = !minimized) {
+        onMinimize()
+    }
+
+    // When minimized, keep all WebRTC engine/audio/timer effects alive while hiding full-screen UI
+    if (minimized) return
 
     val hasRemoteVideoTrack = isVideo && rtcEngine != null && rtcState.remoteVideoTrack != null
     val hasRemoteVideo = hasRemoteVideoTrack && (rtcState.remoteFirstFrameReady || remoteFirstFrameRendered)
@@ -942,43 +959,90 @@ fun ActiveCallOverlay(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(start = 16.dp, top = 14.dp, end = 138.dp)
+                    .padding(start = 14.dp, top = 14.dp, end = 138.dp)
             ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.52f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable(onClick = onMinimize)
+                            .testTag("call_minimize_button")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (isLiveConnected) Color(0xFF25D366) else Color(0xFFFFD60A))
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = peerDisplayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Minimize call",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f)
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isLiveConnected) Color(0xFF25D366) else Color(0xFFFFD60A))
                             )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = peerDisplayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                            }
                         }
                     }
                 }
             }
         } else {
+            // Top-left Minimize / Back button so users can collapse the running call into the green top bar
+            Surface(
+                color = Color.Black.copy(alpha = 0.42f),
+                shape = CircleShape,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, top = 12.dp)
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable(onClick = onMinimize)
+                    .testTag("call_minimize_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Minimize call",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

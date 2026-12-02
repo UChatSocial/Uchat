@@ -14,121 +14,248 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.service.UChatRealtimeService
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.absoluteValue
 
 object NotificationHelper {
-    const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
-    const val EXTRA_CALL_ID = "extra_call_id"
-    const val EXTRA_ACCEPT_CALL_ID = "extra_accept_call_id"
+    const val CHANNEL_MESSAGES = "uchat_messages_v2"
+    const val CHANNEL_CALLS = "uchat_calls_v2"
+    const val CHANNEL_ONGOING_CALL = "uchat_ongoing_call_v1"
+    const val CHANNEL_SERVICE = "uchat_realtime_service_v1"
 
-    private const val CHANNEL_SERVICE = "uchat_service_status"
-    private const val CHANNEL_MESSAGES = "uchat_messages_v2"
-    private const val CHANNEL_CALLS = "uchat_calls_v2"
-    private const val CHANNEL_UPDATES = "uchat_channels"
+    const val GROUP_MESSAGES = "uchat_messages_group"
+    const val ID_SERVICE = 1001
+    const val ID_MESSAGES_SUMMARY = 1002
+    const val ID_ONGOING_CALL = 1003
 
-    private const val MESSAGE_GROUP_KEY = "com.aistudio.uchat.MESSAGES"
+    const val EXTRA_CONVERSATION_ID = "extra_uchat_conversation_id"
+    const val EXTRA_CALL_ID = "extra_uchat_call_id"
+    const val EXTRA_ACCEPT_CALL_ID = "extra_uchat_accept_call_id"
+    const val EXTRA_REOPEN_CALL = "extra_uchat_reopen_call"
+    const val KEY_TEXT_REPLY = "key_uchat_text_reply"
 
-    fun hasNotificationPermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    private const val WHATSAPP_GREEN = 0xFF1EA952.toInt()
+    private const val UCHAT_GREEN = 0xFF25D366.toInt()
+
+    private data class StackedMessage(
+        val messageId: String,
+        val senderName: String,
+        val text: String,
+        val timestampMs: Long,
+        val isFromMe: Boolean = false
+    )
+
+    private val stackedByConversation = ConcurrentHashMap<String, MutableList<StackedMessage>>()
+    private val convTitleById = ConcurrentHashMap<String, String>()
+    private val convAllowReplyById = ConcurrentHashMap<String, Boolean>()
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val messageChannel = NotificationChannel(
+            CHANNEL_MESSAGES,
+            "Messages",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Incoming chat messages, stacked replies, and alerts"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 180, 90, 180)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(true)
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            setSound(
+                soundUri,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+        }
+
+        val callChannel = NotificationChannel(
+            CHANNEL_CALLS,
+            "Incoming Calls",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Full-screen and top banner alerts for incoming voice and video calls"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+            val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            setSound(
+                ringUri,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+        }
+
+        val ongoingCallChannel = NotificationChannel(
+            CHANNEL_ONGOING_CALL,
+            "Ongoing Calls",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Live call timer chip and quick return to active calls"
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(false)
+        }
 
         val serviceChannel = NotificationChannel(
             CHANNEL_SERVICE,
-            "Real-Time Connection",
+            "Realtime Connection",
             NotificationManager.IMPORTANCE_MIN
         ).apply {
-            description = "Keeps UChat ready for instant incoming calls and messages"
+            description = "Keeps UChat connected for instant messages and screen-off calls"
             setShowBadge(false)
-            enableLights(false)
-            enableVibration(false)
-            setSound(null, null)
         }
 
-        val msgChannel = NotificationChannel(
-            CHANNEL_MESSAGES,
-            "Messages & Groups",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "Instant message and group chat alerts"
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 180L, 90L, 180L)
-            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        }
+        manager.createNotificationChannel(messageChannel)
+        manager.createNotificationChannel(callChannel)
+        manager.createNotificationChannel(ongoingCallChannel)
+        manager.createNotificationChannel(serviceChannel)
+    }
 
-        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        val callAudioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        val callChannel = NotificationChannel(
-            CHANNEL_CALLS,
-            "Incoming Voice & Video Calls",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "Full-screen incoming voice and video call alerts"
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 600L, 400L, 600L, 400L)
-            setSound(ringtoneUri, callAudioAttrs)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setBypassDnd(true)
-        }
-
-        val updatesChannel = NotificationChannel(
-            CHANNEL_UPDATES,
-            "Channel Broadcasts",
-            NotificationManager.IMPORTANCE_DEFAULT
-        )
-
-        listOf(serviceChannel, msgChannel, callChannel, updatesChannel).forEach {
-            manager.createNotificationChannel(it)
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
         }
     }
 
     fun buildBackgroundServiceNotification(context: Context): Notification {
         ensureChannels(context)
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pi = PendingIntent.getActivity(
             context,
-            1001,
-            launchIntent,
+            ID_SERVICE,
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("UChat active")
-            .setContentText("Ready for instant calls & messages")
-            .setContentIntent(pi)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle("UChat")
+            .setContentText("Connected for real-time messages and calls")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(pi)
             .build()
     }
 
     fun notifyIncomingMessage(
         context: Context,
         conversationId: String,
-        conversationTitle: String,
         senderName: String,
-        messagePreview: String,
-        isGroup: Boolean,
-        soundEnabled: Boolean
+        messageText: String,
+        isGroup: Boolean = false,
+        conversationTitle: String? = null,
+        soundEnabled: Boolean = true,
+        messageId: String = "",
+        timestampMs: Long = System.currentTimeMillis(),
+        allowReply: Boolean = true
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
+
+        val cleanSender = senderName.ifBlank { "UChat" }
+        val cleanText = messageText.ifBlank { "New message" }
+        val effectiveTitle = if (isGroup && !conversationTitle.isNullOrBlank()) conversationTitle else cleanSender
+
+        convTitleById[conversationId] = effectiveTitle
+        convAllowReplyById[conversationId] = allowReply
+
+        val entry = StackedMessage(
+            messageId = messageId.ifBlank { "${timestampMs}_${cleanText.hashCode()}" },
+            senderName = cleanSender,
+            text = cleanText,
+            timestampMs = timestampMs,
+            isFromMe = false
+        )
+
+        val stack = stackedByConversation.computeIfAbsent(conversationId) { mutableListOf() }
+        synchronized(stack) {
+            if (stack.none { it.messageId == entry.messageId }) {
+                stack.add(entry)
+                while (stack.size > 10) {
+                    stack.removeAt(0)
+                }
+            }
+        }
+
+        postConversationNotification(
+            context = context,
+            conversationId = conversationId,
+            isGroup = isGroup,
+            soundEnabled = soundEnabled,
+            silentUpdate = false
+        )
+        updateGroupSummaryNotification(context)
+    }
+
+    fun appendLocalReplyToNotification(
+        context: Context,
+        conversationId: String,
+        replyText: String
+    ) {
+        // Like WhatsApp: clear the conversation's unread notification right after sending an inline reply
+        clearConversationNotification(context, conversationId)
+    }
+
+    fun clearConversationNotification(context: Context, conversationId: String) {
+        if (conversationId.isBlank()) return
+        stackedByConversation.remove(conversationId)
+        convTitleById.remove(conversationId)
+        convAllowReplyById.remove(conversationId)
+        val notifId = conversationNotificationId(conversationId)
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notifId)
+        }
+        updateGroupSummaryNotification(context)
+    }
+
+    fun clearAllMessageNotifications(context: Context) {
+        val ids = stackedByConversation.keys.toList()
+        stackedByConversation.clear()
+        convTitleById.clear()
+        convAllowReplyById.clear()
+        runCatching {
+            val nm = NotificationManagerCompat.from(context)
+            ids.forEach { nm.cancel(conversationNotificationId(it)) }
+            nm.cancel(ID_MESSAGES_SUMMARY)
+        }
+    }
+
+    private fun postConversationNotification(
+        context: Context,
+        conversationId: String,
+        isGroup: Boolean,
+        soundEnabled: Boolean,
+        silentUpdate: Boolean
+    ) {
+        val stackSnapshot = stackedByConversation[conversationId]?.let { list ->
+            synchronized(list) { list.toList() }
+        } ?: return
+        if (stackSnapshot.isEmpty()) return
+
+        val notifId = conversationNotificationId(conversationId)
+        val title = convTitleById[conversationId] ?: stackSnapshot.last().senderName
+        val allowReply = convAllowReplyById[conversationId] ?: true
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -136,45 +263,162 @@ object NotificationHelper {
         }
         val contentPi = PendingIntent.getActivity(
             context,
-            ("msg_$conversationId").hashCode(),
+            notifId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val mePerson = Person.Builder().setName("You").build()
-        val senderPerson = Person.Builder()
-            .setName(senderName.ifBlank { conversationTitle })
+        val style = NotificationCompat.MessagingStyle(mePerson)
+        if (isGroup) {
+            style.isGroupConversation = true
+            style.conversationTitle = title
+        } else {
+            style.isGroupConversation = false
+        }
+        stackSnapshot.forEach { msg ->
+            val person = if (msg.isFromMe) {
+                mePerson
+            } else {
+                Person.Builder().setName(msg.senderName).build()
+            }
+            style.addMessage(msg.text, msg.timestampMs, person)
+        }
+
+        // Action 1: Mark as read
+        val markReadIntent = Intent(context, UChatRealtimeService::class.java).apply {
+            action = UChatRealtimeService.ACTION_MARK_AS_READ
+            putExtra(EXTRA_CONVERSATION_ID, conversationId)
+        }
+        val markReadPi = PendingIntent.getService(
+            context,
+            notifId + 21000,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_launcher_monochrome,
+            "Mark as read",
+            markReadPi
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
             .build()
 
-        val style = NotificationCompat.MessagingStyle(mePerson)
-            .setGroupConversation(isGroup)
-            .also { s ->
-                if (isGroup) s.setConversationTitle(conversationTitle)
-            }
-            .addMessage(messagePreview.ifBlank { "New message" }, System.currentTimeMillis(), senderPerson)
-
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(conversationTitle)
-            .setContentText(if (isGroup) "$senderName: $messagePreview" else messagePreview)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle(title)
+            .setContentText(stackSnapshot.last().text)
             .setStyle(style)
-            .setContentIntent(contentPi)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setGroup(MESSAGE_GROUP_KEY)
             .setAutoCancel(true)
+            .setNumber(stackSnapshot.size)
+            .setGroup(GROUP_MESSAGES)
+            .setContentIntent(contentPi)
+            .setWhen(stackSnapshot.last().timestampMs)
+            .setShowWhen(true)
+            .addAction(markReadAction)
 
-        if (!soundEnabled) {
+        // Action 2: Inline Reply (RemoteInput — FLAG_MUTABLE required by Android 12+)
+        if (allowReply) {
+            val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+                .setLabel("Reply to $title")
+                .build()
+            val replyIntent = Intent(context, UChatRealtimeService::class.java).apply {
+                action = UChatRealtimeService.ACTION_INLINE_REPLY
+                putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            }
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPi = PendingIntent.getService(
+                context,
+                notifId + 31000,
+                replyIntent,
+                replyFlags
+            )
+            val replyAction = NotificationCompat.Action.Builder(
+                R.drawable.ic_launcher_monochrome,
+                "Reply",
+                replyPi
+            )
+                .addRemoteInput(remoteInput)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                .setAllowGeneratedReplies(true)
+                .setShowsUserInterface(false)
+                .build()
+            builder.addAction(replyAction)
+        }
+
+        if (!soundEnabled || silentUpdate) {
             builder.setSilent(true)
+        } else {
+            builder.setDefaults(NotificationCompat.DEFAULT_LIGHTS)
         }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(
-                ("msg_notif_$conversationId").hashCode(),
-                builder.build()
-            )
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
         }
+    }
+
+    private fun updateGroupSummaryNotification(context: Context) {
+        if (!hasNotificationPermission(context)) return
+        val activeEntries = stackedByConversation.entries.mapNotNull { (convId, list) ->
+            val snap = synchronized(list) { list.toList() }
+            if (snap.isEmpty()) null else Triple(convId, convTitleById[convId] ?: snap.last().senderName, snap)
+        }
+        val nm = NotificationManagerCompat.from(context)
+        if (activeEntries.size < 2) {
+            runCatching { nm.cancel(ID_MESSAGES_SUMMARY) }
+            return
+        }
+
+        val totalMessages = activeEntries.sumOf { it.third.size }
+        val totalChats = activeEntries.size
+        val summaryText = "$totalMessages messages from $totalChats chats"
+
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle("UChat")
+            .setSummaryText(summaryText)
+
+        activeEntries
+            .sortedByDescending { it.third.last().timestampMs }
+            .take(6)
+            .forEach { (_, title, msgs) ->
+                val latest = msgs.last()
+                inbox.addLine("$title: ${latest.text}")
+            }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            ID_MESSAGES_SUMMARY,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val summaryNotif = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle("UChat")
+            .setContentText(summaryText)
+            .setStyle(inbox)
+            .setNumber(totalMessages)
+            .setGroup(GROUP_MESSAGES)
+            .setGroupSummary(true)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+            .build()
+
+        runCatching { nm.notify(ID_MESSAGES_SUMMARY, summaryNotif) }
     }
 
     fun notifyIncomingCall(
@@ -183,14 +427,17 @@ object NotificationHelper {
         callerName: String,
         callerUsername: String,
         callType: String,
-        soundEnabled: Boolean
+        soundEnabled: Boolean = true
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val isVideo = callType == "video"
-        val title = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val subtitle = if (callerUsername.isNotBlank()) "$callerName (@$callerUsername)" else callerName
+        val notifId = callNotificationId(callId)
+        val isVideo = callType.equals("video", ignoreCase = true)
+        val label = if (isVideo) "Incoming UChat video call" else "Incoming UChat voice call"
+        val displayCaller = callerName.ifBlank {
+            callerUsername.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "UChat User"
+        }
 
         val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -200,7 +447,7 @@ object NotificationHelper {
         }
         val fullScreenPi = PendingIntent.getActivity(
             context,
-            ("call_fs_$callId").hashCode(),
+            notifId,
             fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -214,7 +461,7 @@ object NotificationHelper {
         }
         val acceptPi = PendingIntent.getActivity(
             context,
-            ("call_accept_$callId").hashCode(),
+            notifId + 1,
             acceptIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -225,36 +472,133 @@ object NotificationHelper {
         }
         val declinePi = PendingIntent.getService(
             context,
-            ("call_decline_$callId").hashCode(),
+            notifId + 2,
             declineIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val callerPerson = Person.Builder()
+            .setName(displayCaller)
+            .setImportant(true)
+            .build()
+
+        val callStyle = NotificationCompat.CallStyle.forIncomingCall(
+            callerPerson,
+            declinePi,
+            acceptPi
+        ).setIsVideo(isVideo)
+
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(subtitle)
-            .setContentIntent(fullScreenPi)
-            .setFullScreenIntent(fullScreenPi, true)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(WHATSAPP_GREEN)
+            .setContentTitle(displayCaller)
+            .setContentText(label)
+            .setStyle(callStyle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(45_000L)
-            .addAction(0, "Decline", declinePi)
-            .addAction(0, if (isVideo) "Accept Video" else "Accept", acceptPi)
+            .setTimeoutAfter(65_000L)
+            .setContentIntent(fullScreenPi)
+            .setFullScreenIntent(fullScreenPi, true)
 
         if (!soundEnabled) {
             builder.setSilent(true)
         }
 
-        val notif = builder.build().apply {
+        val notification = builder.build().apply {
             flags = flags or Notification.FLAG_INSISTENT
         }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(callNotificationId(callId), notif)
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
+    }
+
+    fun showOngoingCallNotification(
+        context: Context,
+        callId: String,
+        peerName: String,
+        callType: String,
+        isConnected: Boolean,
+        connectedSinceMs: Long
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val isVideo = callType.equals("video", ignoreCase = true)
+        val displayPeer = peerName.ifBlank { "UChat Call" }
+
+        val reopenIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_REOPEN_CALL, true)
+        }
+        val reopenPi = PendingIntent.getActivity(
+            context,
+            ID_ONGOING_CALL,
+            reopenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val hangupIntent = Intent(context, UChatRealtimeService::class.java).apply {
+            action = UChatRealtimeService.ACTION_END_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val hangupPi = PendingIntent.getService(
+            context,
+            ID_ONGOING_CALL + 1,
+            hangupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val peerPerson = Person.Builder()
+            .setName(displayPeer)
+            .setImportant(true)
+            .build()
+
+        val callStyle = NotificationCompat.CallStyle.forOngoingCall(peerPerson, hangupPi)
+            .setIsVideo(isVideo)
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(WHATSAPP_GREEN)
+            .setColorized(true)
+            .setContentTitle(displayPeer)
+            .setContentText(
+                when {
+                    isConnected && isVideo -> "Ongoing video call • Tap to return"
+                    isConnected -> "Ongoing voice call • Tap to return"
+                    isVideo -> "Video call connecting • Tap to return"
+                    else -> "Voice call connecting • Tap to return"
+                }
+            )
+            .setStyle(callStyle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(reopenPi)
+
+        if (isConnected && connectedSinceMs > 0L) {
+            builder.setWhen(connectedSinceMs)
+            builder.setUsesChronometer(true)
+            builder.setShowWhen(true)
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_ONGOING_CALL, builder.build())
+        }
+    }
+
+    fun cancelOngoingCallNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(ID_ONGOING_CALL)
         }
     }
 
@@ -264,43 +608,9 @@ object NotificationHelper {
         }
     }
 
-    fun notifyMessage(context: Context, title: String, body: String, notificationId: Int) {
-        notifyIncomingMessage(
-            context = context,
-            conversationId = notificationId.toString(),
-            conversationTitle = title,
-            senderName = title,
-            messagePreview = body,
-            isGroup = false,
-            soundEnabled = true
-        )
-    }
+    private fun conversationNotificationId(conversationId: String): Int =
+        20_000 + (conversationId.hashCode().absoluteValue % 20_000)
 
-    fun notifyCall(context: Context, title: String, body: String, notificationId: Int) {
-        notifyIncomingCall(
-            context = context,
-            callId = notificationId.toString(),
-            callerName = title,
-            callerUsername = body,
-            callType = if (title.contains("video", ignoreCase = true)) "video" else "audio",
-            soundEnabled = true
-        )
-    }
-
-    fun notifyChannelPost(context: Context, title: String, body: String, notificationId: Int) {
-        if (!hasNotificationPermission(context)) return
-        ensureChannels(context)
-        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .build()
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
-        }
-    }
-
-    private fun callNotificationId(callId: String): Int = ("uchat_call_$callId").hashCode()
+    private fun callNotificationId(callId: String): Int =
+        50_000 + (callId.hashCode().absoluteValue % 20_000)
 }

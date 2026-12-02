@@ -8,9 +8,11 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.data.cache.LocalChatCache
 import com.example.data.model.AppTimestamp
+import com.example.data.model.UserProfile
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseConfig
 import com.example.data.supabase.UChatAuthManager
@@ -24,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -52,7 +55,8 @@ object UChatAppVisibility {
 /**
  * Lightweight remoteMessaging foreground service that keeps UChat connected over
  * Supabase Realtime so incoming voice/video calls wake even a closed screen and
- * incoming messages trigger instant WhatsApp-style push notifications.
+ * incoming messages trigger instant WhatsApp-style stacked push notifications
+ * with inline Reply and Mark as Read actions.
  */
 class UChatRealtimeService : Service() {
 
@@ -62,12 +66,33 @@ class UChatRealtimeService : Service() {
     private lateinit var localCache: LocalChatCache
 
     private var monitorJob: Job? = null
+    private var realtimeCollectorJob: Job? = null
+    private var callWakeLock: PowerManager.WakeLock? = null
+
     private val activeNotifiedCallIds = ConcurrentHashMap.newKeySet<String>()
-    private val lastNotifiedConvMsgMs = ConcurrentHashMap<String, Long>()
+    private val notifiedMessageIds = LinkedHashSet<String>()
+    private val convMetaCache = ConcurrentHashMap<String, ConvMeta>()
+    private val mutedConvIds = ConcurrentHashMap.newKeySet<String>()
+    private val profileReadOnlyCache = ConcurrentHashMap<String, Boolean>()
+
     @Volatile
     private var baselineInitialized = false
+
     @Volatile
-    private var baselineTimestampMs = System.currentTimeMillis()
+    private var lastMessagePollIso: String = nowIso(System.currentTimeMillis())
+
+    @Volatile
+    private var lastMetaRefreshMs: Long = 0L
+
+    private data class ConvMeta(
+        val id: String,
+        val kind: String,
+        val title: String,
+        val memberUids: List<String>,
+        val peerUid: String?,
+        val peerName: String,
+        val isService: Boolean
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -79,6 +104,7 @@ class UChatRealtimeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releaseCallWakeLock()
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
@@ -87,6 +113,32 @@ class UChatRealtimeService : Service() {
                 val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
                 if (callId.isNotBlank()) {
                     handleDeclineFromNotification(callId)
+                }
+                return START_STICKY
+            }
+            ACTION_END_CALL -> {
+                val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
+                if (callId.isNotBlank()) {
+                    handleEndCallFromNotification(callId)
+                }
+                return START_STICKY
+            }
+            ACTION_MARK_AS_READ -> {
+                val convId = intent.getStringExtra(NotificationHelper.EXTRA_CONVERSATION_ID).orEmpty()
+                if (convId.isNotBlank()) {
+                    handleMarkAsReadFromNotification(convId)
+                }
+                return START_STICKY
+            }
+            ACTION_INLINE_REPLY -> {
+                val convId = intent.getStringExtra(NotificationHelper.EXTRA_CONVERSATION_ID).orEmpty()
+                val replyText = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(NotificationHelper.KEY_TEXT_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (convId.isNotBlank() && replyText.isNotBlank()) {
+                    handleInlineReplyFromNotification(convId, replyText)
                 }
                 return START_STICKY
             }
@@ -133,31 +185,80 @@ class UChatRealtimeService : Service() {
     private fun ensureMonitoring() {
         if (monitorJob?.isActive == true) return
         supabase.ensureRealtimeConnected()
-        baselineTimestampMs = System.currentTimeMillis()
-        baselineInitialized = false
+
+        // React instantaneously to Realtime WebSocket broadcasts & postgres_changes even with screen off
+        realtimeCollectorJob?.cancel()
+        realtimeCollectorJob = serviceScope.launch {
+            supabase.tableChanges.collect { table ->
+                val myUid = authManager.currentUserId() ?: return@collect
+                if (table == "calls" || table == "*") {
+                    runCatching { pollIncomingCalls(myUid) }
+                }
+                if (table == "messages" || table == "conversations" || table == "*") {
+                    runCatching { pollIncomingMessages(myUid) }
+                }
+            }
+        }
 
         monitorJob = serviceScope.launch {
             while (isActive) {
-                val uid = authManager.currentUserId()
-                if (uid.isNullOrBlank() || !SupabaseConfig.isConfigured) {
-                    stopForegroundCompat()
-                    stopSelf()
-                    break
+                val myUid = authManager.currentUserId()
+                if (myUid.isNullOrBlank() || !SupabaseConfig.isConfigured) {
+                    delay(5_000L)
+                    continue
                 }
-
-                runCatching { pollIncomingCalls(uid) }
-                    .onFailure { Log.d(SVC_TAG, "Call check skipped: ${it.message}") }
-
-                runCatching { pollIncomingMessages(uid) }
-                    .onFailure { Log.d(SVC_TAG, "Message check skipped: ${it.message}") }
-
-                // Poll quickly when backgrounded or locked so calls wake the screen within ~2s
-                delay(if (UChatAppVisibility.isForeground) 3_500L else 2_000L)
+                supabase.ensureRealtimeConnected()
+                runCatching {
+                    pollIncomingCalls(myUid)
+                    pollIncomingMessages(myUid)
+                    syncCallWakeLock()
+                }.onFailure { e ->
+                    Log.w(SVC_TAG, "Realtime sync poll issue: ${e.message}")
+                }
+                val fastPoll = UChatAppVisibility.isForeground ||
+                    activeNotifiedCallIds.isNotEmpty() ||
+                    UChatAppVisibility.activeCallId != null
+                delay(if (fastPoll) 1_800L else 3_000L)
             }
         }
     }
 
+    private fun syncCallWakeLock() {
+        val needsKeepAlive = activeNotifiedCallIds.isNotEmpty() || !UChatAppVisibility.activeCallId.isNullOrBlank()
+        if (needsKeepAlive) {
+            acquireCallWakeLock()
+        } else {
+            releaseCallWakeLock()
+        }
+    }
+
+    @Synchronized
+    private fun acquireCallWakeLock() {
+        val current = callWakeLock
+        if (current != null && current.isHeld) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            callWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "UChat::ActiveCallKeepAlive").apply {
+                setReferenceCounted(false)
+                // Safety cap of 2 hours per call session; released immediately when call ends
+                acquire(2 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    @Synchronized
+    private fun releaseCallWakeLock() {
+        runCatching {
+            val current = callWakeLock
+            if (current != null && current.isHeld) {
+                current.release()
+            }
+            callWakeLock = null
+        }
+    }
+
     private suspend fun pollIncomingCalls(myUid: String) {
+        val settings = localCache.getSettings(myUid)
         val rows = supabase.restGet(
             table = "calls",
             queryParams = listOf(
@@ -167,205 +268,533 @@ class UChatRealtimeService : Service() {
                 "limit" to "5"
             )
         )
-
-        val stillRingingIds = mutableSetOf<String>()
-        val settings = localCache.getSettings(myUid)
-        val allowCallNotif = settings?.callNotif ?: true
-        val soundEnabled = settings?.soundEnabled ?: true
+        val nowMs = System.currentTimeMillis()
+        val liveRingingIds = HashSet<String>()
 
         for (i in 0 until rows.length()) {
             val obj = rows.getJSONObject(i)
             val callId = obj.optString("id", "")
             if (callId.isBlank()) continue
-            stillRingingIds.add(callId)
+            val createdMs = AppTimestamp.parseIso(obj.optString("created_at", ""))?.epochMillis ?: nowMs
+            // Ignore stale unclosed call rows older than 90 seconds
+            if (nowMs - createdMs > 90_000L) continue
+            liveRingingIds.add(callId)
 
-            if (activeNotifiedCallIds.add(callId)) {
-                val callerName = obj.optString("caller_name", "UChat User")
+            val screenOff = !isScreenInteractive()
+            val shouldAlert = settings?.callNotif != false &&
+                (!UChatAppVisibility.isForeground || screenOff) &&
+                UChatAppVisibility.activeCallId != callId
+
+            if (shouldAlert && activeNotifiedCallIds.add(callId)) {
+                val callerName = obj.optString("caller_name", "").ifBlank { "UChat User" }
                 val callerUsername = obj.optString("caller_username", "")
-                val callType = obj.optString("call_type", "audio")
+                val callType = obj.optString("call_type", "voice")
+                val soundEnabled = settings?.soundEnabled != false
+                val ringtoneUri = settings?.ringtoneUri.orEmpty()
 
-                // Only post lockscreen/heads-up notification if user is not already on the active call screen
-                val screenInteractive = isDeviceScreenOn()
-                val alreadyInForegroundUi = UChatAppVisibility.isForeground && screenInteractive
-                if (allowCallNotif && (!alreadyInForegroundUi || UChatAppVisibility.activeCallId != callId)) {
-                    wakeScreenBriefly()
-                    NotificationHelper.notifyIncomingCall(
+                acquireCallWakeLock()
+                wakeScreenForIncomingCall()
+                NotificationHelper.notifyIncomingCall(
+                    context = applicationContext,
+                    callId = callId,
+                    callerName = callerName,
+                    callerUsername = callerUsername,
+                    callType = callType,
+                    soundEnabled = soundEnabled
+                )
+                if (soundEnabled) {
+                    CallAudioController.startIncomingRingtone(
                         context = applicationContext,
                         callId = callId,
-                        callerName = callerName,
-                        callerUsername = callerUsername,
-                        callType = callType,
-                        soundEnabled = soundEnabled
+                        customRingtoneUri = ringtoneUri
                     )
-                    if (!alreadyInForegroundUi && soundEnabled) {
-                        CallAudioController.startIncomingRingtone(
-                            applicationContext,
-                            callId,
-                            settings?.ringtoneUri
-                        )
-                    }
                 }
             }
         }
 
-        // Cancel notifications for calls that were answered, missed, or cancelled
-        val endedCalls = activeNotifiedCallIds.filter { it !in stillRingingIds }
-        endedCalls.forEach { oldId ->
+        // Cancel notifications & ringtone for calls that were answered, missed, or cancelled
+        val endedIds = activeNotifiedCallIds.filter { it !in liveRingingIds }
+        endedIds.forEach { oldId ->
             activeNotifiedCallIds.remove(oldId)
             NotificationHelper.cancelCallNotification(applicationContext, oldId)
-            if (!UChatAppVisibility.isForeground) {
-                CallAudioController.stopAllTones()
+            CallAudioController.stopAllTones()
+        }
+    }
+
+    private suspend fun refreshConversationMetadataIfNeeded(myUid: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastMetaRefreshMs < 20_000L && convMetaCache.isNotEmpty()) return
+        lastMetaRefreshMs = now
+
+        runCatching {
+            val convRows = supabase.restGet(
+                table = "conversations",
+                queryParams = listOf(
+                    "member_uids" to "cs.{\"$myUid\"}",
+                    "order" to "last_message_at.desc",
+                    "limit" to "60"
+                )
+            )
+            for (i in 0 until convRows.length()) {
+                val obj = convRows.getJSONObject(i)
+                val convId = obj.optString("id", "")
+                if (convId.isBlank()) continue
+                val kind = obj.optString("kind", "direct")
+                val members = jsonArrayToList(obj.optJSONArray("member_uids"))
+                val peerUid = if (kind == "direct") members.firstOrNull { it != myUid } else null
+                val namesObj = obj.optJSONObject("member_names")
+                val peerName = when {
+                    peerUid == UserProfile.SERVICE_NOTIFICATION_UID -> "Service Notification"
+                    !peerUid.isNullOrBlank() -> namesObj?.optString(peerUid, "").orEmpty().ifBlank { "UChat User" }
+                    else -> obj.optString("title", "Group Chat")
+                }
+                val title = if (kind == "group") obj.optString("title", "Group Chat") else peerName
+                convMetaCache[convId] = ConvMeta(
+                    id = convId,
+                    kind = kind,
+                    title = title,
+                    memberUids = members,
+                    peerUid = peerUid,
+                    peerName = peerName,
+                    isService = peerUid == UserProfile.SERVICE_NOTIFICATION_UID
+                )
+            }
+        }
+
+        runCatching {
+            val prefRows = supabase.restGet(
+                table = "chat_prefs",
+                queryParams = listOf("owner_id" to "eq.$myUid")
+            )
+            mutedConvIds.clear()
+            for (i in 0 until prefRows.length()) {
+                val p = prefRows.getJSONObject(i)
+                val cid = p.optString("conversation_id", "")
+                if (cid.isNotBlank() && p.optBoolean("muted", false)) {
+                    mutedConvIds.add(cid)
+                }
             }
         }
     }
 
+    private suspend fun isPeerReadOnly(peerUid: String?): Boolean {
+        if (peerUid.isNullOrBlank()) return false
+        if (peerUid == UserProfile.SERVICE_NOTIFICATION_UID) return true
+        profileReadOnlyCache[peerUid]?.let { return it }
+        val readOnly = runCatching {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf(
+                    "select" to "id,is_service_account,is_admin,is_affiliate,no_one_can_reply",
+                    "id" to "eq.$peerUid",
+                    "limit" to "1"
+                )
+            )
+            if (rows.length() > 0) {
+                val p = rows.getJSONObject(0)
+                p.optBoolean("is_service_account", false) ||
+                    (p.optBoolean("no_one_can_reply", false) &&
+                        (p.optBoolean("is_admin", false) || p.optBoolean("is_affiliate", false)))
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        profileReadOnlyCache[peerUid] = readOnly
+        return readOnly
+    }
+
     private suspend fun pollIncomingMessages(myUid: String) {
+        val settings = localCache.getSettings(myUid)
+        if (settings?.msgNotif == false && settings.groupNotif == false) return
+
+        // First pass: capture baseline timestamp so existing history never floods notifications on launch
+        if (!baselineInitialized) {
+            refreshConversationMetadataIfNeeded(myUid, force = true)
+            val latest = runCatching {
+                supabase.restGet(
+                    table = "messages",
+                    queryParams = listOf(
+                        "select" to "id,created_at",
+                        "member_uids" to "cs.{\"$myUid\"}",
+                        "sender_id" to "neq.$myUid",
+                        "order" to "created_at.desc",
+                        "limit" to "15"
+                    )
+                )
+            }.getOrNull()
+            if (latest != null && latest.length() > 0) {
+                val newestIso = latest.getJSONObject(0).optString("created_at", "")
+                if (newestIso.isNotBlank()) {
+                    lastMessagePollIso = newestIso
+                }
+                synchronized(notifiedMessageIds) {
+                    for (i in 0 until latest.length()) {
+                        val id = latest.getJSONObject(i).optString("id", "")
+                        if (id.isNotBlank()) notifiedMessageIds.add(id)
+                    }
+                }
+            } else {
+                lastMessagePollIso = nowIso(System.currentTimeMillis())
+            }
+            baselineInitialized = true
+            return
+        }
+
+        refreshConversationMetadataIfNeeded(myUid, force = false)
+
         val rows = supabase.restGet(
-            table = "conversations",
+            table = "messages",
             queryParams = listOf(
+                "select" to "id,conversation_id,sender_id,sender_name,message_type,text,read_by,deleted,created_at",
                 "member_uids" to "cs.{\"$myUid\"}",
-                "order" to "last_message_at.desc",
-                "limit" to "25"
+                "sender_id" to "neq.$myUid",
+                "deleted" to "eq.false",
+                "created_at" to "gt.$lastMessagePollIso",
+                "order" to "created_at.asc",
+                "limit" to "30"
             )
         )
+        if (rows.length() == 0) return
 
-        val settings = localCache.getSettings(myUid)
-        val prefsMap = localCache.getChatPrefs(myUid).orEmpty()
+        val soundEnabled = settings?.soundEnabled != false
+        var newestSeenIso = lastMessagePollIso
 
         for (i in 0 until rows.length()) {
             val obj = rows.getJSONObject(i)
-            val convId = obj.optString("id", "")
-            if (convId.isBlank()) continue
+            val msgId = obj.optString("id", "")
+            val convId = obj.optString("conversation_id", "")
+            val createdIso = obj.optString("created_at", "")
+            if (createdIso.isNotBlank() && createdIso > newestSeenIso) {
+                newestSeenIso = createdIso
+            }
+            if (msgId.isBlank() || convId.isBlank()) continue
 
-            val lastMsgAtMs = AppTimestamp.parseIso(
-                SupabaseClient.optNullableString(obj, "last_message_at")
-            )?.epochMillis ?: continue
+            val alreadySeen = synchronized(notifiedMessageIds) {
+                if (msgId in notifiedMessageIds) {
+                    true
+                } else {
+                    notifiedMessageIds.add(msgId)
+                    while (notifiedMessageIds.size > 300) {
+                        val first = notifiedMessageIds.iterator().next()
+                        notifiedMessageIds.remove(first)
+                    }
+                    false
+                }
+            }
+            if (alreadySeen) continue
 
-            val prevSeenMs = lastNotifiedConvMsgMs[convId]
-            if (!baselineInitialized) {
-                lastNotifiedConvMsgMs[convId] = lastMsgAtMs
+            // Skip messages already read by me (e.g., read on UChat Web)
+            val readBy = jsonArrayToList(obj.optJSONArray("read_by"))
+            if (myUid in readBy) continue
+
+            // Skip muted conversations
+            if (convId in mutedConvIds) continue
+
+            // Skip if user is actively looking at this exact conversation with screen on
+            if (UChatAppVisibility.isForeground &&
+                isScreenInteractive() &&
+                UChatAppVisibility.activeConversationId == convId
+            ) {
                 continue
             }
 
-            if (prevSeenMs != null && lastMsgAtMs <= prevSeenMs) continue
-            lastNotifiedConvMsgMs[convId] = lastMsgAtMs
-
-            if (lastMsgAtMs <= baselineTimestampMs) continue
-
-            val senderId = obj.optString("last_message_sender_id", "")
-            if (senderId.isBlank() || senderId == myUid) continue
-
-            // Respect muted chat and active foreground conversation
-            val chatPref = prefsMap[convId]
-            if (chatPref?.muted == true || chatPref?.hidden == true) continue
-            val isWatchingThisChat = UChatAppVisibility.isForeground &&
-                isDeviceScreenOn() &&
-                UChatAppVisibility.activeConversationId == convId
-            if (isWatchingThisChat) continue
-
-            val kind = obj.optString("kind", "direct")
-            val isGroup = kind == "group"
-            val allowed = if (isGroup) (settings?.groupNotif ?: true) else (settings?.msgNotif ?: true)
-            if (!allowed) continue
-
-            val memberNames = SupabaseClient.jsonObjectToStringMap(obj.optJSONObject("member_names"))
-            val memberUsernames = SupabaseClient.jsonObjectToStringMap(obj.optJSONObject("member_usernames"))
-            val senderName = memberNames[senderId]?.takeIf { it.isNotBlank() }
-                ?: memberUsernames[senderId]?.let { "@$it" }
-                ?: "UChat User"
-            val title = if (isGroup) {
-                obj.optString("title", "Group Chat").ifBlank { "Group Chat" }
-            } else {
-                senderName
+            // Refresh metadata if this is a brand-new conversation not in cache yet
+            if (!convMetaCache.containsKey(convId)) {
+                refreshConversationMetadataIfNeeded(myUid, force = true)
             }
-            val preview = obj.optString("last_message_text", "").ifBlank { "New message" }
+            val meta = convMetaCache[convId]
+            val isGroup = meta?.kind == "group"
+            val senderId = obj.optString("sender_id", "")
+            val isServiceSender = senderId == UserProfile.SERVICE_NOTIFICATION_UID || meta?.isService == true
+            val senderName = when {
+                isServiceSender -> "Service Notification"
+                else -> obj.optString("sender_name", "").ifBlank { meta?.peerName ?: "UChat" }
+            }
+            val msgType = obj.optString("message_type", "text")
+            val rawText = obj.optString("text", "").trim()
+            val preview = when {
+                rawText.isNotBlank() -> rawText
+                msgType == "image" -> "Photo"
+                msgType == "voice" -> "Voice message"
+                msgType == "audio" -> "Audio"
+                msgType == "video" -> "Video"
+                msgType == "document" -> "Document"
+                else -> "New message"
+            }
+            if (isGroup && settings?.groupNotif == false) continue
+            if (!isGroup && settings?.msgNotif == false) continue
+            val msgMs = AppTimestamp.parseIso(createdIso)?.epochMillis ?: System.currentTimeMillis()
+            val allowReply = if (isGroup) {
+                true
+            } else {
+                !isServiceSender && !isPeerReadOnly(meta?.peerUid ?: senderId)
+            }
 
             NotificationHelper.notifyIncomingMessage(
                 context = applicationContext,
                 conversationId = convId,
-                conversationTitle = title,
                 senderName = senderName,
-                messagePreview = preview,
+                messageText = preview,
                 isGroup = isGroup,
-                soundEnabled = settings?.soundEnabled ?: true
+                conversationTitle = meta?.title,
+                soundEnabled = soundEnabled,
+                messageId = msgId,
+                timestampMs = msgMs,
+                allowReply = allowReply
             )
         }
-        baselineInitialized = true
+
+        lastMessagePollIso = newestSeenIso
     }
 
     private fun handleDeclineFromNotification(callId: String) {
         activeNotifiedCallIds.remove(callId)
         NotificationHelper.cancelCallNotification(applicationContext, callId)
         CallAudioController.stopAllTones()
+        syncCallWakeLock()
         serviceScope.launch {
             runCatching {
-                val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }.format(Date())
-                val body = JSONObject()
-                    .put("status", "rejected")
-                    .put("duration_sec", 0L)
-                    .put("updated_at", now)
-                supabase.restPatch("calls", listOf("id" to "eq.$callId"), body)
+                val now = nowIso(System.currentTimeMillis())
+                supabase.restPatch(
+                    table = "calls",
+                    queryParams = listOf("id" to "eq.$callId"),
+                    body = JSONObject().apply {
+                        put("status", "rejected")
+                        put("ended_at", now)
+                        put("updated_at", now)
+                    }
+                )
+                supabase.notifyLocalChange("calls")
             }
         }
     }
 
-    private fun isDeviceScreenOn(): Boolean {
+    private fun handleEndCallFromNotification(callId: String) {
+        activeNotifiedCallIds.remove(callId)
+        NotificationHelper.cancelCallNotification(applicationContext, callId)
+        NotificationHelper.cancelOngoingCallNotification(applicationContext)
+        CallAudioController.stopAllTones()
+        CallAudioController.resetAudioRouting(applicationContext)
+        releaseCallWakeLock()
+        serviceScope.launch {
+            runCatching {
+                val now = nowIso(System.currentTimeMillis())
+                supabase.restPatch(
+                    table = "calls",
+                    queryParams = listOf("id" to "eq.$callId"),
+                    body = JSONObject().apply {
+                        put("status", "ended")
+                        put("ended_at", now)
+                        put("updated_at", now)
+                    }
+                )
+                supabase.notifyLocalChange("calls")
+            }
+        }
+    }
+
+    private fun handleMarkAsReadFromNotification(conversationId: String) {
+        NotificationHelper.clearConversationNotification(applicationContext, conversationId)
+        serviceScope.launch {
+            val myUid = authManager.currentUserId() ?: return@launch
+            markConversationReadInSupabase(myUid, conversationId)
+        }
+    }
+
+    private fun handleInlineReplyFromNotification(conversationId: String, replyText: String) {
+        serviceScope.launch {
+            val session = authManager.session.value
+            val myUid = session?.userId?.takeIf { it.isNotBlank() } ?: authManager.currentUserId() ?: return@launch
+            val senderName = session?.displayName?.ifBlank { session.username }
+                ?.ifBlank { "UChat User" } ?: "UChat User"
+            val cleanText = replyText.trim().take(4000)
+            if (cleanText.isBlank()) return@launch
+
+            runCatching {
+                // Ensure we have the conversation member_uids
+                var meta = convMetaCache[conversationId]
+                if (meta == null) {
+                    refreshConversationMetadataIfNeeded(myUid, force = true)
+                    meta = convMetaCache[conversationId]
+                }
+                val members = meta?.memberUids?.takeIf { it.isNotEmpty() } ?: run {
+                    val convRows = supabase.restGet(
+                        table = "conversations",
+                        queryParams = listOf("id" to "eq.$conversationId", "limit" to "1")
+                    )
+                    if (convRows.length() > 0) {
+                        jsonArrayToList(convRows.getJSONObject(0).optJSONArray("member_uids"))
+                    } else {
+                        listOf(myUid)
+                    }
+                }
+
+                val now = nowIso(System.currentTimeMillis())
+                val msgPayload = JSONObject().apply {
+                    put("conversation_id", conversationId)
+                    put("sender_id", myUid)
+                    put("sender_name", senderName)
+                    put("member_uids", listToJsonArray(members))
+                    put("message_type", "text")
+                    put("text", cleanText)
+                    put("delivered_to", listToJsonArray(listOf(myUid)))
+                    put("read_by", listToJsonArray(listOf(myUid)))
+                    put("created_at", now)
+                    put("updated_at", now)
+                }
+                supabase.restPost("messages", msgPayload)
+
+                val convPatch = JSONObject().apply {
+                    put("last_message_text", cleanText.take(140))
+                    put("last_message_type", "text")
+                    put("last_message_sender_id", myUid)
+                    put("last_message_at", now)
+                    put("updated_at", now)
+                }
+                supabase.restPatch(
+                    table = "conversations",
+                    queryParams = listOf("id" to "eq.$conversationId"),
+                    body = convPatch
+                )
+
+                markConversationReadInSupabase(myUid, conversationId)
+                NotificationHelper.appendLocalReplyToNotification(applicationContext, conversationId, cleanText)
+                supabase.notifyLocalChange("messages", "conversations", "chat_prefs")
+            }.onFailure { e ->
+                Log.w(SVC_TAG, "Inline notification reply failed: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun markConversationReadInSupabase(myUid: String, conversationId: String) {
+        val now = nowIso(System.currentTimeMillis())
+        runCatching {
+            val prefPayload = JSONObject().apply {
+                put("owner_id", myUid)
+                put("conversation_id", conversationId)
+                put("unread_count", 0L)
+                put("hidden", false)
+                put("updated_at", now)
+            }
+            supabase.restPost(
+                table = "chat_prefs",
+                body = prefPayload,
+                upsert = true,
+                onConflict = "owner_id,conversation_id"
+            )
+        }
+
+        // Also update read_by on recent unread incoming messages in this conversation
+        runCatching {
+            val rows = supabase.restGet(
+                table = "messages",
+                queryParams = listOf(
+                    "select" to "id,sender_id,delivered_to,read_by",
+                    "conversation_id" to "eq.$conversationId",
+                    "sender_id" to "neq.$myUid",
+                    "order" to "created_at.desc",
+                    "limit" to "25"
+                )
+            )
+            for (i in 0 until rows.length()) {
+                val m = rows.getJSONObject(i)
+                val msgId = m.optString("id", "")
+                if (msgId.isBlank()) continue
+                val readBy = jsonArrayToList(m.optJSONArray("read_by"))
+                if (myUid in readBy) continue
+                val deliveredTo = (jsonArrayToList(m.optJSONArray("delivered_to")) + myUid).distinct().take(50)
+                val nextReadBy = (readBy + myUid).distinct().take(50)
+                supabase.restPatch(
+                    table = "messages",
+                    queryParams = listOf("id" to "eq.$msgId", "conversation_id" to "eq.$conversationId"),
+                    body = JSONObject().apply {
+                        put("delivered_to", listToJsonArray(deliveredTo))
+                        put("read_by", listToJsonArray(nextReadBy))
+                        put("updated_at", now)
+                    }
+                )
+            }
+        }
+        supabase.notifyLocalChange("chat_prefs", "messages", "conversations")
+    }
+
+    private fun isScreenInteractive(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         return pm.isInteractive
     }
 
     @Suppress("DEPRECATION")
-    private fun wakeScreenBriefly() {
+    private fun wakeScreenForIncomingCall() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             if (!pm.isInteractive) {
                 val wl = pm.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.FULL_WAKE_LOCK or
                         PowerManager.ACQUIRE_CAUSES_WAKEUP or
                         PowerManager.ON_AFTER_RELEASE,
-                    "UChat:IncomingCallWake"
+                    "UChat::IncomingCallWake"
                 )
-                wl.acquire(10_000L)
+                wl.acquire(15_000L)
             }
         }
     }
 
     override fun onDestroy() {
         monitorJob?.cancel()
-        activeNotifiedCallIds.forEach { NotificationHelper.cancelCallNotification(applicationContext, it) }
+        realtimeCollectorJob?.cancel()
+        activeNotifiedCallIds.forEach {
+            NotificationHelper.cancelCallNotification(applicationContext, it)
+        }
+        CallAudioController.stopAllTones()
         activeNotifiedCallIds.clear()
-        supabase.disconnectRealtime()
+        releaseCallWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun jsonArrayToList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotBlank()) add(s)
+            }
+        }
+    }
+
+    private fun listToJsonArray(items: List<String>): JSONArray =
+        JSONArray().apply { items.forEach { put(it) } }
+
+    private fun nowIso(epochMs: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(epochMs))
+    }
+
     companion object {
-        const val ACTION_START = "com.example.service.ACTION_START"
-        const val ACTION_STOP = "com.example.service.ACTION_STOP"
-        const val ACTION_DECLINE_CALL = "com.example.service.ACTION_DECLINE_CALL"
+        const val ACTION_STOP = "com.example.action.STOP_REALTIME_SERVICE"
+        const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
+        const val ACTION_END_CALL = "com.example.action.END_CALL"
+        const val ACTION_MARK_AS_READ = "com.example.action.MARK_AS_READ"
+        const val ACTION_INLINE_REPLY = "com.example.action.INLINE_REPLY"
 
         fun start(context: Context) {
+            if (!SupabaseConfig.isConfigured) return
+            val intent = Intent(context, UChatRealtimeService::class.java)
             runCatching {
-                val intent = Intent(context.applicationContext, UChatRealtimeService::class.java).apply {
-                    action = ACTION_START
-                }
-                ContextCompat.startForegroundService(context.applicationContext, intent)
+                ContextCompat.startForegroundService(context, intent)
             }.onFailure { e ->
-                Log.w(SVC_TAG, "Could not start realtime service: ${e.message}")
+                Log.w(SVC_TAG, "startForegroundService deferred: ${e.message}")
             }
         }
 
         fun stop(context: Context) {
-            runCatching {
-                val intent = Intent(context.applicationContext, UChatRealtimeService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                context.applicationContext.startService(intent)
+            val intent = Intent(context, UChatRealtimeService::class.java).apply {
+                action = ACTION_STOP
             }
+            runCatching { context.startService(intent) }
         }
     }
 }

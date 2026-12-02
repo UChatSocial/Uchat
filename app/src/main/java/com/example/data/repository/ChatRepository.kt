@@ -226,20 +226,72 @@ class ChatRepository(
 
     fun observeChatPrefs(userId: String): Flow<Map<String, ChatPref>> =
         supabase.observeTable(
-            tables = setOf("chat_prefs"),
-            fallbackPollMs = 15_000L,
+            tables = setOf("chat_prefs", "messages", "conversations"),
+            fallbackPollMs = 5_000L,
             initialCached = { cache?.getChatPrefs(userId) }
         ) {
             val rows = supabase.restGet(
                 table = "chat_prefs",
                 queryParams = listOf("owner_id" to "eq.$userId")
             )
-            buildMap {
-                for (i in 0 until rows.length()) {
-                    val pref = parseChatPref(rows.getJSONObject(i))
-                    if (pref.conversationId.isNotBlank()) put(pref.conversationId, pref)
+            val prefsByConv = LinkedHashMap<String, ChatPref>()
+            for (i in 0 until rows.length()) {
+                val pref = parseChatPref(rows.getJSONObject(i))
+                if (pref.conversationId.isNotBlank()) prefsByConv[pref.conversationId] = pref
+            }
+
+            // Compute live unread count from incoming messages where userId is not in read_by
+            val computedUnread = HashMap<String, Long>()
+            runCatching {
+                val msgRows = supabase.restGet(
+                    table = "messages",
+                    queryParams = listOf(
+                        "select" to "id,conversation_id,sender_id,read_by,deleted,created_at",
+                        "member_uids" to "cs.{\"$userId\"}",
+                        "sender_id" to "neq.$userId",
+                        "deleted" to "eq.false",
+                        "order" to "created_at.desc",
+                        "limit" to "200"
+                    )
+                )
+                for (i in 0 until msgRows.length()) {
+                    val m = msgRows.getJSONObject(i)
+                    val convId = m.optString("conversation_id", "")
+                    if (convId.isBlank()) continue
+                    val readBy = jsonArrayToStringList(m.optJSONArray("read_by"))
+                    if (userId in readBy) continue
+                    val pref = prefsByConv[convId]
+                    val msgMs = AppTimestamp.parseIso(optNullableString(m, "created_at"))?.epochMillis ?: 0L
+                    val prefUpdatedMs = pref?.updatedAt?.epochMillis ?: 0L
+                    val markedReadAfter = pref != null && pref.unreadCount == 0L && prefUpdatedMs > 0L && msgMs <= prefUpdatedMs
+                    if (!markedReadAfter) {
+                        computedUnread[convId] = (computedUnread[convId] ?: 0L) + 1L
+                    }
                 }
-            }.also { cache?.putChatPrefs(userId, it) }
+            }
+
+            val merged = buildMap<String, ChatPref> {
+                val allConvIds = prefsByConv.keys + computedUnread.keys
+                for (convId in allConvIds) {
+                    val existing = prefsByConv[convId]
+                    val computed = computedUnread[convId] ?: 0L
+                    if (existing != null) {
+                        val effectiveUnread = maxOf(existing.unreadCount, computed)
+                        put(convId, existing.copy(unreadCount = effectiveUnread))
+                    } else if (computed > 0L) {
+                        put(
+                            convId,
+                            ChatPref(
+                                id = convId,
+                                conversationId = convId,
+                                unreadCount = computed
+                            )
+                        )
+                    }
+                }
+            }
+            cache?.putChatPrefs(userId, merged)
+            merged
         }
 
     fun observeMessageCount(userId: String, conversationId: String): Flow<Int> =
