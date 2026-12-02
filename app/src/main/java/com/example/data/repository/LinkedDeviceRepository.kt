@@ -58,13 +58,15 @@ class LinkedDeviceRepository(
     ): Result<LinkedDevice> = runCatching {
         val cleanedCode = normalizeCode(code)
             ?: throw IllegalArgumentException("Invalid UChat Web QR or pairing code.")
+        val loginInfo = appContext?.let { ctx ->
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                runCatching { ServiceNotificationManager.collectLoginContextInfo(ctx) }.getOrNull()
+            } ?: ServiceNotificationManager.buildLocalFallbackLoginContext(ctx)
+        }
         val now = Date()
         val fallbackDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now)
         val fallbackTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)
-        val loginInfo = appContext?.let { ctx ->
-            runCatching { ServiceNotificationManager.collectLoginContextInfo(ctx) }.getOrNull()
-        }
-        val body = JSONObject().apply {
+        val fullBody = JSONObject().apply {
             put("p_code", cleanedCode)
             if (!customDeviceName.isNullOrBlank()) {
                 put("p_custom_device_name", sanitizeLabel(customDeviceName, 60))
@@ -74,8 +76,40 @@ class LinkedDeviceRepository(
             put("p_login_date", loginInfo?.loginDate ?: fallbackDate)
             put("p_login_time", loginInfo?.loginTime ?: fallbackTime)
         }
-        val raw = supabase.restRpc("uchat_approve_qr_link", body)
-        val linked = parseLinkedDevice(JSONObject(raw))
+        var serverAlertSent = true
+        val raw = runCatching {
+            supabase.restRpc("uchat_approve_qr_link", fullBody)
+        }.recoverCatching { err ->
+            val msg = err.message.orEmpty().lowercase(Locale.US)
+            if (msg.contains("could not find the function") || msg.contains("p_ip_address")) {
+                serverAlertSent = false
+                val legacyBody = JSONObject().apply {
+                    put("p_code", cleanedCode)
+                    if (!customDeviceName.isNullOrBlank()) {
+                        put("p_custom_device_name", sanitizeLabel(customDeviceName, 60))
+                    }
+                }
+                supabase.restRpc("uchat_approve_qr_link", legacyBody)
+            } else {
+                throw err
+            }
+        }.getOrThrow()
+
+        val parsed = JSONObject(raw)
+        val linked = parseLinkedDevice(parsed)
+        val deliveredByServer = serverAlertSent && parsed.optBoolean("web_alert_sent", true)
+        val ctx = appContext
+        if (!deliveredByServer && ctx != null) {
+            runCatching {
+                ServiceNotificationManager.recordLoginAndNotify(
+                    context = ctx,
+                    supabase = supabase,
+                    isExplicitLogin = true,
+                    customDeviceName = "${linked.deviceName} (UChat Web)",
+                    preCollectedInfo = loginInfo
+                )
+            }
+        }
         supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
         linked
     }

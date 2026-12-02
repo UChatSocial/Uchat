@@ -38,8 +38,8 @@ data class LoginContextInfo(
 object ServiceNotificationManager {
 
     private val geoHttp = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
         .build()
 
     fun getOrCreateDeviceId(context: Context): String {
@@ -60,6 +60,18 @@ object ServiceNotificationManager {
             else -> "$manufacturer $model".trim()
         }
         return combined.replaceFirstChar { it.uppercase() }.take(80)
+    }
+
+    fun buildLocalFallbackLoginContext(context: Context): LoginContextInfo {
+        val now = Date()
+        return LoginContextInfo(
+            deviceId = getOrCreateDeviceId(context),
+            deviceName = buildDeviceName(),
+            ipAddress = "Unavailable",
+            location = "Unavailable",
+            loginDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now),
+            loginTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)
+        )
     }
 
     fun buildWelcomeMessage(username: String): String {
@@ -191,24 +203,39 @@ object ServiceNotificationManager {
     suspend fun recordLoginAndNotify(
         context: Context,
         supabase: SupabaseClient,
-        isExplicitLogin: Boolean = false
+        isExplicitLogin: Boolean = false,
+        customDeviceName: String? = null,
+        preCollectedInfo: LoginContextInfo? = null
     ) = withContext(Dispatchers.IO) {
-        val info = collectLoginContextInfo(context)
-        runCatching {
-            val payload = JSONObject()
-                .put("p_device_id", info.deviceId)
-                .put("p_device_name", info.deviceName)
-                .put("p_ip_address", info.ipAddress)
-                .put("p_location", info.location)
-                .put("p_login_date", info.loginDate)
-                .put("p_login_time", info.loginTime)
-                .put("p_is_explicit_login", isExplicitLogin)
-            val result = supabase.restRpc("uchat_service_record_device_login", payload)
-            if (result.trim().equals("true", ignoreCase = true) || isExplicitLogin) {
+        val info = preCollectedInfo ?: collectLoginContextInfo(context)
+        val targetDeviceName = customDeviceName?.takeIf { it.isNotBlank() } ?: info.deviceName
+        val basePayload = JSONObject()
+            .put("p_device_id", if (customDeviceName != null) "web_${UUID.randomUUID().toString().replace("-", "").take(16)}" else info.deviceId)
+            .put("p_device_name", targetDeviceName)
+            .put("p_ip_address", info.ipAddress)
+            .put("p_location", info.location)
+            .put("p_login_date", info.loginDate)
+            .put("p_login_time", info.loginTime)
+        val payloadWithFlag = JSONObject(basePayload.toString())
+            .put("p_is_explicit_login", isExplicitLogin)
+
+        val result = runCatching {
+            supabase.restRpc("uchat_service_record_device_login", payloadWithFlag)
+        }.recoverCatching { err ->
+            val msg = err.message.orEmpty().lowercase(Locale.US)
+            if (msg.contains("could not find the function") || msg.contains("p_is_explicit_login")) {
+                supabase.restRpc("uchat_service_record_device_login", basePayload)
+            } else {
+                throw err
+            }
+        }
+
+        result.onSuccess { res ->
+            if (res.trim().equals("true", ignoreCase = true) || isExplicitLogin) {
                 supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
             }
         }.onFailure { err ->
-            Log.w(SVC_NOTIF_TAG, "New-device login notification skipped: ${err.message}")
+            Log.w(SVC_NOTIF_TAG, "Login alert notification warning: ${err.message}")
         }
     }
 

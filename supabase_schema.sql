@@ -3630,5 +3630,520 @@ grant execute on function public.uchat_service_record_device_login(text, text, t
 grant execute on function public.uchat_approve_qr_link(text, text, text, text, text, text) to anon, authenticated;
 grant execute on function public.uchat_admin_delete_all_non_admin_users() to anon, authenticated;
 
+-- ============================================================================
+-- UChat v5 Atomic Server-Side Login & UChat Web Login Alerts (100% Reliable)
+-- ============================================================================
+
+create or replace function public.uchat_extract_request_ip()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_headers jsonb;
+  v_raw text;
+begin
+  v_headers := nullif(current_setting('request.headers', true), '')::jsonb;
+  if v_headers is null then return ''; end if;
+  v_raw := coalesce(
+    nullif(trim(v_headers ->> 'cf-connecting-ip'), ''),
+    nullif(trim(v_headers ->> 'x-real-ip'), ''),
+    nullif(trim(split_part(coalesce(v_headers ->> 'x-forwarded-for', ''), ',', 1)), '')
+  );
+  return left(coalesce(v_raw, ''), 64);
+exception when others then
+  return '';
+end;
+$$;
+
+-- Ensure Service Notification alerts also unarchive & unhide the chat in chat_prefs
+create or replace function public.uchat_deliver_system_or_privileged_dm(
+  p_sender_id text,
+  p_recipient_id text,
+  p_text text
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_sender record;
+  v_recipient record;
+  v_uid_a text;
+  v_uid_b text;
+  v_conv_id text;
+  v_members text[];
+  v_names jsonb;
+  v_usernames jsonb;
+  v_now timestamptz := now();
+  v_preview text;
+begin
+  if p_sender_id = 'uchat_service_notification' then
+    perform set_config('uchat.bypass_admin_guard', '1', true);
+    insert into public.profiles (
+      id, username, username_lower, display_name, display_name_lower,
+      about, avatar_url, online, discoverable, show_last_seen, show_online,
+      show_about, show_profile_photo, show_birthday, read_receipts,
+      is_admin, is_affiliate, is_service_account, no_one_can_reply, is_blocked,
+      created_at, updated_at
+    ) values (
+      'uchat_service_notification', '', '', 'Service Notification', 'service notification',
+      'Official UChat notification', '__uchat_service_logo__', false, false, false, false,
+      false, true, false, false,
+      false, false, true, true, false,
+      v_now, v_now
+    )
+    on conflict (id) do update
+      set display_name = 'Service Notification',
+          display_name_lower = 'service notification',
+          username = '',
+          username_lower = '',
+          about = 'Official UChat notification',
+          avatar_url = '__uchat_service_logo__',
+          online = false,
+          discoverable = false,
+          show_last_seen = false,
+          show_online = false,
+          show_about = false,
+          is_service_account = true,
+          no_one_can_reply = true,
+          updated_at = v_now;
+  end if;
+
+  select id, username, display_name, avatar_url into v_sender
+  from public.profiles where id = p_sender_id limit 1;
+  if v_sender is null then raise exception 'Sender profile not found.'; end if;
+
+  select id, username, display_name, avatar_url into v_recipient
+  from public.profiles where id = p_recipient_id limit 1;
+  if v_recipient is null then raise exception 'Recipient profile not found.'; end if;
+
+  if p_sender_id <= p_recipient_id then
+    v_uid_a := p_sender_id; v_uid_b := p_recipient_id;
+  else
+    v_uid_a := p_recipient_id; v_uid_b := p_sender_id;
+  end if;
+
+  v_conv_id := 'direct_' || v_uid_a || '_' || v_uid_b;
+  v_members := array[v_uid_a, v_uid_b];
+  v_names := jsonb_build_object(
+    p_sender_id, coalesce(nullif(v_sender.display_name, ''), nullif(v_sender.username, ''), 'Service Notification'),
+    p_recipient_id, coalesce(nullif(v_recipient.display_name, ''), v_recipient.username)
+  );
+  v_usernames := jsonb_build_object(
+    p_sender_id, coalesce(v_sender.username, ''),
+    p_recipient_id, coalesce(v_recipient.username, '')
+  );
+  v_preview := left(regexp_replace(coalesce(p_text, ''), '\[/?(b|i|u|s)\]|\[color=#[0-9A-Fa-f]{6}\]|\[/color\]', '', 'gi'), 140);
+
+  insert into public.conversations (
+    id, kind, member_uids, admin_uids, title, description,
+    member_names, member_usernames,
+    last_message_text, last_message_type, last_message_sender_id, last_message_at,
+    created_by, created_at, updated_at
+  ) values (
+    v_conv_id, 'direct', v_members, array[p_sender_id], '', '',
+    v_names, v_usernames,
+    v_preview, 'text', p_sender_id, v_now,
+    p_sender_id, v_now, v_now
+  )
+  on conflict (id) do update
+    set member_names = public.conversations.member_names || excluded.member_names,
+        member_usernames = public.conversations.member_usernames || excluded.member_usernames,
+        last_message_text = excluded.last_message_text,
+        last_message_type = 'text',
+        last_message_sender_id = p_sender_id,
+        last_message_at = v_now,
+        updated_at = v_now;
+
+  perform set_config('uchat.bypass_no_reply_guard', '1', true);
+  insert into public.messages (
+    conversation_id, sender_id, sender_name, member_uids,
+    message_type, text, delivered_to, read_by, created_at, updated_at
+  ) values (
+    v_conv_id, p_sender_id,
+    coalesce(nullif(v_sender.display_name, ''), nullif(v_sender.username, ''), 'Service Notification'),
+    v_members, 'text', left(trim(coalesce(p_text, '')), 4000),
+    array[p_sender_id], array[p_sender_id], v_now, v_now
+  );
+
+  insert into public.chat_prefs (owner_id, conversation_id, unread_count, hidden, archived, created_at, updated_at)
+  values (p_recipient_id, v_conv_id, 1, false, false, v_now, v_now)
+  on conflict (owner_id, conversation_id) do update
+    set unread_count = public.chat_prefs.unread_count + 1,
+        hidden = false,
+        archived = false,
+        updated_at = v_now;
+
+  insert into public.chat_prefs (owner_id, conversation_id, unread_count, hidden, archived, created_at, updated_at)
+  values (p_sender_id, v_conv_id, 0, false, false, v_now, v_now)
+  on conflict (owner_id, conversation_id) do update
+    set hidden = false,
+        archived = false,
+        updated_at = v_now;
+
+  return v_conv_id;
+end;
+$$;
+
+-- Atomic Login Alert inside uchat_signin (works for new APK, old APK, and any client!)
+drop function if exists public.uchat_signin(text, text);
+drop function if exists public.uchat_signin(text, text, text, text, text, text, text, text);
+create or replace function public.uchat_signin(
+  p_username text,
+  p_password text,
+  p_device_id text default '',
+  p_device_name text default 'Android Device',
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_password text := coalesce(p_password, '');
+  v_account record;
+  v_display_name text;
+  v_token text;
+  v_token_hash text;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 80);
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_msg text;
+begin
+  if v_username = '' or v_password = '' then
+    raise exception 'Please enter both your @username and password.';
+  end if;
+
+  select user_id, username_lower, password_hash into v_account
+  from public.user_accounts where username_lower = v_username limit 1;
+
+  if v_account is null or v_account.password_hash <> crypt(v_password, v_account.password_hash) then
+    raise exception 'Invalid @username or password.';
+  end if;
+
+  delete from public.user_sessions where user_id = v_account.user_id and expires_at <= v_now;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token_hash := encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex');
+  insert into public.user_sessions (token_hash, user_id, device_name, device_type, platform, last_active_at, expires_at, created_at)
+  values (v_token_hash, v_account.user_id, v_dev_name, 'mobile', 'Android', v_now, v_now + interval '90 days', v_now);
+
+  if v_dev_id <> '' then
+    insert into public.user_device_logins (user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at)
+    values (v_account.user_id, v_dev_id, v_dev_name, v_ip, v_loc, v_now, v_now)
+    on conflict (user_id, device_id) do update
+      set device_name = excluded.device_name,
+          ip_address = excluded.ip_address,
+          location = excluded.location,
+          last_seen_at = v_now;
+  end if;
+
+  if v_account.user_id <> 'uchat_service_notification' then
+    v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected.\n\n'
+      || '📅 Date: ' || v_date || E'\n'
+      || '🕒 Time: ' || v_time || E'\n'
+      || '🌐 IP Address: ' || v_ip || E'\n'
+      || '📱 Device: ' || v_dev_name || E'\n'
+      || '📍 Location: ' || v_loc;
+    perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_account.user_id, v_msg);
+  end if;
+
+  select display_name into v_display_name from public.profiles where id = v_account.user_id limit 1;
+
+  return jsonb_build_object(
+    'user_id', v_account.user_id,
+    'username', v_account.username_lower,
+    'display_name', coalesce(v_display_name, v_account.username_lower),
+    'session_token', v_token,
+    'login_alert_sent', true
+  );
+end;
+$$;
+
+-- Upgrade uchat_approve_qr_link with IP header fallback & web_alert_sent flag
+drop function if exists public.uchat_approve_qr_link(text, text);
+drop function if exists public.uchat_approve_qr_link(text, text, text, text, text, text);
+create or replace function public.uchat_approve_qr_link(
+  p_code text,
+  p_custom_device_name text default null,
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_raw text := trim(coalesce(p_code, ''));
+  v_qr_hash text := encode(digest(convert_to(lower(v_raw), 'UTF8'), 'sha256'), 'hex');
+  v_pair_clean text := upper(regexp_replace(v_raw, '[^A-Za-z0-9]', '', 'g'));
+  v_pair_hash text := encode(digest(convert_to(v_pair_clean, 'UTF8'), 'sha256'), 'hex');
+  v_req record;
+  v_session_id uuid := gen_random_uuid();
+  v_session_token text := encode(gen_random_bytes(32), 'hex');
+  v_session_hash text;
+  v_device_label text;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_msg text;
+begin
+  if v_uid is null then raise exception 'Please sign in to UChat on your phone before linking a device.'; end if;
+  if v_raw = '' then raise exception 'Invalid QR code or pairing code.'; end if;
+
+  delete from public.qr_link_requests where expires_at <= v_now;
+
+  select * into v_req from public.qr_link_requests
+  where (qr_code_hash = v_qr_hash or pairing_code_hash = v_pair_hash)
+    and status = 'pending' and expires_at > v_now
+  limit 1 for update;
+
+  if v_req is null then
+    raise exception 'QR code expired or already used. Refresh the QR code on UChat Web and scan again.';
+  end if;
+
+  v_device_label := coalesce(
+    nullif(left(trim(regexp_replace(coalesce(p_custom_device_name, ''), '[[:cntrl:]]', '', 'g')), 60), ''),
+    v_req.device_name
+  );
+  v_session_hash := encode(digest(convert_to(v_session_token, 'UTF8'), 'sha256'), 'hex');
+
+  insert into public.user_sessions (id, token_hash, user_id, device_name, device_type, platform, last_active_at, expires_at, created_at)
+  values (v_session_id, v_session_hash, v_uid, v_device_label, 'web', v_req.platform, v_now, v_now + interval '30 days', v_now);
+
+  update public.qr_link_requests
+  set status = 'approved', approved_user_id = v_uid, approved_session_id = v_session_id,
+      issued_token = v_session_token, device_name = v_device_label, expires_at = v_now + interval '60 seconds'
+  where qr_code_hash = v_req.qr_code_hash;
+
+  v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected on UChat Web.\n\n'
+    || '📅 Date: ' || v_date || E'\n'
+    || '🕒 Time: ' || v_time || E'\n'
+    || '🌐 IP Address: ' || v_ip || E'\n'
+    || '💻 Device: ' || v_device_label || E' (UChat Web)\n'
+    || '📍 Location: ' || v_loc;
+  perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_uid, v_msg);
+
+  return jsonb_build_object(
+    'id', v_session_id,
+    'device_name', v_device_label,
+    'device_type', 'web',
+    'platform', v_req.platform,
+    'last_active_at', v_now,
+    'created_at', v_now,
+    'expires_at', v_now + interval '30 days',
+    'is_current', false,
+    'web_alert_sent', true
+  );
+end;
+$$;
+
+-- Upgrade uchat_web_claim_qr as a guaranteed fallback alert when UChat Web claims the session
+drop function if exists public.uchat_web_claim_qr(text, text);
+drop function if exists public.uchat_web_claim_qr(text, text, text, text, text, text);
+create or replace function public.uchat_web_claim_qr(
+  p_qr_code text,
+  p_poll_secret text,
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_qr_hash text := encode(digest(convert_to(lower(trim(coalesce(p_qr_code, ''))), 'UTF8'), 'sha256'), 'hex');
+  v_secret_hash text := encode(digest(convert_to(trim(coalesce(p_poll_secret, '')), 'UTF8'), 'sha256'), 'hex');
+  v_req record;
+  v_profile record;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_conv_id text;
+  v_already_alerted boolean := false;
+  v_msg text;
+begin
+  select * into v_req
+  from public.qr_link_requests
+  where qr_code_hash = v_qr_hash
+    and poll_secret_hash = v_secret_hash
+  limit 1
+  for update;
+
+  if v_req is null or v_req.expires_at <= v_now or v_req.status = 'claimed' then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if v_req.status = 'pending' then
+    return jsonb_build_object('status', 'pending');
+  end if;
+
+  if v_req.status = 'approved' and v_req.issued_token is not null and v_req.approved_user_id is not null then
+    update public.qr_link_requests
+    set status = 'claimed',
+        issued_token = null
+    where qr_code_hash = v_req.qr_code_hash;
+
+    if 'uchat_service_notification' <= v_req.approved_user_id then
+      v_conv_id := 'direct_uchat_service_notification_' || v_req.approved_user_id;
+    else
+      v_conv_id := 'direct_' || v_req.approved_user_id || '_uchat_service_notification';
+    end if;
+
+    select exists (
+      select 1 from public.messages
+      where conversation_id = v_conv_id
+        and sender_id = 'uchat_service_notification'
+        and text like '%UChat Web%'
+        and created_at >= v_now - interval '60 seconds'
+    ) into v_already_alerted;
+
+    if not coalesce(v_already_alerted, false) then
+      v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected on UChat Web.\n\n'
+        || '📅 Date: ' || v_date || E'\n'
+        || '🕒 Time: ' || v_time || E'\n'
+        || '🌐 IP Address: ' || v_ip || E'\n'
+        || '💻 Device: ' || coalesce(nullif(v_req.device_name, ''), 'Web Browser') || E' (UChat Web)\n'
+        || '📍 Location: ' || v_loc;
+      perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_req.approved_user_id, v_msg);
+    end if;
+
+    select id, username, display_name, avatar_url into v_profile
+    from public.profiles
+    where id = v_req.approved_user_id
+    limit 1;
+
+    return jsonb_build_object(
+      'status', 'approved',
+      'user_id', v_req.approved_user_id,
+      'username', coalesce(v_profile.username, ''),
+      'display_name', coalesce(v_profile.display_name, ''),
+      'avatar_url', v_profile.avatar_url,
+      'session_token', v_req.issued_token,
+      'session_id', v_req.approved_session_id
+    );
+  end if;
+
+  return jsonb_build_object('status', 'expired');
+end;
+$$;
+
+-- Deduplicate uchat_service_record_device_login against alerts just sent by uchat_signin
+drop function if exists public.uchat_service_record_device_login(text, text, text, text, text, text);
+drop function if exists public.uchat_service_record_device_login(text, text, text, text, text, text, boolean);
+create or replace function public.uchat_service_record_device_login(
+  p_device_id text,
+  p_device_name text default 'Android Device',
+  p_ip_address text default 'Unavailable',
+  p_location text default 'Unavailable',
+  p_login_date text default '',
+  p_login_time text default '',
+  p_is_explicit_login boolean default false
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 80);
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_has_other_device boolean := false;
+  v_already_known boolean := false;
+  v_active_other_sessions boolean := false;
+  v_conv_id text;
+  v_recent_alert boolean := false;
+  v_msg text;
+begin
+  if v_uid is null or v_dev_id = '' or v_uid = 'uchat_service_notification' then
+    return false;
+  end if;
+
+  select exists (select 1 from public.user_device_logins where user_id = v_uid and device_id = v_dev_id) into v_already_known;
+  select exists (select 1 from public.user_device_logins where user_id = v_uid and device_id <> v_dev_id) into v_has_other_device;
+  select (count(*) > 1) into v_active_other_sessions from public.user_sessions where user_id = v_uid and expires_at > now();
+
+  insert into public.user_device_logins (user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at)
+  values (v_uid, v_dev_id, v_dev_name, v_ip, v_loc, now(), now())
+  on conflict (user_id, device_id) do update
+    set device_name = excluded.device_name, ip_address = excluded.ip_address, location = excluded.location, last_seen_at = now();
+
+  if 'uchat_service_notification' <= v_uid then
+    v_conv_id := 'direct_uchat_service_notification_' || v_uid;
+  else
+    v_conv_id := 'direct_' || v_uid || '_uchat_service_notification';
+  end if;
+
+  if not coalesce(p_is_explicit_login, false) then
+    select exists (
+      select 1 from public.messages
+      where conversation_id = v_conv_id
+        and sender_id = 'uchat_service_notification'
+        and text like 'New Login Detected%'
+        and created_at >= now() - interval '20 seconds'
+    ) into v_recent_alert;
+    if coalesce(v_recent_alert, false) then
+      return false;
+    end if;
+  end if;
+
+  if coalesce(p_is_explicit_login, false) or (not v_already_known and (v_has_other_device or v_active_other_sessions)) then
+    v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected.\n\n'
+      || '📅 Date: ' || v_date || E'\n'
+      || '🕒 Time: ' || v_time || E'\n'
+      || '🌐 IP Address: ' || v_ip || E'\n'
+      || '📱 Device: ' || v_dev_name || E'\n'
+      || '📍 Location: ' || v_loc;
+    perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_uid, v_msg);
+    return true;
+  end if;
+
+  return false;
+end;
+$$;
+
+grant execute on function public.uchat_signin(text, text, text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.uchat_approve_qr_link(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.uchat_web_claim_qr(text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.uchat_service_record_device_login(text, text, text, text, text, text, boolean) to anon, authenticated;
+
 notify pgrst, 'reload schema';
+
 

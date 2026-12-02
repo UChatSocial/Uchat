@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.LoginContextInfo
+import com.example.data.ServiceNotificationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,6 +40,15 @@ data class UChatSession(
     val username: String,
     val displayName: String,
     val sessionToken: String
+)
+
+enum class AuthEventKind { SIGN_UP, SIGN_IN }
+
+data class PendingAuthEvent(
+    val userId: String,
+    val kind: AuthEventKind,
+    val serverAlertSent: Boolean,
+    val loginInfo: LoginContextInfo? = null
 )
 
 /**
@@ -73,6 +85,16 @@ class UChatAuthManager(private val appContext: Context) {
 
     private val _initializing = MutableStateFlow(_session.value == null)
     val initializing: StateFlow<Boolean> = _initializing.asStateFlow()
+
+    @Volatile
+    private var pendingAuthEvent: PendingAuthEvent? = null
+
+    fun consumePendingAuthEvent(userId: String): PendingAuthEvent? {
+        val current = pendingAuthEvent ?: return null
+        if (current.userId != userId) return null
+        pendingAuthEvent = null
+        return current
+    }
 
     init {
         val fastRestored = _session.value
@@ -228,6 +250,12 @@ class UChatAuthManager(private val appContext: Context) {
                 }
                 val session = parseSession(JSONObject(text))
                     ?: return@withContext Result.failure(IllegalStateException("Invalid sign-up response from Supabase."))
+                // Record auth event BEFORE saveSession emits _session so MainActivity never misses it
+                pendingAuthEvent = PendingAuthEvent(
+                    userId = session.userId,
+                    kind = AuthEventKind.SIGN_UP,
+                    serverAlertSent = true
+                )
                 saveSession(session)
                 Result.success(session)
             }
@@ -250,30 +278,78 @@ class UChatAuthManager(private val appContext: Context) {
                 return@withContext Result.failure(IllegalArgumentException("Please enter your password."))
             }
 
-            val payload = JSONObject()
+            // Collect device/IP/location/date/time quickly (max 2.5s) to pass straight into uchat_signin
+            val loginInfo = withTimeoutOrNull(2_500L) {
+                ServiceNotificationManager.collectLoginContextInfo(appContext)
+            } ?: ServiceNotificationManager.buildLocalFallbackLoginContext(appContext)
+
+            val fullPayload = JSONObject()
                 .put("p_username", username)
                 .put("p_password", password)
+                .put("p_device_id", loginInfo.deviceId)
+                .put("p_device_name", loginInfo.deviceName)
+                .put("p_ip_address", loginInfo.ipAddress)
+                .put("p_location", loginInfo.location)
+                .put("p_login_date", loginInfo.loginDate)
+                .put("p_login_time", loginInfo.loginTime)
                 .toString()
 
-            val req = Request.Builder()
+            val fullReq = Request.Builder()
                 .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signin")
                 .addHeader("apikey", SupabaseConfig.anonKey)
                 .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
                 .addHeader("Content-Type", "application/json")
                 .addHeader("Accept", "application/json")
-                .post(payload.toRequestBody(JSON_MEDIA))
+                .post(fullPayload.toRequestBody(JSON_MEDIA))
                 .build()
 
-            http.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException(extractRpcError(text, resp.code)))
-                }
-                val session = parseSession(JSONObject(text))
-                    ?: return@withContext Result.failure(IllegalStateException("Invalid sign-in response from Supabase."))
-                saveSession(session)
-                Result.success(session)
+            var serverAlertSent = true
+            var responseCode: Int
+            var responseText: String
+            http.newCall(fullReq).execute().use { resp ->
+                responseCode = resp.code
+                responseText = resp.body?.string().orEmpty()
             }
+
+            // Graceful fallback for Supabase databases that still have the 2-arg uchat_signin signature
+            val lowerBody = responseText.lowercase()
+            if (responseCode == 404 || (responseCode !in 200..299 && (lowerBody.contains("could not find the function") || lowerBody.contains("p_device_id")))) {
+                serverAlertSent = false
+                val legacyPayload = JSONObject()
+                    .put("p_username", username)
+                    .put("p_password", password)
+                    .toString()
+                val legacyReq = Request.Builder()
+                    .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signin")
+                    .addHeader("apikey", SupabaseConfig.anonKey)
+                    .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Accept", "application/json")
+                    .post(legacyPayload.toRequestBody(JSON_MEDIA))
+                    .build()
+                http.newCall(legacyReq).execute().use { resp ->
+                    responseCode = resp.code
+                    responseText = resp.body?.string().orEmpty()
+                }
+            }
+
+            if (responseCode !in 200..299) {
+                return@withContext Result.failure(IllegalStateException(extractRpcError(responseText, responseCode)))
+            }
+            val parsedObj = JSONObject(responseText)
+            val session = parseSession(parsedObj)
+                ?: return@withContext Result.failure(IllegalStateException("Invalid sign-in response from Supabase."))
+            val alertDeliveredByServer = serverAlertSent && parsedObj.optBoolean("login_alert_sent", true)
+
+            // Record auth event BEFORE saveSession emits _session so MainActivity never races with AuthScreen unmount
+            pendingAuthEvent = PendingAuthEvent(
+                userId = session.userId,
+                kind = AuthEventKind.SIGN_IN,
+                serverAlertSent = alertDeliveredByServer,
+                loginInfo = loginInfo
+            )
+            saveSession(session)
+            Result.success(session)
         } catch (e: Exception) {
             Result.failure(IllegalStateException(mapNetworkError(e)))
         }

@@ -622,23 +622,39 @@ private fun AuthenticatedUChatApp(
         inactivityCheckPassed = true
         viewModel.publishMyE2eePublicKey()
         launch {
-            if (isNewlyCreatedAccount) {
-                ServiceNotificationManager.notifyNewAccountCreated(
-                    context = context,
-                    supabase = supabase,
-                    username = suggestedUsername
-                )
-                onConsumedNewAccountFlag()
-            } else {
-                val explicit = isFreshSignIn
-                if (explicit) {
-                    onConsumedFreshSignInFlag()
+            val authEvent = supabase.auth.consumePendingAuthEvent(currentUserId)
+            when {
+                isNewlyCreatedAccount || authEvent?.kind == com.example.data.supabase.AuthEventKind.SIGN_UP -> {
+                    ServiceNotificationManager.notifyNewAccountCreated(
+                        context = context,
+                        supabase = supabase,
+                        username = suggestedUsername
+                    )
+                    onConsumedNewAccountFlag()
                 }
-                ServiceNotificationManager.recordLoginAndNotify(
-                    context = context,
-                    supabase = supabase,
-                    isExplicitLogin = explicit
-                )
+                isFreshSignIn || authEvent?.kind == com.example.data.supabase.AuthEventKind.SIGN_IN -> {
+                    if (isFreshSignIn) onConsumedFreshSignInFlag()
+                    if (authEvent?.serverAlertSent == true) {
+                        // Server already delivered the login alert atomically inside uchat_signin
+                        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+                        kotlinx.coroutines.delay(1_200L)
+                        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+                    } else {
+                        ServiceNotificationManager.recordLoginAndNotify(
+                            context = context,
+                            supabase = supabase,
+                            isExplicitLogin = true,
+                            preCollectedInfo = authEvent?.loginInfo
+                        )
+                    }
+                }
+                else -> {
+                    ServiceNotificationManager.recordLoginAndNotify(
+                        context = context,
+                        supabase = supabase,
+                        isExplicitLogin = false
+                    )
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

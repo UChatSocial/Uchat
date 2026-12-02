@@ -237,6 +237,34 @@
     qrHolderEl.appendChild(document.importNode(svgEl, true));
   }
 
+  let cachedWebGeo = null;
+  async function collectWebLoginContext() {
+    const now = new Date();
+    const loginDate = now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+    const loginTime = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+    if (cachedWebGeo) {
+      return { ...cachedWebGeo, loginDate, loginTime };
+    }
+    let ip = "Unavailable";
+    let location = "Unavailable";
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2500);
+      const resp = await fetch("https://ipwho.is/", { signal: ctrl.signal, headers: { Accept: "application/json" } });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.success !== false) {
+          if (data.ip) ip = String(data.ip).slice(0, 64);
+          const parts = [data.city, data.region, data.country].filter(Boolean);
+          if (parts.length) location = parts.join(", ").slice(0, 120);
+        }
+      }
+    } catch (_) {}
+    cachedWebGeo = { ip, location };
+    return { ip, location, loginDate, loginTime };
+  }
+
   async function startQrSession() {
     clearQrTimers();
     qrErrorEl.classList.add("hidden");
@@ -246,6 +274,7 @@
 
     try {
       const info = detectBrowserInfo();
+      collectWebLoginContext().catch(() => {});
       const created = await rpc("uchat_web_create_qr", {
         p_device_name: info.deviceName,
         p_platform: info.platform
@@ -270,10 +299,27 @@
       qrPollTimer = setInterval(async () => {
         if (!qrState) return;
         try {
-          const claimed = await rpc("uchat_web_claim_qr", {
-            p_qr_code: qrState.qr_code,
-            p_poll_secret: qrState.poll_secret
-          });
+          const webCtx = await collectWebLoginContext();
+          let claimed;
+          try {
+            claimed = await rpc("uchat_web_claim_qr", {
+              p_qr_code: qrState.qr_code,
+              p_poll_secret: qrState.poll_secret,
+              p_ip_address: webCtx.ip,
+              p_location: webCtx.location,
+              p_login_date: webCtx.loginDate,
+              p_login_time: webCtx.loginTime
+            });
+          } catch (claimErr) {
+            if (/could not find the function|p_ip_address/i.test(claimErr.message || "")) {
+              claimed = await rpc("uchat_web_claim_qr", {
+                p_qr_code: qrState.qr_code,
+                p_poll_secret: qrState.poll_secret
+              });
+            } else {
+              throw claimErr;
+            }
+          }
           if (claimed?.status === "approved" && claimed.session_token) {
             clearQrTimers();
             activeSession = claimed;
