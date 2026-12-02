@@ -94,10 +94,8 @@ fun ProfilePhotoPopupDialog(
     val localBirthdayPrivacy by UChatUiPreferences.birthdayPrivacy.collectAsStateWithLifecycle()
 
     val isService = profile.isServiceNotificationAccount()
-    val canShowPhoto = if (isService) {
+    val canShowPhoto = if (isService || isSelf) {
         true
-    } else if (isSelf) {
-        localPhotoPrivacy == PrivacyAudience.EVERYBODY
     } else {
         profile.showProfilePhoto
     }

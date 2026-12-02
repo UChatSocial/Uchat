@@ -117,14 +117,15 @@
         <div id="active-chat" class="active-chat hidden">
           <header class="chat-header">
             <div id="peer-avatar" class="avatar">C</div>
-            <div>
-              <div id="peer-title" class="title-sm">Conversation</div>
+            <div class="peer-meta">
+              <div id="peer-title" class="title-sm title-with-badge">Conversation</div>
               <div id="peer-subtitle" class="muted-xs"></div>
             </div>
           </header>
 
           <div id="message-list" class="message-list"></div>
 
+          <div id="readonly-banner" class="readonly-banner hidden"></div>
           <form id="composer-form" class="composer">
             <input id="message-input" type="text" placeholder="Type a message..." autocomplete="off" />
             <button type="submit" class="btn-primary send-btn">Send</button>

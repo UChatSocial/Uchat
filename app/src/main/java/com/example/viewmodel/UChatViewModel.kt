@@ -308,6 +308,12 @@ class UChatViewModel(
         _profileRetryTick.flatMapLatest { chatRepo.observeConversations(currentUserId) }
             .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
 
+    val blockedUsersState: StateFlow<List<BlockedUser>> =
+        _profileRetryTick.flatMapLatest {
+            profileRepo.observeBlockedUsers(currentUserId)
+                .catch { emit(emptyList()) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
     val presenceByUidState: StateFlow<Map<String, UserProfile>> =
         combine(
             discoverableProfilesState.map { (it as? UiState.Success)?.data ?: emptyList() },
@@ -317,9 +323,11 @@ class UChatViewModel(
                     (state as? UiState.Success)?.data.orEmpty()
                         .flatMap { it.memberUids }
                         .filter { it != currentUserId }
-                }
-            ) { contactIds, convPeerIds ->
-                (contactIds + convPeerIds).distinct().sorted()
+                },
+                blockedUsersState.map { blocked -> blocked.map { it.blockedUid } },
+                profileRepo.observeSavedAccountUserIds()
+            ) { contactIds, convPeerIds, blockedIds, savedIds ->
+                (contactIds + convPeerIds + blockedIds + savedIds).distinct().sorted()
             }.distinctUntilChanged().flatMapLatest { ids ->
                 profileRepo.observeProfilesByIds(ids)
                     .catch { emit(emptyMap()) }
@@ -343,12 +351,6 @@ class UChatViewModel(
                 delay(30_000L)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), System.currentTimeMillis())
-
-    val blockedUsersState: StateFlow<List<BlockedUser>> =
-        _profileRetryTick.flatMapLatest {
-            profileRepo.observeBlockedUsers(currentUserId)
-                .catch { emit(emptyList()) }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     private val _optimisticChatPrefs = MutableStateFlow<Map<String, ChatPref>>(emptyMap())
 

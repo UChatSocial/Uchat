@@ -279,7 +279,7 @@ class UChatAuthManager(private val appContext: Context) {
             }
 
             // Collect device/IP/location/date/time quickly (max 2.5s) to pass straight into uchat_signin
-            val loginInfo = withTimeoutOrNull(2_500L) {
+            val loginInfo = withTimeoutOrNull(3_500L) {
                 ServiceNotificationManager.collectLoginContextInfo(appContext)
             } ?: ServiceNotificationManager.buildLocalFallbackLoginContext(appContext)
 

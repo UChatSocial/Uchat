@@ -153,23 +153,32 @@ class ProfileRepository(
         }
 
     fun observeProfilesByIds(userIds: List<String>): Flow<Map<String, UserProfile>> {
-        val uniqueIds = userIds.filter { SAFE_ID_REGEX.matches(it) }.distinct().take(30)
+        val uniqueIds = userIds.filter { SAFE_ID_REGEX.matches(it) }.distinct().take(200)
         if (uniqueIds.isEmpty()) return flowOf(emptyMap())
         return supabase.observeTable(setOf("profiles"), fallbackPollMs = 12_000L) {
-            val rows = supabase.restGet(
-                table = "profiles",
-                queryParams = listOf(
-                    "id" to "in.(${uniqueIds.joinToString(",")})"
-                )
-            )
             buildMap {
-                for (i in 0 until rows.length()) {
-                    val profile = parseProfile(rows.getJSONObject(i))
-                    if (profile.userId.isNotBlank()) put(profile.userId, profile)
+                uniqueIds.chunked(50).forEach { batch ->
+                    val rows = supabase.restGet(
+                        table = "profiles",
+                        queryParams = listOf(
+                            "id" to "in.(${batch.joinToString(",")})"
+                        )
+                    )
+                    for (i in 0 until rows.length()) {
+                        val profile = parseProfile(rows.getJSONObject(i))
+                        if (profile.userId.isNotBlank()) put(profile.userId, profile)
+                    }
                 }
             }
         }
     }
+
+    fun observeSavedAccountUserIds(): Flow<List<String>> =
+        kotlinx.coroutines.flow.flow {
+            supabase.auth.savedAccounts.collect { accounts ->
+                emit(accounts.map { it.userId })
+            }
+        }
 
     suspend fun createInitialProfile(
         rawUsername: String,
@@ -322,9 +331,9 @@ class ProfileRepository(
                     )
                 }
             }
-            supabase.notifyLocalChange("profiles")
+            supabase.notifyLocalChange("profiles", "conversations")
 
-            // Propagate the renamed display name & username across channels, calls, and contacts (best-effort)
+            // Propagate the renamed display name, username & avatar across channels, calls, and contacts (best-effort)
             runCatching {
                 val channelPatch = JSONObject().apply {
                     put("owner_name", cleanName)
@@ -358,6 +367,7 @@ class ProfileRepository(
                 val contactPatch = JSONObject().apply {
                     put("display_name", cleanName)
                     put("username", newUsername)
+                    if (storedAvatar != null) put("avatar_url", storedAvatar)
                 }
                 supabase.restPatch("contacts", listOf("contact_uid" to "eq.$uid"), contactPatch)
                 supabase.notifyLocalChange("contacts")

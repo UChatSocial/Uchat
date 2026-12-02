@@ -122,6 +122,7 @@ fun PrivacyAndSafetySubpage(
     val strings = LocalAppStrings.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val profilePhotoPrivacy by UChatUiPreferences.profilePhotoPrivacy.collectAsStateWithLifecycle()
     val birthdayPrivacy by UChatUiPreferences.birthdayPrivacy.collectAsStateWithLifecycle()
     val appLockEnabled by AppLockManager.isEnabled.collectAsStateWithLifecycle()
@@ -531,7 +532,7 @@ fun PrivacyAndSafetySubpage(
                             ) {
                                 UserAvatar(
                                     name = user.displayName.ifBlank { user.username },
-                                    avatarBase64 = null,
+                                    avatarBase64 = presenceByUid[user.blockedUid]?.takeIf { it.showProfilePhoto }?.avatarBase64,
                                     size = 38.dp
                                 )
                                 Spacer(Modifier.width(10.dp))

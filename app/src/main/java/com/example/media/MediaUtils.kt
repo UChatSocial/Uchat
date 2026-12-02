@@ -20,10 +20,24 @@ object MediaUtils {
 
     fun decodeBase64ToImageBitmap(base64: String?): ImageBitmap? {
         if (base64.isNullOrBlank()) return null
-        val key = base64.hashCode()
+        val trimmed = base64.trim()
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("uchat://", ignoreCase = true) ||
+            trimmed.startsWith("__")
+        ) {
+            return null
+        }
+        val cleanPayload = if (trimmed.startsWith("data:", ignoreCase = true)) {
+            val commaIdx = trimmed.indexOf(',')
+            if (commaIdx in 0 until trimmed.lastIndex) trimmed.substring(commaIdx + 1) else trimmed
+        } else {
+            trimmed
+        }
+        val key = cleanPayload.hashCode()
         imageCache.get(key)?.let { return it }
         return try {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val bytes = Base64.decode(cleanPayload, Base64.DEFAULT)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
             val img = bmp.asImageBitmap()
             imageCache.put(key, img)

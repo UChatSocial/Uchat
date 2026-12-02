@@ -542,6 +542,7 @@ fun ActiveCallOverlay(
     call: CallRecord,
     myUid: String,
     peerDisplayName: String = call.peerName(myUid),
+    peerAvatarBase64: String? = null,
     customRingtoneUri: String?,
     soundEnabled: Boolean,
     candidatesFlow: Flow<List<IceCandidateRecord>>,
@@ -993,7 +994,11 @@ fun ActiveCallOverlay(
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                         .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
                 ) {
-                    UserAvatar(name = peerDisplayName, size = 96.dp)
+                    UserAvatar(
+                        name = peerDisplayName,
+                        avatarBase64 = peerAvatarBase64,
+                        size = 96.dp
+                    )
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(

@@ -84,7 +84,9 @@ fun UserAvatar(
     isServiceNotification: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val isServiceLogo = isServiceNotification || avatarBase64 == UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
+    val isServiceLogo = isServiceNotification ||
+        avatarBase64 == UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER ||
+        avatarBase64 == "__uchat_service_logo__"
     val isRemoteUrl = remember(avatarBase64, isServiceLogo) {
         !isServiceLogo && avatarBase64 != null && (avatarBase64.startsWith("https://") || avatarBase64.startsWith("http://"))
     }
@@ -142,15 +144,36 @@ fun UserAvatar(
                 )
             }
         } else if (isRemoteUrl && !avatarBase64.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarBase64,
-                contentDescription = "$name avatar",
-                contentScale = ContentScale.Crop,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape)
+                    .background(Brush.linearGradient(gradient))
                     .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-            )
+            ) {
+                if (isGroup) {
+                    Icon(
+                        imageVector = Icons.Filled.Group,
+                        contentDescription = "$name group icon",
+                        tint = Color.White,
+                        modifier = Modifier.size(size * 0.5f)
+                    )
+                } else {
+                    Text(
+                        text = initials,
+                        color = Color.White,
+                        style = if (size >= 52.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                AsyncImage(
+                    model = avatarBase64,
+                    contentDescription = "$name avatar",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else if (bitmap != null) {
             Image(
                 bitmap = bitmap,

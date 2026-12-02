@@ -1258,10 +1258,13 @@ private fun AuthenticatedUChatApp(
                                 }
                             }
                             val liveCallPeerName = activeCall.peerName(currentUserId, liveCallProfiles)
+                            val liveCallPeerProfile = liveCallProfiles[activeCall.peerUid(currentUserId)]
+                            val liveCallPeerAvatar = liveCallPeerProfile?.takeIf { it.showProfilePhoto }?.avatarBase64
                             ActiveCallOverlay(
                                 call = activeCall,
                                 myUid = currentUserId,
                                 peerDisplayName = liveCallPeerName,
+                                peerAvatarBase64 = liveCallPeerAvatar,
                                 customRingtoneUri = settings.ringtoneUri,
                                 soundEnabled = settings.soundEnabled,
                                 candidatesFlow = candidatesFlow,

@@ -16,9 +16,12 @@
   let fallbackPollTimer = null;
   let refSeq = 1;
 
+  const SERVICE_NOTIFICATION_UID = "uchat_service_notification";
+
   let conversations = [];
   let activeConversationId = null;
   let messagesByConv = new Map();
+  let profilesById = new Map();
 
   // DOM refs
   const setupScreen = document.getElementById("setup-screen");
@@ -49,6 +52,7 @@
   const peerTitleEl = document.getElementById("peer-title");
   const peerSubtitleEl = document.getElementById("peer-subtitle");
   const messageListEl = document.getElementById("message-list");
+  const readonlyBannerEl = document.getElementById("readonly-banner");
   const composerForm = document.getElementById("composer-form");
   const messageInput = document.getElementById("message-input");
 
@@ -73,6 +77,100 @@
       return parsed.protocol === "https:" || parsed.protocol === "http:";
     } catch (_) {
       return false;
+    }
+  }
+
+  function normalizeAvatarSrc(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "__uchat_service_logo__" || trimmed === "uchat://logo") return "";
+    if (isSafeMediaUrl(trimmed)) return trimmed;
+    // Support legacy raw base64 avatars stored before data-URI normalization
+    if (/^[A-Za-z0-9+/=\s]{64,}$/.test(trimmed)) {
+      return `data:image/jpeg;base64,${trimmed.replace(/\s+/g, "")}`;
+    }
+    return "";
+  }
+
+  function isServiceProfile(uid, profile) {
+    return uid === SERVICE_NOTIFICATION_UID || Boolean(profile?.is_service_account);
+  }
+
+  function isAdminProfile(profile) {
+    if (!profile) return false;
+    const uname = String(profile.username_lower || profile.username || "").toLowerCase();
+    return Boolean(profile.is_admin) || uname === "uchat";
+  }
+
+  function isAffiliateProfile(profile) {
+    return Boolean(profile?.is_affiliate);
+  }
+
+  function hasVerifiedBadge(uid, profile) {
+    return isServiceProfile(uid, profile) || isAdminProfile(profile) || isAffiliateProfile(profile);
+  }
+
+  function hidesPresenceAndCalls(uid, profile) {
+    return isServiceProfile(uid, profile) || isAdminProfile(profile) || isAffiliateProfile(profile);
+  }
+
+  function blocksRepliesFromOthers(uid, profile) {
+    if (isServiceProfile(uid, profile)) return true;
+    return Boolean(profile?.no_one_can_reply) && (isAdminProfile(profile) || isAffiliateProfile(profile));
+  }
+
+  function createVerifiedBadgeSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "verified-badge");
+    svg.setAttribute("aria-label", "Verified account");
+    svg.setAttribute("role", "img");
+    const circle = document.createElementNS(ns, "path");
+    circle.setAttribute("fill", "#1D9BF0");
+    circle.setAttribute(
+      "d",
+      "M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.21 2.9.8 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34z"
+    );
+    const check = document.createElementNS(ns, "path");
+    check.setAttribute("fill", "#FFFFFF");
+    check.setAttribute("d", "M10.54 16.2L6.8 12.46l1.41-1.42 2.33 2.33 5.25-5.25 1.42 1.41-6.67 6.67z");
+    svg.appendChild(circle);
+    svg.appendChild(check);
+    return svg;
+  }
+
+  function renderNameWithBadge(el, text, verified) {
+    el.textContent = "";
+    const span = document.createElement("span");
+    span.className = "title-text";
+    span.textContent = text;
+    el.appendChild(span);
+    if (verified) {
+      el.appendChild(createVerifiedBadgeSvg());
+    }
+  }
+
+  function renderAvatar(el, { name = "U", avatarUrl = "", isService = false } = {}) {
+    el.textContent = "";
+    el.classList.toggle("service-avatar", Boolean(isService));
+    const initial = String(name || "U").trim().slice(0, 1).toUpperCase() || "U";
+    if (isService) {
+      el.textContent = "U";
+      return;
+    }
+    const src = normalizeAvatarSrc(avatarUrl);
+    if (src) {
+      const img = document.createElement("img");
+      img.className = "avatar-img";
+      img.src = src;
+      img.alt = `${name} profile photo`;
+      img.onerror = () => {
+        el.textContent = initial;
+      };
+      el.appendChild(img);
+    } else {
+      el.textContent = initial;
     }
   }
 
@@ -238,29 +336,124 @@
   }
 
   let cachedWebGeo = null;
+
+  function countryFromCode(raw) {
+    const clean = String(raw || "").trim();
+    if (clean.length === 2 && /^[A-Za-z]{2}$/.test(clean) && typeof Intl !== "undefined" && Intl.DisplayNames) {
+      try {
+        const full = new Intl.DisplayNames(["en"], { type: "region" }).of(clean.toUpperCase());
+        if (full) return full;
+      } catch (_) {}
+    }
+    return clean;
+  }
+
+  function joinLocParts(city, region, country) {
+    const seen = new Set();
+    const out = [];
+    [city, region, countryFromCode(country)].forEach((p) => {
+      const clean = String(p || "").trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        out.push(clean);
+      }
+    });
+    return out.length ? out.join(", ").slice(0, 120) : "";
+  }
+
+  async function fetchJsonWithTimeout(url, timeoutMs = 2800) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch (_) {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  async function resolveBrowserGpsLocationIfGranted() {
+    try {
+      if (!navigator.geolocation || !navigator.permissions) return "";
+      const perm = await navigator.permissions.query({ name: "geolocation" });
+      if (perm.state !== "granted") return "";
+      const pos = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (p) => resolve(p),
+          () => resolve(null),
+          { enableHighAccuracy: false, timeout: 1800, maximumAge: 600000 }
+        );
+      });
+      if (!pos?.coords) return "";
+      const lat = encodeURIComponent(pos.coords.latitude.toFixed(5));
+      const lon = encodeURIComponent(pos.coords.longitude.toFixed(5));
+      const geo = await fetchJsonWithTimeout(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`,
+        2200
+      );
+      if (!geo) return "";
+      return joinLocParts(geo.city || geo.locality, geo.principalSubdivision, geo.countryName || geo.countryCode);
+    } catch (_) {
+      return "";
+    }
+  }
+
   async function collectWebLoginContext() {
     const now = new Date();
     const loginDate = now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
     const loginTime = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
-    if (cachedWebGeo) {
+    if (cachedWebGeo && cachedWebGeo.ip !== "Unavailable" && cachedWebGeo.location !== "Unavailable") {
       return { ...cachedWebGeo, loginDate, loginTime };
     }
     let ip = "Unavailable";
-    let location = "Unavailable";
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 2500);
-      const resp = await fetch("https://ipwho.is/", { signal: ctrl.signal, headers: { Accept: "application/json" } });
-      clearTimeout(timer);
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data && data.success !== false) {
-          if (data.ip) ip = String(data.ip).slice(0, 64);
-          const parts = [data.city, data.region, data.country].filter(Boolean);
-          if (parts.length) location = parts.join(", ").slice(0, 120);
+    let location = (await resolveBrowserGpsLocationIfGranted()) || "Unavailable";
+
+    // Fixed trusted GeoIP providers ordered by ISP accuracy
+    const ipinfo = await fetchJsonWithTimeout("https://ipinfo.io/json");
+    if (ipinfo) {
+      if (ipinfo.ip) ip = String(ipinfo.ip).slice(0, 64);
+      if (location === "Unavailable") {
+        const loc = joinLocParts(ipinfo.city, ipinfo.region, ipinfo.country);
+        if (loc) location = loc;
+      }
+    }
+
+    if (ip === "Unavailable" || location === "Unavailable") {
+      const ipapi = await fetchJsonWithTimeout("https://ipapi.co/json/");
+      if (ipapi && !ipapi.error) {
+        if (ip === "Unavailable" && ipapi.ip) ip = String(ipapi.ip).slice(0, 64);
+        if (location === "Unavailable") {
+          const loc = joinLocParts(ipapi.city, ipapi.region, ipapi.country_name || ipapi.country);
+          if (loc) location = loc;
         }
       }
-    } catch (_) {}
+    }
+
+    if (ip === "Unavailable" || location === "Unavailable") {
+      const geojs = await fetchJsonWithTimeout("https://get.geojs.io/v1/ip/geo.json");
+      if (geojs) {
+        if (ip === "Unavailable" && geojs.ip) ip = String(geojs.ip).slice(0, 64);
+        if (location === "Unavailable") {
+          const loc = joinLocParts(geojs.city, geojs.region, geojs.country);
+          if (loc) location = loc;
+        }
+      }
+    }
+
+    if (ip === "Unavailable" || location === "Unavailable") {
+      const ipwho = await fetchJsonWithTimeout("https://ipwho.is/");
+      if (ipwho && ipwho.success !== false) {
+        if (ip === "Unavailable" && ipwho.ip) ip = String(ipwho.ip).slice(0, 64);
+        if (location === "Unavailable") {
+          const loc = joinLocParts(ipwho.city, ipwho.region, ipwho.country);
+          if (loc) location = loc;
+        }
+      }
+    }
+
     cachedWebGeo = { ip, location };
     return { ip, location, loginDate, loginTime };
   }
@@ -274,11 +467,25 @@
 
     try {
       const info = detectBrowserInfo();
-      collectWebLoginContext().catch(() => {});
-      const created = await rpc("uchat_web_create_qr", {
-        p_device_name: info.deviceName,
-        p_platform: info.platform
-      });
+      const webCtx = await collectWebLoginContext().catch(() => ({ ip: "Unavailable", location: "Unavailable" }));
+      let created;
+      try {
+        created = await rpc("uchat_web_create_qr", {
+          p_device_name: info.deviceName,
+          p_platform: info.platform,
+          p_ip_address: webCtx.ip || "",
+          p_location: webCtx.location || ""
+        });
+      } catch (createErr) {
+        if (/could not find the function|p_ip_address/i.test(createErr.message || "")) {
+          created = await rpc("uchat_web_create_qr", {
+            p_device_name: info.deviceName,
+            p_platform: info.platform
+          });
+        } else {
+          throw createErr;
+        }
+      }
       qrState = created;
       pairingCodeEl.textContent = created.pairing_code || "---- ----";
       const qrUri = `uchat://link?code=${encodeURIComponent(created.qr_code)}&device=${encodeURIComponent(info.deviceName)}&platform=${encodeURIComponent(info.platform)}`;
@@ -416,19 +623,161 @@
     activeConversationId = null;
     conversations = [];
     messagesByConv.clear();
+    profilesById.clear();
     startQrSession();
+  }
+
+  function getDirectPeerId(conv) {
+    if (!conv || conv.kind === "group") return null;
+    const uid = activeSession?.user_id;
+    const members = Array.isArray(conv.member_uids) ? conv.member_uids : [];
+    if (members.length === 1 && members[0] === uid) return uid;
+    return members.find((m) => m !== uid) || null;
+  }
+
+  function isSelfConv(conv) {
+    const uid = activeSession?.user_id;
+    const members = Array.isArray(conv?.member_uids) ? conv.member_uids : [];
+    return conv?.kind === "direct" && members.length === 1 && members[0] === uid;
   }
 
   function convTitle(conv) {
     if (conv.kind === "group") return conv.title || "Group Chat";
     const uid = activeSession?.user_id;
-    const members = Array.isArray(conv.member_uids) ? conv.member_uids : [];
-    if (members.length === 1 && members[0] === uid) return "Saved Messages (You)";
-    const peer = members.find((m) => m !== uid);
+    if (isSelfConv(conv)) return "Saved Messages (You)";
+    const peer = getDirectPeerId(conv);
     if (!peer) return conv.title || "Conversation";
+    if (peer === SERVICE_NOTIFICATION_UID) return "Service Notification";
+    const profile = profilesById.get(peer);
+    if (profile?.display_name) return profile.display_name;
     const names = conv.member_names || {};
     const usernames = conv.member_usernames || {};
-    return names[peer] || (usernames[peer] ? `@${usernames[peer]}` : "UChat User");
+    return names[peer] || (profile?.username ? `@${profile.username}` : (usernames[peer] ? `@${usernames[peer]}` : "UChat User"));
+  }
+
+  function convPeerHandle(conv) {
+    const peer = getDirectPeerId(conv);
+    if (!peer || peer === SERVICE_NOTIFICATION_UID) return "";
+    const profile = profilesById.get(peer);
+    const uname = profile?.username || (conv.member_usernames || {})[peer] || "";
+    return uname ? `@${uname.replace(/^@+/, "")}` : "";
+  }
+
+  function convAvatarMeta(conv) {
+    const title = convTitle(conv);
+    if (conv.kind === "group") {
+      return { name: title, avatarUrl: conv.avatar_url || "", isService: false };
+    }
+    const uid = activeSession?.user_id;
+    if (isSelfConv(conv)) {
+      const me = profilesById.get(uid);
+      return { name: title, avatarUrl: me?.avatar_url || activeSession?.avatar_url || "", isService: false };
+    }
+    const peer = getDirectPeerId(conv);
+    const profile = peer ? profilesById.get(peer) : null;
+    if (isServiceProfile(peer, profile)) {
+      return { name: "Service Notification", avatarUrl: "", isService: true };
+    }
+    const allowPhoto = profile ? profile.show_profile_photo !== false : true;
+    return {
+      name: title,
+      avatarUrl: allowPhoto ? (profile?.avatar_url || "") : "",
+      isService: false
+    };
+  }
+
+  function updateMeHeader() {
+    if (!activeSession) return;
+    const me = profilesById.get(activeSession.user_id);
+    const displayName = me?.display_name || activeSession.display_name || activeSession.username || "UChat User";
+    const username = me?.username || activeSession.username || "";
+    const avatarUrl = me?.avatar_url || activeSession.avatar_url || "";
+    renderAvatar(meAvatarEl, { name: displayName, avatarUrl, isService: false });
+    meNameEl.classList.add("title-with-badge");
+    renderNameWithBadge(meNameEl, displayName, hasVerifiedBadge(activeSession.user_id, me));
+    meUsernameEl.textContent = username ? `@${username.replace(/^@+/, "")}` : "";
+  }
+
+  function updateActiveChatHeader() {
+    if (!activeConversationId) return;
+    const conv = conversations.find((c) => c.id === activeConversationId);
+    if (!conv) return;
+    const title = convTitle(conv);
+    const peerUid = getDirectPeerId(conv);
+    const peerProfile = peerUid ? profilesById.get(peerUid) : null;
+    const isSelf = isSelfConv(conv);
+    const isService = !isSelf && conv.kind === "direct" && isServiceProfile(peerUid, peerProfile);
+    const isOfficial = !isSelf && !isService && conv.kind === "direct" &&
+      (isAffiliateProfile(peerProfile) || isAdminProfile(peerProfile));
+    const verified = !isSelf && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile);
+
+    renderAvatar(peerAvatarEl, convAvatarMeta(conv));
+    renderNameWithBadge(peerTitleEl, title, verified);
+
+    if (conv.kind === "group") {
+      peerSubtitleEl.textContent = `${(conv.member_uids || []).length} members`;
+    } else if (isService) {
+      peerSubtitleEl.textContent = "Official UChat notification";
+    } else if (isOfficial) {
+      peerSubtitleEl.textContent = convPeerHandle(conv);
+    } else if (isSelf) {
+      peerSubtitleEl.textContent = "Message yourself • Synced across devices";
+    } else if (peerProfile && !hidesPresenceAndCalls(peerUid, peerProfile)) {
+      if (peerProfile.online && peerProfile.show_online !== false) {
+        peerSubtitleEl.textContent = "Online";
+      } else if (peerProfile.show_last_seen !== false && peerProfile.last_seen) {
+        const dt = new Date(peerProfile.last_seen);
+        peerSubtitleEl.textContent = `Offline • Last seen ${dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      } else {
+        peerSubtitleEl.textContent = "Offline";
+      }
+    } else {
+      peerSubtitleEl.textContent = convPeerHandle(conv) || "UChat";
+    }
+
+    const readOnly = !isSelf && conv.kind === "direct" && blocksRepliesFromOthers(peerUid, peerProfile);
+    if (readOnly) {
+      composerForm.classList.add("hidden");
+      readonlyBannerEl.classList.remove("hidden");
+      readonlyBannerEl.textContent = isService
+        ? "Official UChat notification — replies are disabled"
+        : "You cannot reply to this account";
+    } else {
+      readonlyBannerEl.classList.add("hidden");
+      composerForm.classList.remove("hidden");
+    }
+  }
+
+  async function refreshProfilesForConversations() {
+    if (!activeSession) return;
+    const idSet = new Set();
+    if (activeSession.user_id) idSet.add(activeSession.user_id);
+    conversations.forEach((c) => {
+      if (Array.isArray(c.member_uids)) {
+        c.member_uids.forEach((id) => {
+          if (id && /^[a-zA-Z0-9_-]{3,128}$/.test(id)) idSet.add(id);
+        });
+      }
+    });
+    const ids = Array.from(idSet).slice(0, 200);
+    if (!ids.length) return;
+    try {
+      for (let i = 0; i < ids.length; i += 50) {
+        const batch = ids.slice(i, i + 50);
+        const rows = await rest(
+          `profiles?select=id,username,username_lower,display_name,avatar_url,online,last_seen,show_online,show_last_seen,show_profile_photo,is_admin,is_affiliate,is_service_account,no_one_can_reply&id=${encodeURIComponent(`in.(${batch.join(",")})`)}`
+        );
+        if (Array.isArray(rows)) {
+          rows.forEach((p) => {
+            if (p?.id) profilesById.set(p.id, p);
+          });
+        }
+      }
+      updateMeHeader();
+      renderConversations();
+      updateActiveChatHeader();
+      if (activeConversationId) renderMessages(activeConversationId);
+    } catch (_) {}
   }
 
   function renderConversations() {
@@ -446,18 +795,23 @@
       btn.addEventListener("click", () => selectConversation(conv.id));
 
       const title = convTitle(conv);
+      const peerUid = getDirectPeerId(conv);
+      const peerProfile = peerUid ? profilesById.get(peerUid) : null;
+      const verified = !isSelfConv(conv) && conv.kind === "direct" && hasVerifiedBadge(peerUid, peerProfile);
+
       const av = document.createElement("div");
       av.className = "avatar";
-      av.textContent = title.slice(0, 1).toUpperCase();
+      renderAvatar(av, convAvatarMeta(conv));
 
       const body = document.createElement("div");
       body.className = "conv-body";
       const tEl = document.createElement("div");
       tEl.className = "conv-title";
-      tEl.textContent = title;
+      renderNameWithBadge(tEl, title, verified);
       const pEl = document.createElement("div");
       pEl.className = "conv-preview";
-      pEl.textContent = conv.last_message_text || "No messages yet";
+      pEl.textContent = conv.last_message_text ||
+        (isServiceProfile(peerUid, peerProfile) ? "Official UChat notification" : "No messages yet");
 
       body.appendChild(tEl);
       body.appendChild(pEl);
@@ -482,8 +836,10 @@
 
       if (!mine && msg.sender_name) {
         const sender = document.createElement("div");
-        sender.className = "msg-sender";
-        sender.textContent = msg.sender_name;
+        sender.className = "msg-sender title-with-badge";
+        const senderProfile = profilesById.get(msg.sender_id);
+        const senderLabel = senderProfile?.display_name || msg.sender_name;
+        renderNameWithBadge(sender, senderLabel, hasVerifiedBadge(msg.sender_id, senderProfile));
         bubble.appendChild(sender);
       }
 
@@ -496,6 +852,7 @@
       }
 
       const bodyText = document.createElement("div");
+      bodyText.style.whiteSpace = "pre-wrap";
       bodyText.textContent = msg.deleted
         ? "This message was deleted"
         : (msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : ""));
@@ -523,6 +880,8 @@
       conversations = rows;
       cachePutAll("conversations", rows);
       renderConversations();
+      updateActiveChatHeader();
+      refreshProfilesForConversations();
     }
   }
 
@@ -556,13 +915,7 @@
     emptyChatEl.classList.add("hidden");
     activeChatEl.classList.remove("hidden");
 
-    const title = convTitle(conv);
-    peerAvatarEl.textContent = title.slice(0, 1).toUpperCase();
-    peerTitleEl.textContent = title;
-    peerSubtitleEl.textContent = conv.kind === "group"
-      ? `${(conv.member_uids || []).length} members`
-      : "Synced with UChat";
-
+    updateActiveChatHeader();
     renderConversations();
 
     const cached = await cacheLoadMessages(convId);
@@ -633,10 +986,7 @@
 
   async function enterWorkspace() {
     showScreen("workspace");
-    const displayName = activeSession.display_name || activeSession.username || "UChat User";
-    meAvatarEl.textContent = displayName.slice(0, 1).toUpperCase();
-    meNameEl.textContent = displayName;
-    meUsernameEl.textContent = activeSession.username ? `@${activeSession.username}` : "";
+    updateMeHeader();
 
     const cachedConvs = await cacheLoadConversations();
     if (cachedConvs.length) {
@@ -645,6 +995,7 @@
     }
     await pullPhoneHistorySync();
     await refreshConversations();
+    await refreshProfilesForConversations();
     connectRealtime();
   }
 

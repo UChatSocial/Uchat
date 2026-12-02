@@ -99,7 +99,7 @@ data class UserProfile(
         isServiceNotificationAccount() || (hasPrivilegedMessagingPerks() && noOneCanReply)
 
     fun hidesPresenceAndCalls(): Boolean =
-        isAffiliate || isServiceNotificationAccount()
+        isAdminAccount() || isAffiliate || isServiceNotificationAccount()
 
     fun isCurrentlyOnline(nowMillis: Long = System.currentTimeMillis()): Boolean {
         if (hidesPresenceAndCalls()) return false

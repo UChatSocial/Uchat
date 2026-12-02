@@ -1,8 +1,15 @@
 package com.example.data
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.example.data.model.UserProfile
 import com.example.data.supabase.SupabaseClient
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +45,8 @@ data class LoginContextInfo(
 object ServiceNotificationManager {
 
     private val geoHttp = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .connectTimeout(3000, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
         .build()
 
     fun getOrCreateDeviceId(context: Context): String {
@@ -95,6 +102,79 @@ object ServiceNotificationManager {
         append("📍 Location: ${info.location}")
     }
 
+    private fun countryNameFromCode(rawCountry: String): String {
+        val clean = rawCountry.trim()
+        if (clean.length == 2 && clean.all { it.isLetter() }) {
+            val full = Locale("", clean.uppercase(Locale.US)).getDisplayCountry(Locale.ENGLISH).trim()
+            if (full.isNotBlank()) return full
+        }
+        return clean
+    }
+
+    private fun joinLocationParts(city: String?, region: String?, country: String?): String? {
+        val parts = linkedSetOf<String>()
+        city?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        region?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        country?.trim()?.takeIf { it.isNotBlank() }?.let { parts.add(countryNameFromCode(it)) }
+        return if (parts.isEmpty()) null else parts.joinToString(", ").take(120)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun resolveDeviceGpsLocation(context: Context): String? {
+        val appCtx = context.applicationContext
+        val hasFine = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        return runCatching {
+            val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return@runCatching null
+            val providers = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+                if (hasFine) add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+                add(LocationManager.PASSIVE_PROVIDER)
+            }.distinct()
+
+            var best: Location? = null
+            val nowMs = System.currentTimeMillis()
+            val maxAgeMs = 24L * 60L * 60L * 1000L
+            for (provider in providers) {
+                val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
+                if (nowMs - loc.time > maxAgeMs) continue
+                if (best == null || loc.time > best.time) {
+                    best = loc
+                }
+            }
+            val fix = best ?: return@runCatching null
+            if (!Geocoder.isPresent()) return@runCatching null
+            val geocoder = Geocoder(appCtx, Locale.ENGLISH)
+            val addresses = runCatching {
+                geocoder.getFromLocation(fix.latitude, fix.longitude, 1)
+            }.getOrNull()
+            val addr = addresses?.firstOrNull() ?: return@runCatching null
+            val city = addr.locality?.takeIf { it.isNotBlank() }
+                ?: addr.subAdminArea?.takeIf { it.isNotBlank() }
+                ?: addr.subLocality?.takeIf { it.isNotBlank() }
+            joinLocationParts(city, addr.adminArea, addr.countryName ?: addr.countryCode)
+        }.getOrNull()
+    }
+
+    private fun fetchGeoJson(url: String): JSONObject? = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("Accept", "application/json")
+            .get()
+            .build()
+        geoHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) null else JSONObject(body)
+        }
+    }.getOrNull()
+
     suspend fun collectLoginContextInfo(context: Context): LoginContextInfo = withContext(Dispatchers.IO) {
         val now = Date()
         val loginDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(now)
@@ -103,58 +183,63 @@ object ServiceNotificationManager {
         val deviceName = buildDeviceName()
 
         var ip = "Unavailable"
-        var location = "Unavailable"
+        // Prefer real on-device GPS/Network location when permission is granted (avoids telecom CGNAT wrong city)
+        var location = resolveDeviceGpsLocation(context) ?: "Unavailable"
 
-        // Fixed trusted geolocation endpoints (never user-supplied URLs) with short timeout + fallback
-        runCatching {
-            val req = Request.Builder()
-                .url("https://ipwho.is/")
-                .addHeader("Accept", "application/json")
-                .get()
-                .build()
-            geoHttp.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val obj = JSONObject(body)
-                    if (obj.optBoolean("success", true)) {
-                        val parsedIp = obj.optString("ip", "").trim()
-                        if (parsedIp.isNotBlank()) ip = parsedIp.take(64)
-                        val city = obj.optString("city", "").trim()
-                        val region = obj.optString("region", "").trim()
-                        val country = obj.optString("country", "").trim()
-                        val locParts = listOf(city, region, country).filter { it.isNotBlank() }
-                        if (locParts.isNotEmpty()) {
-                            location = locParts.joinToString(", ").take(120)
-                        }
+        // Fixed trusted geolocation endpoints (never user-supplied URLs) ordered by mobile ISP accuracy
+        fetchGeoJson("https://ipinfo.io/json")?.let { obj ->
+            val parsedIp = obj.optString("ip", "").trim()
+            if (parsedIp.isNotBlank()) ip = parsedIp.take(64)
+            if (location == "Unavailable") {
+                joinLocationParts(
+                    obj.optString("city", ""),
+                    obj.optString("region", ""),
+                    obj.optString("country", "")
+                )?.let { location = it }
+            }
+        }
+
+        if (ip == "Unavailable" || location == "Unavailable") {
+            fetchGeoJson("https://ipapi.co/json/")?.let { obj ->
+                if (!obj.optBoolean("error", false)) {
+                    val parsedIp = obj.optString("ip", "").trim()
+                    if (ip == "Unavailable" && parsedIp.isNotBlank()) ip = parsedIp.take(64)
+                    if (location == "Unavailable") {
+                        joinLocationParts(
+                            obj.optString("city", ""),
+                            obj.optString("region", ""),
+                            obj.optString("country_name", "").ifBlank { obj.optString("country", "") }
+                        )?.let { location = it }
                     }
                 }
             }
         }
 
         if (ip == "Unavailable" || location == "Unavailable") {
-            runCatching {
-                val fallbackReq = Request.Builder()
-                    .url("https://ipapi.co/json/")
-                    .addHeader("Accept", "application/json")
-                    .get()
-                    .build()
-                geoHttp.newCall(fallbackReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val obj = JSONObject(body)
-                        val parsedIp = obj.optString("ip", "").trim()
-                        if (ip == "Unavailable" && parsedIp.isNotBlank()) {
-                            ip = parsedIp.take(64)
-                        }
-                        if (location == "Unavailable") {
-                            val city = obj.optString("city", "").trim()
-                            val region = obj.optString("region", "").trim()
-                            val country = obj.optString("country_name", "").trim()
-                            val locParts = listOf(city, region, country).filter { it.isNotBlank() }
-                            if (locParts.isNotEmpty()) {
-                                location = locParts.joinToString(", ").take(120)
-                            }
-                        }
+            fetchGeoJson("https://get.geojs.io/v1/ip/geo.json")?.let { obj ->
+                val parsedIp = obj.optString("ip", "").trim()
+                if (ip == "Unavailable" && parsedIp.isNotBlank()) ip = parsedIp.take(64)
+                if (location == "Unavailable") {
+                    joinLocationParts(
+                        obj.optString("city", ""),
+                        obj.optString("region", ""),
+                        obj.optString("country", "")
+                    )?.let { location = it }
+                }
+            }
+        }
+
+        if (ip == "Unavailable" || location == "Unavailable") {
+            fetchGeoJson("https://ipwho.is/")?.let { obj ->
+                if (obj.optBoolean("success", true)) {
+                    val parsedIp = obj.optString("ip", "").trim()
+                    if (ip == "Unavailable" && parsedIp.isNotBlank()) ip = parsedIp.take(64)
+                    if (location == "Unavailable") {
+                        joinLocationParts(
+                            obj.optString("city", ""),
+                            obj.optString("region", ""),
+                            obj.optString("country", "")
+                        )?.let { location = it }
                     }
                 }
             }

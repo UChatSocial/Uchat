@@ -4146,4 +4146,191 @@ grant execute on function public.uchat_service_record_device_login(text, text, t
 
 notify pgrst, 'reload schema';
 
+-- ============================================================================
+-- UChat v6: Public Avatars Everywhere + Accurate UChat Web Browser Location
+-- ============================================================================
+
+-- 1. Guarantee uchat-media bucket is public so uploaded profile photos load on App & Website
+insert into storage.buckets (id, name, public)
+values ('uchat-media', 'uchat-media', true)
+on conflict (id) do update set public = true;
+
+drop policy if exists "uchat_media_public_read" on storage.objects;
+create policy "uchat_media_public_read" on storage.objects
+  for select to public using (bucket_id = 'uchat-media');
+
+-- 2. Normalize any legacy raw-base64 profile photos to browser-compatible data URIs
+update public.profiles
+set avatar_url = 'data:image/jpeg;base64,' || regexp_replace(avatar_url, '\s+', '', 'g'),
+    updated_at = now()
+where avatar_url is not null
+  and length(trim(avatar_url)) > 64
+  and avatar_url !~* '^(https?://|data:image/|uchat://|__)';
+
+-- 3. Store UChat Web browser's real IP & location directly on qr_link_requests
+alter table public.qr_link_requests
+  add column if not exists web_ip_address text default '',
+  add column if not exists web_location text default '';
+
+drop function if exists public.uchat_web_create_qr(text, text);
+drop function if exists public.uchat_web_create_qr(text, text, text, text);
+create or replace function public.uchat_web_create_qr(
+  p_device_name text default 'Web Browser',
+  p_platform text default 'Web',
+  p_ip_address text default '',
+  p_location text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_qr_code text := encode(gen_random_bytes(24), 'hex');
+  v_poll_secret text := encode(gen_random_bytes(32), 'hex');
+  v_alphabet text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  v_raw_bytes bytea := gen_random_bytes(8);
+  v_pairing_clean text := '';
+  v_pairing_display text;
+  v_device text := left(coalesce(nullif(trim(regexp_replace(coalesce(p_device_name, ''), '[[:cntrl:]]', '', 'g')), ''), 'Web Browser'), 60);
+  v_platform text := left(coalesce(nullif(trim(regexp_replace(coalesce(p_platform, ''), '[[:cntrl:]]', '', 'g')), ''), 'Web'), 40);
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_web_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), ''), 64);
+  v_web_loc text := left(coalesce(nullif(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), ''), 120);
+  v_expires timestamptz := now() + interval '120 seconds';
+  i int;
+begin
+  delete from public.qr_link_requests where expires_at <= now() or status = 'claimed';
+
+  for i in 0..7 loop
+    v_pairing_clean := v_pairing_clean || substr(v_alphabet, (get_byte(v_raw_bytes, i) % length(v_alphabet)) + 1, 1);
+  end loop;
+  v_pairing_display := substr(v_pairing_clean, 1, 4) || '-' || substr(v_pairing_clean, 5, 4);
+
+  insert into public.qr_link_requests (
+    qr_code_hash, pairing_code_hash, poll_secret_hash,
+    device_name, platform, web_ip_address, web_location,
+    status, expires_at, created_at
+  ) values (
+    encode(digest(convert_to(v_qr_code, 'UTF8'), 'sha256'), 'hex'),
+    encode(digest(convert_to(v_pairing_clean, 'UTF8'), 'sha256'), 'hex'),
+    encode(digest(convert_to(v_poll_secret, 'UTF8'), 'sha256'), 'hex'),
+    v_device, v_platform, v_web_ip, v_web_loc,
+    'pending', v_expires, now()
+  );
+
+  return jsonb_build_object(
+    'qr_code', v_qr_code,
+    'pairing_code', v_pairing_display,
+    'poll_secret', v_poll_secret,
+    'device_name', v_device,
+    'platform', v_platform,
+    'expires_at', v_expires
+  );
+end;
+$$;
+
+-- 4. Prefer the UChat Web browser's IP & location in uchat_approve_qr_link
+drop function if exists public.uchat_approve_qr_link(text, text);
+drop function if exists public.uchat_approve_qr_link(text, text, text, text, text, text);
+create or replace function public.uchat_approve_qr_link(
+  p_code text,
+  p_custom_device_name text default null,
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_raw text := trim(coalesce(p_code, ''));
+  v_qr_hash text := encode(digest(convert_to(lower(v_raw), 'UTF8'), 'sha256'), 'hex');
+  v_pair_clean text := upper(regexp_replace(v_raw, '[^A-Za-z0-9]', '', 'g'));
+  v_pair_hash text := encode(digest(convert_to(v_pair_clean, 'UTF8'), 'sha256'), 'hex');
+  v_req record;
+  v_session_id uuid := gen_random_uuid();
+  v_session_token text := encode(gen_random_bytes(32), 'hex');
+  v_session_hash text;
+  v_device_label text;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_ip text;
+  v_loc text;
+  v_msg text;
+begin
+  if v_uid is null then raise exception 'Please sign in to UChat on your phone before linking a device.'; end if;
+  if v_raw = '' then raise exception 'Invalid QR code or pairing code.'; end if;
+
+  delete from public.qr_link_requests where expires_at <= v_now;
+
+  select * into v_req from public.qr_link_requests
+  where (qr_code_hash = v_qr_hash or pairing_code_hash = v_pair_hash)
+    and status = 'pending' and expires_at > v_now
+  limit 1 for update;
+
+  if v_req is null then
+    raise exception 'QR code expired or already used. Refresh the QR code on UChat Web and scan again.';
+  end if;
+
+  v_device_label := coalesce(
+    nullif(left(trim(regexp_replace(coalesce(p_custom_device_name, ''), '[[:cntrl:]]', '', 'g')), 60), ''),
+    v_req.device_name
+  );
+  v_session_hash := encode(digest(convert_to(v_session_token, 'UTF8'), 'sha256'), 'hex');
+
+  insert into public.user_sessions (id, token_hash, user_id, device_name, device_type, platform, last_active_at, expires_at, created_at)
+  values (v_session_id, v_session_hash, v_uid, v_device_label, 'web', v_req.platform, v_now, v_now + interval '30 days', v_now);
+
+  update public.qr_link_requests
+  set status = 'approved', approved_user_id = v_uid, approved_session_id = v_session_id,
+      issued_token = v_session_token, device_name = v_device_label, expires_at = v_now + interval '60 seconds'
+  where qr_code_hash = v_req.qr_code_hash;
+
+  v_ip := left(coalesce(
+    nullif(nullif(trim(coalesce(v_req.web_ip_address, '')), ''), 'Unavailable'),
+    nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'),
+    nullif(v_req_ip, ''),
+    'Unavailable'
+  ), 64);
+  v_loc := left(coalesce(
+    nullif(nullif(trim(coalesce(v_req.web_location, '')), ''), 'Unavailable'),
+    nullif(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'),
+    'Unavailable'
+  ), 120);
+
+  v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected on UChat Web.\n\n'
+    || '📅 Date: ' || v_date || E'\n'
+    || '🕒 Time: ' || v_time || E'\n'
+    || '🌐 IP Address: ' || v_ip || E'\n'
+    || '💻 Device: ' || v_device_label || E' (UChat Web)\n'
+    || '📍 Location: ' || v_loc;
+  perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_uid, v_msg);
+
+  return jsonb_build_object(
+    'id', v_session_id,
+    'device_name', v_device_label,
+    'device_type', 'web',
+    'platform', v_req.platform,
+    'last_active_at', v_now,
+    'created_at', v_now,
+    'expires_at', v_now + interval '30 days',
+    'is_current', false,
+    'web_alert_sent', true
+  );
+end;
+$$;
+
+grant execute on function public.uchat_web_create_qr(text, text, text, text) to anon, authenticated;
+grant execute on function public.uchat_approve_qr_link(text, text, text, text, text, text) to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
 

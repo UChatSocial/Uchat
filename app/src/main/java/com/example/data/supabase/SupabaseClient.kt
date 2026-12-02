@@ -477,38 +477,53 @@ class SupabaseClient(
         contentType: String
     ): String? {
         if (mediaValue.isNullOrBlank()) return null
-        if (mediaValue.startsWith("https://") || mediaValue.startsWith("http://")) {
-            return mediaValue
+        val trimmed = mediaValue.trim()
+        if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+            return trimmed
+        }
+        val rawBase64 = if (trimmed.startsWith("data:", ignoreCase = true)) {
+            val commaIdx = trimmed.indexOf(',')
+            if (commaIdx in 0 until trimmed.lastIndex) trimmed.substring(commaIdx + 1) else trimmed
+        } else {
+            trimmed
+        }
+        val webSafeFallback = if (trimmed.startsWith("data:", ignoreCase = true)) {
+            trimmed
+        } else {
+            "data:$contentType;base64,$rawBase64"
         }
         return withContext(Dispatchers.IO) {
             try {
                 SupabaseConfig.requireConfigured()
-                if (currentUserId() == null) return@withContext mediaValue
-                val bytes = Base64.decode(mediaValue, Base64.DEFAULT)
+                if (currentUserId() == null) return@withContext webSafeFallback
+                val token = auth.currentSessionToken()
+                val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
                 val safeOwner = ownerUid.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "user" }
                 val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "files" }
                 val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "bin" }
                 val objectPath = "$safeOwner/$safeFolder/${UUID.randomUUID()}.$safeExt"
                 val uploadUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath"
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(uploadUrl)
                     .addHeader("apikey", SupabaseConfig.anonKey)
                     .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
                     .addHeader("x-upsert", "true")
                     .addHeader("Content-Type", contentType)
                     .post(bytes.toRequestBody(contentType.toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
+                if (!token.isNullOrBlank()) {
+                    reqBuilder.addHeader("x-uchat-token", token)
+                }
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     if (resp.isSuccessful) {
                         "${SupabaseConfig.baseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
                     } else {
                         Log.w(SB_TAG, "Supabase Storage upload fallback (HTTP ${resp.code})")
-                        mediaValue
+                        webSafeFallback
                     }
                 }
             } catch (e: Exception) {
                 Log.w(SB_TAG, "Supabase Storage upload warning: ${e.message}")
-                mediaValue
+                webSafeFallback
             }
         }
     }

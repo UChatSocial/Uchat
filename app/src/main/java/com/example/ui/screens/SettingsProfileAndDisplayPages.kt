@@ -131,6 +131,7 @@ fun MyProfileSubpage(
     val scope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
     val savedBirthday by UChatUiPreferences.birthday.collectAsStateWithLifecycle()
+    val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     var displayName by remember(profile?.userId, profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
@@ -475,7 +476,7 @@ fun MyProfileSubpage(
                             ) {
                                 UserAvatar(
                                     name = acc.displayName.ifBlank { acc.username },
-                                    avatarBase64 = if (isCurrent) avatarBase64 else null,
+                                    avatarBase64 = if (isCurrent) avatarBase64 else presenceByUid[acc.userId]?.avatarBase64,
                                     size = 40.dp
                                 )
                                 Spacer(Modifier.width(12.dp))
@@ -685,7 +686,7 @@ fun MyProfileSubpage(
                                     ) {
                                         UserAvatar(
                                             name = acc.displayName.ifBlank { acc.username },
-                                            avatarBase64 = null,
+                                            avatarBase64 = presenceByUid[acc.userId]?.avatarBase64,
                                             size = 34.dp
                                         )
                                         Spacer(Modifier.width(10.dp))

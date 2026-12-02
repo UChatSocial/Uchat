@@ -214,7 +214,7 @@ fun ChatDetailScreen(
     val peerHasVerifiedBadge = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.hasVerifiedBadge() == true)
     val isAffiliatePeer = !isSelfChat && !isServiceChat && conversation.kind == "direct" &&
-        peerProfile?.isAffiliate == true
+        (peerProfile?.isAffiliate == true || peerProfile?.isAdminAccount() == true)
     val hidePeerPresenceAndCalls = isServiceChat || isAffiliatePeer
     val peerBlocksReplies = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true)
@@ -825,12 +825,22 @@ fun ChatDetailScreen(
                                     val senderProfile = profileByUid[msg.senderId]
                                     val liveSenderName = senderProfile?.displayName?.takeIf { it.isNotBlank() }
                                         ?: msg.senderName
+                                    val sharedContactAvatar = if (msg.messageType == "contact" && !msg.contactUsername.isNullOrBlank()) {
+                                        val cleanContactHandle = msg.contactUsername.trim().removePrefix("@").lowercase()
+                                        profileByUid.values.firstOrNull {
+                                            it.usernameLower.equals(cleanContactHandle, ignoreCase = true) ||
+                                                it.username.equals(cleanContactHandle, ignoreCase = true)
+                                        }?.takeIf { it.showProfilePhoto }?.avatarBase64
+                                    } else {
+                                        null
+                                    }
                                     MessageBubbleItem(
                                         message = msg.copy(senderName = liveSenderName),
                                         isMine = msg.senderId == myUid,
                                         isGroup = conversation.kind == "group",
                                         isSelfChat = isSelfChat,
                                         senderIsVerified = senderProfile?.hasVerifiedBadge() == true,
+                                        contactAvatarBase64 = sharedContactAvatar,
                                         showReadReceipts = myProfile?.readReceipts ?: true,
                                         playbackState = playState,
                                         onPlayVoice = {
@@ -1547,11 +1557,22 @@ fun ChatDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
+                            val targetIsService = targetConv.isServiceNotificationChat(myUid)
+                            val targetPeer = targetConv.peerUid(myUid)?.let { profileByUid[it] }
+                            val targetAvatar = when {
+                                targetConv.kind == "group" -> targetConv.avatarBase64
+                                targetIsService -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
+                                targetConv.isSelfChat(myUid) -> myProfile?.avatarBase64
+                                targetPeer?.showProfilePhoto == false -> null
+                                else -> targetPeer?.avatarBase64
+                            }
                             UserAvatar(
                                 name = targetLiveTitle,
+                                avatarBase64 = targetAvatar,
                                 size = 38.dp,
                                 isGroup = targetConv.kind == "group",
-                                isSelfChat = targetConv.isSelfChat(myUid)
+                                isSelfChat = targetConv.isSelfChat(myUid),
+                                isServiceNotification = targetIsService
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(targetLiveTitle, style = MaterialTheme.typography.titleSmall)
@@ -1571,6 +1592,7 @@ fun ChatDetailScreen(
             conversation = conversation,
             myUid = myUid,
             allProfiles = allProfiles,
+            profileByUid = profileByUid,
             onDismiss = { showGroupInfoSheet = false },
             onSave = { title, desc, members, admins, names, usernames ->
                 viewModel.updateGroup(conversation, title, desc, members, admins, names, usernames)
@@ -1664,6 +1686,7 @@ private fun MessageBubbleItem(
     isGroup: Boolean,
     isSelfChat: Boolean,
     senderIsVerified: Boolean = false,
+    contactAvatarBase64: String? = null,
     showReadReceipts: Boolean,
     playbackState: VoicePlaybackState,
     onPlayVoice: () -> Unit,
@@ -2305,7 +2328,11 @@ private fun MessageBubbleItem(
                             }
                             "contact" -> {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    UserAvatar(name = message.contactName ?: "U", size = 38.dp)
+                                    UserAvatar(
+                                        name = message.contactName ?: "U",
+                                        avatarBase64 = contactAvatarBase64,
+                                        size = 38.dp
+                                    )
                                     Spacer(Modifier.width(10.dp))
                                     Column {
                                         Text(message.contactName ?: "UChat Contact", style = MaterialTheme.typography.titleSmall, color = bubbleTextColor)
@@ -2615,6 +2642,7 @@ private fun GroupInfoBottomSheet(
     conversation: Conversation,
     myUid: String,
     allProfiles: List<UserProfile>,
+    profileByUid: Map<String, UserProfile> = emptyMap(),
     onDismiss: () -> Unit,
     onSave: (String, String, List<String>, List<String>, Map<String, String>, Map<String, String>) -> Unit
 ) {
@@ -2669,11 +2697,21 @@ private fun GroupInfoBottomSheet(
                     val name = names[uid] ?: "UChat User"
                     val uname = usernames[uid] ?: ""
                     val memberIsAdmin = uid in admins
+                    val memberProfile = profileByUid[uid]
+                    val memberAvatar = if (uid == myUid || memberProfile?.showProfilePhoto != false) {
+                        memberProfile?.avatarBase64
+                    } else {
+                        null
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        UserAvatar(name = name, size = 36.dp)
+                        UserAvatar(
+                            name = name,
+                            avatarBase64 = memberAvatar,
+                            size = 36.dp
+                        )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.titleSmall)
