@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Telegram Animated Turtle Stickers</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            background-color: #ffffff;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Crisp Telegram white die-cut contour + grounded studio vinyl collectible shadow */
+        .sticker-vinyl {
+            filter:
+                drop-shadow(0px 0px 2px #ffffff)
+                drop-shadow(0px 0px 2px #ffffff)
+                drop-shadow(0px 14px 22px rgba(15, 23, 42, 0.13))
+                drop-shadow(0px 4px 8px rgba(15, 23, 42, 0.07));
+            transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            will-change: transform;
+        }
+
+        .sticker-vinyl:hover {
+            transform: scale(1.1);
+        }
+
+        /* ==================== 1. JOYFUL WAVE / HAPPY BOUNCE ==================== */
+        @keyframes joyfulBounce {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(-2deg); }
+            30% { transform: translateY(-11px) scale(0.96, 1.05) rotate(2deg); }
+            60% { transform: translateY(0) scale(1.02, 0.97) rotate(-1deg); }
+        }
+        @keyframes joyfulShadow {
+            0%, 100% { transform: scaleX(1.06); opacity: 0.34; }
+            30% { transform: scaleX(0.76); opacity: 0.16; }
+            60% { transform: scaleX(1.04); opacity: 0.32; }
+        }
+        @keyframes wingWaveSmooth {
+            0%, 100% { transform: rotate(-18deg); }
+            50% { transform: rotate(-52deg); }
+        }
+        @keyframes wingIdleLeft {
+            0%, 100% { transform: rotate(4deg); }
+            50% { transform: rotate(-8deg); }
+        }
+        @keyframes sparklePop1 {
+            0%, 100% { transform: scale(0) rotate(0deg); opacity: 0; }
+            50% { transform: scale(1) rotate(35deg); opacity: 1; }
+        }
+        .anim-joyful-body { transform-origin: 80px 142px; animation: joyfulBounce 1.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+        .anim-joyful-shadow { transform-origin: 80px 146px; animation: joyfulShadow 1.1s ease-in-out infinite; }
+        .anim-wing-wave { transform-origin: 110px 92px; animation: wingWaveSmooth 0.55s ease-in-out infinite; }
+        .anim-wing-idle-l { transform-origin: 50px 92px; animation: wingIdleLeft 1.1s ease-in-out infinite; }
+        .anim-sparkle-1 { transform-origin: 132px 46px; animation: sparklePop1 1.6s ease-in-out infinite; }
+        .anim-sparkle-2 { transform-origin: 28px 54px; animation: sparklePop1 1.6s ease-in-out 0.8s infinite; }
+
+        /* ==================== 2. HEART-EYES / IN LOVE ==================== */
+        @keyframes loveSway {
+            0%, 100% { transform: rotate(-5deg) translateY(0); }
+            50% { transform: rotate(5deg) translateY(-5px); }
+        }
+        @keyframes heartPulse {
+            0%, 100% { transform: scale(1); }
+            25% { transform: scale(1.24); }
+            50% { transform: scale(0.96); }
+            75% { transform: scale(1.18); }
+        }
+        @keyframes floatingHeartA {
+            0% { opacity: 0; transform: translateY(10px) scale(0.35) rotate(-10deg); }
+            35% { opacity: 1; transform: translateY(-6px) scale(1.05) rotate(6deg); }
+            100% { opacity: 0; transform: translateY(-34px) scale(0.8) rotate(-8deg); }
+        }
+        @keyframes floatingHeartB {
+            0% { opacity: 0; transform: translateY(10px) scale(0.35) rotate(10deg); }
+            35% { opacity: 1; transform: translateY(-8px) scale(1.1) rotate(-6deg); }
+            100% { opacity: 0; transform: translateY(-36px) scale(0.85) rotate(8deg); }
+        }
+        @keyframes cheekNuzzleL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-5deg) translateY(-1px); }
+        }
+        @keyframes cheekNuzzleR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(5deg) translateY(-1px); }
+        }
+        .anim-love-body { transform-origin: 80px 142px; animation: loveSway 1.7s ease-in-out infinite; }
+        .anim-heart-eye-l { transform-origin: 64px 56px; animation: heartPulse 0.9s ease-in-out infinite; }
+        .anim-heart-eye-r { transform-origin: 96px 56px; animation: heartPulse 0.9s ease-in-out infinite; }
+        .anim-float-heart-1 { animation: floatingHeartA 2.1s ease-out infinite; }
+        .anim-float-heart-2 { animation: floatingHeartB 2.1s ease-out 0.7s infinite; }
+        .anim-float-heart-3 { animation: floatingHeartA 2.1s ease-out 1.4s infinite; }
+        .anim-nuzzle-l { transform-origin: 50px 94px; animation: cheekNuzzleL 1.7s ease-in-out infinite; }
+        .anim-nuzzle-r { transform-origin: 110px 94px; animation: cheekNuzzleR 1.7s ease-in-out infinite; }
+
+        /* ==================== 3. FIERY RAGE / STEAMING MAD ==================== */
+        @keyframes rageTantrum {
+            0%, 100% { transform: translate(0, 0) scale(1.02, 0.98) rotate(0deg); }
+            15% { transform: translate(-3px, -1.5px) scale(0.99, 1.01) rotate(-1.8deg); }
+            30% { transform: translate(3px, 1.5px) scale(1.02, 0.98) rotate(1.8deg); }
+            45% { transform: translate(-2.5px, 1px) scale(0.99, 1.01) rotate(-1.4deg); }
+            60% { transform: translate(2.5px, -1px) scale(1.02, 0.98) rotate(1.4deg); }
+            75% { transform: translate(-2px, 0) rotate(-1deg); }
+        }
+        @keyframes steamShootL {
+            0% { opacity: 0; transform: translate(6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(-22px, -24px) scale(1.35); }
+        }
+        @keyframes steamShootR {
+            0% { opacity: 0; transform: translate(-6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(22px, -24px) scale(1.35); }
+        }
+        @keyframes tantrumWingL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(10deg); }
+        }
+        @keyframes tantrumWingR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-10deg); }
+        }
+        .anim-rage-body { transform-origin: 80px 124px; animation: rageTantrum 0.28s linear infinite; }
+        .anim-steam-l { transform-origin: 42px 46px; animation: steamShootL 1s ease-out infinite; }
+        .anim-steam-r { transform-origin: 118px 46px; animation: steamShootR 1s ease-out 0.5s infinite; }
+        .anim-tantrum-l { transform-origin: 50px 88px; animation: tantrumWingL 0.14s linear infinite; }
+        .anim-tantrum-r { transform-origin: 110px 88px; animation: tantrumWingR 0.14s linear infinite; }
+
+        /* ==================== 4. DRAMATIC CRYING ==================== */
+        @keyframes crySobHeave {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            50% { transform: translateY(4px) scale(1.03, 0.96); }
+        }
+        @keyframes quiverMandible {
+            0%, 100% { transform: translateX(0) translateY(0); }
+            25% { transform: translateX(-1.4px) translateY(0.8px); }
+            75% { transform: translateX(1.4px) translateY(-0.5px); }
+        }
+        @keyframes waterfallFlow {
+            0% { stroke-dashoffset: 32; }
+            100% { stroke-dashoffset: 0; }
+        }
+        @keyframes splashPuddle {
+            0%, 100% { transform: scaleX(0.92); opacity: 0.65; }
+            50% { transform: scaleX(1.14); opacity: 0.92; }
+        }
+        @keyframes wipeEyeWingL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-12deg) translateY(-2px); }
+        }
+        @keyframes wipeEyeWingR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(12deg) translateY(-2px); }
+        }
+        .anim-cry-body { transform-origin: 80px 142px; animation: crySobHeave 0.62s ease-in-out infinite; }
+        .anim-quiver-bill { animation: quiverMandible 0.14s linear infinite; }
+        .anim-waterfall { stroke-dasharray: 9 7; animation: waterfallFlow 0.42s linear infinite; }
+        .anim-puddle { transform-origin: 80px 146px; animation: splashPuddle 0.62s ease-in-out infinite; }
+        .anim-wipe-l { transform-origin: 50px 92px; animation: wipeEyeWingL 0.62s ease-in-out infinite; }
+        .anim-wipe-r { transform-origin: 110px 92px; animation: wipeEyeWingR 0.62s ease-in-out infinite; }
+
+        /* ==================== 5. LAUGHING OUT LOUD / ROFL ==================== */
+        @keyframes roflRockBack {
+            0%, 100% { transform: rotate(-10deg) translateY(0); }
+            25% { transform: rotate(-17deg) translateY(-6px); }
+            50% { transform: rotate(-5deg) translateY(2px); }
+            75% { transform: rotate(-15deg) translateY(-4px); }
+        }
+        @keyframes slapBellyR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-28deg) translate(3px, 3px); }
+        }
+        @keyframes laughTearL {
+            0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(-26px, -14px) scale(1.08); }
+        }
+        @keyframes laughTearR {
+            0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(26px, -18px) scale(1.08); }
+        }
+        .anim-rofl-body { transform-origin: 80px 140px; animation: roflRockBack 0.5s ease-in-out infinite; }
+        .anim-slap-belly { transform-origin: 110px 94px; animation: slapBellyR 0.25s ease-in-out infinite; }
+        .anim-laugh-tear-l { animation: laughTearL 0.9s ease-out infinite; }
+        .anim-laugh-tear-r { animation: laughTearR 0.9s ease-out 0.3s infinite; }
+
+        /* ==================== 6. COOL BOSS / THUG LIFE SHADES ==================== */
+        @keyframes bossNod {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            35% { transform: translateY(3px) rotate(3deg); }
+            70% { transform: translateY(-2px) rotate(-2deg); }
+        }
+        @keyframes shadesGlint {
+            0%, 20% { transform: translateX(-24px); opacity: 0; }
+            42% { opacity: 0.95; }
+            65%, 100% { transform: translateX(26px); opacity: 0; }
+        }
+        @keyframes bossStarFlash {
+            0%, 100% { transform: scale(0) rotate(0deg); opacity: 0; }
+            50% { transform: scale(1.15) rotate(45deg); opacity: 1; }
+        }
+        .anim-boss-body { transform-origin: 80px 142px; animation: bossNod 2.4s ease-in-out infinite; }
+        .anim-glint { animation: shadesGlint 2.8s ease-in-out infinite; }
+        .anim-boss-star { transform-origin: 118px 50px; animation: bossStarFlash 2.8s ease-in-out 0.5s infinite; }
+
+        /* ==================== 7. SHOCKED / MIND BLOWN ==================== */
+        @keyframes shockRecoil {
+            0%, 100% { transform: translate(0, 0) scale(1, 1); }
+            20% { transform: translate(-2.5px, -2px) scale(0.97, 1.04); }
+            45% { transform: translate(2.5px, 1px) scale(1.03, 0.97); }
+            70% { transform: translate(-1.5px, -1px) scale(0.98, 1.02); }
+        }
+        @keyframes shockWingL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-9deg) translateY(-2px); }
+        }
+        @keyframes shockWingR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(9deg) translateY(-2px); }
+        }
+        @keyframes shockSparkL {
+            0%, 100% { opacity: 0; transform: scale(0.5) translate(4px, 4px); }
+            50% { opacity: 1; transform: scale(1.15) translate(-8px, -8px); }
+        }
+        @keyframes shockSparkR {
+            0%, 100% { opacity: 0; transform: scale(0.5) translate(-4px, 4px); }
+            50% { opacity: 1; transform: scale(1.15) translate(8px, -8px); }
+        }
+        .anim-shock-body { transform-origin: 80px 142px; animation: shockRecoil 0.36s ease-in-out infinite; }
+        .anim-shock-wing-l { transform-origin: 50px 92px; animation: shockWingL 0.36s ease-in-out infinite; }
+        .anim-shock-wing-r { transform-origin: 110px 92px; animation: shockWingR 0.36s ease-in-out infinite; }
+        .anim-shock-spark-l { transform-origin: 36px 34px; animation: shockSparkL 1.1s ease-out infinite; }
+        .anim-shock-spark-r { transform-origin: 124px 34px; animation: shockSparkR 1.1s ease-out 0.35s infinite; }
+
+        /* ==================== 8. SLEEPY / COZY NAP ==================== */
+        @keyframes cozyBreathe {
+            0%, 100% { transform: scale(1, 1) translateY(0); }
+            50% { transform: scale(1.035, 0.955) translateY(3px); }
+        }
+        @keyframes snotBubble {
+            0%, 100% { transform: scale(0.4); opacity: 0.75; }
+            50% { transform: scale(1.25); opacity: 0.96; }
+        }
+        @keyframes zDrift1 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(-8deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(16px, -30px) scale(1.05) rotate(8deg); }
+        }
+        @keyframes zDrift2 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(8deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(24px, -36px) scale(1.2) rotate(-8deg); }
+        }
+        @keyframes zDrift3 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(-6deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(30px, -42px) scale(1.3) rotate(6deg); }
+        }
+        .anim-sleep-body { transform-origin: 80px 142px; animation: cozyBreathe 2.8s ease-in-out infinite; }
+        .anim-sleep-bubble { transform-origin: 96px 70px; animation: snotBubble 2.8s ease-in-out infinite; }
+        .anim-z1 { animation: zDrift1 2.7s ease-out infinite; }
+        .anim-z2 { animation: zDrift2 2.7s ease-out 0.9s infinite; }
+        .anim-z3 { animation: zDrift3 2.7s ease-out 1.8s infinite; }
+
+        /* ==================== 9. PARTY CELEBRATION ==================== */
+        @keyframes partyBounce {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(0deg); }
+            30% { transform: translateY(-13px) scale(0.96, 1.05) rotate(-5deg); }
+            65% { transform: translateY(-3px) scale(1.01, 0.99) rotate(5deg); }
+        }
+        @keyframes partyHornExpand {
+            0%, 100% { transform: scaleX(0.45); }
+            45%, 75% { transform: scaleX(1.16); }
+        }
+        @keyframes confettiFloatL {
+            0% { opacity: 0; transform: translateY(10px) scale(0.4) rotate(0deg); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(-14px, -32px) scale(1.05) rotate(210deg); }
+        }
+        @keyframes confettiFloatR {
+            0% { opacity: 0; transform: translateY(10px) scale(0.4) rotate(0deg); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(14px, -32px) scale(1.05) rotate(-210deg); }
+        }
+        @keyframes partyWingCheerL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-16deg); }
+        }
+        @keyframes partyWingCheerR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(16deg); }
+        }
+        .anim-party-body { transform-origin: 80px 142px; animation: partyBounce 1s ease-in-out infinite; }
+        .anim-horn { transform-origin: 88px 75px; animation: partyHornExpand 1s ease-in-out infinite; }
+        .anim-confetti-1 { transform-origin: 30px 44px; animation: confettiFloatL 1.5s ease-out infinite; }
+        .anim-confetti-2 { transform-origin: 130px 42px; animation: confettiFloatR 1.5s ease-out 0.6s infinite; }
+        .anim-party-wing-l { transform-origin: 50px 92px; animation: partyWingCheerL 0.5s ease-in-out infinite; }
+        .anim-party-wing-r { transform-origin: 110px 92px; animation: partyWingCheerR 0.5s ease-in-out infinite; }
+
+        /* ==================== TURTLE STICKER ANIMATIONS ==================== */
+        /* 1. Happy Shell Bounce & Flipper Wave */
+        @keyframes tHappyBounce {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(-2deg); }
+            32% { transform: translateY(-11px) scale(0.96, 1.05) rotate(2deg); }
+            64% { transform: translateY(0) scale(1.02, 0.97) rotate(-1deg); }
+        }
+        @keyframes tFlipperWave {
+            0%, 100% { transform: rotate(-16deg); }
+            50% { transform: rotate(-48deg); }
+        }
+        @keyframes tFlipperIdleL {
+            0%, 100% { transform: rotate(5deg); }
+            50% { transform: rotate(-7deg); }
+        }
+        .anim-t-happy-body { transform-origin: 80px 138px; animation: tHappyBounce 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+        .anim-t-wave-r { transform-origin: 112px 96px; animation: tFlipperWave 0.575s ease-in-out infinite; }
+        .anim-t-idle-l { transform-origin: 48px 96px; animation: tFlipperIdleL 1.15s ease-in-out infinite; }
+
+        /* 2. In Love */
+        @keyframes tLoveSway {
+            0%, 100% { transform: rotate(-5deg) translateY(0); }
+            50% { transform: rotate(5deg) translateY(-5px); }
+        }
+        @keyframes tNuzzleL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-6deg) translateY(-1px); }
+        }
+        @keyframes tNuzzleR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(6deg) translateY(-1px); }
+        }
+        .anim-t-love-body { transform-origin: 80px 138px; animation: tLoveSway 1.75s ease-in-out infinite; }
+        .anim-t-nuzzle-l { transform-origin: 52px 94px; animation: tNuzzleL 1.75s ease-in-out infinite; }
+        .anim-t-nuzzle-r { transform-origin: 108px 94px; animation: tNuzzleR 1.75s ease-in-out infinite; }
+
+        /* 3. Mega Rage */
+        @keyframes tRageShake {
+            0%, 100% { transform: translate(0, 0) scale(1.02, 0.98) rotate(0deg); }
+            20% { transform: translate(-2.8px, -1.5px) scale(0.99, 1.01) rotate(-1.8deg); }
+            40% { transform: translate(2.8px, 1.5px) scale(1.02, 0.98) rotate(1.8deg); }
+            60% { transform: translate(-2.2px, 1px) rotate(-1.3deg); }
+            80% { transform: translate(2.2px, -1px) rotate(1.3deg); }
+        }
+        @keyframes tSteamL {
+            0% { opacity: 0; transform: translate(6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(-22px, -24px) scale(1.35); }
+        }
+        @keyframes tSteamR {
+            0% { opacity: 0; transform: translate(-6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(22px, -24px) scale(1.35); }
+        }
+        .anim-t-rage-body { transform-origin: 80px 124px; animation: tRageShake 0.28s linear infinite; }
+        .anim-t-steam-l { transform-origin: 36px 56px; animation: tSteamL 1s ease-out infinite; }
+        .anim-t-steam-r { transform-origin: 124px 56px; animation: tSteamR 1s ease-out 0.5s infinite; }
+
+        /* 4. Waterfall Cry */
+        @keyframes tCrySob {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            50% { transform: translateY(4px) scale(1.03, 0.96); }
+        }
+        @keyframes tWobbleLip {
+            0%, 100% { transform: translateX(0) scaleY(1); }
+            25% { transform: translateX(-1.3px) scaleY(1.08); }
+            75% { transform: translateX(1.3px) scaleY(0.94); }
+        }
+        .anim-t-cry-body { transform-origin: 80px 138px; animation: tCrySob 0.65s ease-in-out infinite; }
+        .anim-t-lip { transform-origin: 80px 79px; animation: tWobbleLip 0.16s linear infinite; }
+
+        /* 5. ROFL Laugh */
+        @keyframes tRoflRock {
+            0%, 100% { transform: rotate(-11deg) translateY(0); }
+            25% { transform: rotate(-19deg) translateY(-6px); }
+            50% { transform: rotate(-4deg) translateY(2px); }
+            75% { transform: rotate(-17deg) translateY(-4px); }
+        }
+        @keyframes tSlapShell {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-26deg) translate(2px, 3px); }
+        }
+        .anim-t-rofl-body { transform-origin: 80px 136px; animation: tRoflRock 0.52s ease-in-out infinite; }
+        .anim-t-slap { transform-origin: 112px 96px; animation: tSlapShell 0.26s ease-in-out infinite; }
+
+        /* 6. Boss Shades */
+        @keyframes tBossNod {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            35% { transform: translateY(3px) rotate(3deg); }
+            70% { transform: translateY(-2px) rotate(-2deg); }
+        }
+        .anim-t-boss-body { transform-origin: 80px 138px; animation: tBossNod 2.4s ease-in-out infinite; }
+
+        /* 7. Mind Blown */
+        @keyframes tMindPop {
+            0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+            30% { transform: translateY(-13px) rotate(-8deg) scale(1.06); }
+            55% { transform: translateY(-9px) rotate(6deg) scale(1.03); }
+        }
+        @keyframes tMindRecoil {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            30% { transform: translateY(3px) scale(1.04, 0.95); }
+            55% { transform: translateY(-1px) scale(0.98, 1.02); }
+        }
+        @keyframes tCosmicBurst {
+            0%, 100% { opacity: 0; transform: scale(0.4) translateY(4px); }
+            45% { opacity: 1; transform: scale(1.15) translateY(-10px); }
+        }
+        .anim-t-mind-body { transform-origin: 80px 138px; animation: tMindRecoil 1.3s ease-in-out infinite; }
+        .anim-t-shell-pop { transform-origin: 80px 76px; animation: tMindPop 1.3s cubic-bezier(0.34, 1.56, 0.64, 1) infinite; }
+        .anim-t-burst-1 { transform-origin: 48px 46px; animation: tCosmicBurst 1.3s ease-out infinite; }
+        .anim-t-burst-2 { transform-origin: 112px 46px; animation: tCosmicBurst 1.3s ease-out 0.15s infinite; }
+
+        /* 8. Sleepy Zzz */
+        @keyframes tSleepBreathe {
+            0%, 100% { transform: scale(1, 1) translateY(0); }
+            50% { transform: scale(1.03, 0.96) translateY(2.5px); }
+        }
+        @keyframes tHeadTuck {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(3.5px); }
+        }
+        .anim-t-sleep-body { transform-origin: 80px 138px; animation: tSleepBreathe 2.8s ease-in-out infinite; }
+        .anim-t-head-tuck { animation: tHeadTuck 2.8s ease-in-out infinite; }
+
+        /* 9. Party Celebration */
+        @keyframes tPartyHop {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(0deg); }
+            30% { transform: translateY(-12px) scale(0.96, 1.05) rotate(-5deg); }
+            65% { transform: translateY(-3px) scale(1.01, 0.99) rotate(5deg); }
+        }
+        @keyframes tFlipperCheerL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-18deg); }
+        }
+        @keyframes tFlipperCheerR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(18deg); }
+        }
+        .anim-t-party-body { transform-origin: 80px 138px; animation: tPartyHop 1s ease-in-out infinite; }
+        .anim-t-cheer-l { transform-origin: 48px 94px; animation: tFlipperCheerL 0.5s ease-in-out infinite; }
+        .anim-t-cheer-r { transform-origin: 112px 94px; animation: tFlipperCheerR 0.5s ease-in-out infinite; }
+
+        /* ==================== REFERENCE CARTOON TURTLE ANIMATIONS ==================== */
+        @keyframes refPanicTremble {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            20% { transform: translate(-1.8px, 0.8px) rotate(-1.2deg); }
+            40% { transform: translate(1.8px, -0.6px) rotate(1.2deg); }
+            60% { transform: translate(-1.4px, -0.6px) rotate(-0.9deg); }
+            80% { transform: translate(1.4px, 0.8px) rotate(0.9deg); }
+        }
+        @keyframes refSweatDrip {
+            0% { opacity: 0; transform: translateY(-4px) scale(0.75); }
+            25% { opacity: 1; transform: translateY(0px) scale(1); }
+            80% { opacity: 1; transform: translateY(8px) scale(0.96); }
+            100% { opacity: 0; transform: translateY(14px) scale(0.7); }
+        }
+        @keyframes refPupilDart {
+            0%, 100% { transform: translate(0, 0); }
+            30% { transform: translate(-1.4px, -0.6px); }
+            70% { transform: translate(1.4px, 0.5px); }
+        }
+        @keyframes refPawClutchL {
+            0%, 100% { transform: rotate(0deg) translate(0, 0); }
+            50% { transform: rotate(3deg) translate(1.5px, 1px); }
+        }
+        @keyframes refPawClutchR {
+            0%, 100% { transform: rotate(0deg) translate(0, 0); }
+            50% { transform: rotate(-3deg) translate(-1.5px, 1px); }
+        }
+        .anim-ref-panic { transform-origin: 80px 104px; animation: refPanicTremble 0.24s linear infinite; }
+        .anim-ref-sweat { transform-origin: 28px 58px; animation: refSweatDrip 1.4s ease-in-out infinite; }
+        .anim-ref-pupil { animation: refPupilDart 1.1s ease-in-out infinite; }
+        .anim-ref-clutch-l { transform-origin: 48px 86px; animation: refPawClutchL 0.48s ease-in-out infinite; }
+        .anim-ref-clutch-r { transform-origin: 112px 86px; animation: refPawClutchR 0.48s ease-in-out infinite; }
+
+        @keyframes refHappyBounce {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(-2deg); }
+            32% { transform: translateY(-10px) scale(0.97, 1.04) rotate(2deg); }
+            65% { transform: translateY(0) scale(1.02, 0.98) rotate(-1deg); }
+        }
+        @keyframes refCheerWaveL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-16deg) translateY(-2px); }
+        }
+        @keyframes refCheerWaveR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(16deg) translateY(-2px); }
+        }
+        .anim-ref-happy { transform-origin: 80px 140px; animation: refHappyBounce 1.05s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+        .anim-ref-cheer-l { transform-origin: 46px 86px; animation: refCheerWaveL 0.525s ease-in-out infinite; }
+        .anim-ref-cheer-r { transform-origin: 114px 86px; animation: refCheerWaveR 0.525s ease-in-out infinite; }
+
+        @keyframes refLoveSway {
+            0%, 100% { transform: rotate(-5deg) translateY(0); }
+            50% { transform: rotate(5deg) translateY(-4px); }
+        }
+        .anim-ref-love { transform-origin: 80px 140px; animation: refLoveSway 1.7s ease-in-out infinite; }
+
+        @keyframes refRageVibrate {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            20% { transform: translate(-2.6px, -1.2px) rotate(-1.6deg); }
+            40% { transform: translate(2.6px, 1.2px) rotate(1.6deg); }
+            60% { transform: translate(-2px, 1px) rotate(-1.2deg); }
+            80% { transform: translate(2px, -1px) rotate(1.2deg); }
+        }
+        .anim-ref-rage { transform-origin: 80px 110px; animation: refRageVibrate 0.25s linear infinite; }
+
+        @keyframes refCrySob {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            50% { transform: translateY(3.5px) scale(1.03, 0.96); }
+        }
+        .anim-ref-cry { transform-origin: 80px 140px; animation: refCrySob 0.62s ease-in-out infinite; }
+
+        @keyframes refRoflRock {
+            0%, 100% { transform: rotate(-10deg) translateY(0); }
+            25% { transform: rotate(-18deg) translateY(-6px); }
+            50% { transform: rotate(-4deg) translateY(2px); }
+            75% { transform: rotate(-16deg) translateY(-4px); }
+        }
+        @keyframes refFootKickL {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-18deg) translateY(-3px); }
+        }
+        @keyframes refFootKickR {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(18deg) translateY(-3px); }
+        }
+        .anim-ref-rofl { transform-origin: 80px 136px; animation: refRoflRock 0.5s ease-in-out infinite; }
+        .anim-ref-kick-l { transform-origin: 54px 116px; animation: refFootKickL 0.25s ease-in-out infinite; }
+        .anim-ref-kick-r { transform-origin: 106px 116px; animation: refFootKickR 0.25s ease-in-out 0.125s infinite; }
+
+        @keyframes refBossNod {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            35% { transform: translateY(3px) rotate(2.5deg); }
+            70% { transform: translateY(-2px) rotate(-2deg); }
+        }
+        .anim-ref-boss { transform-origin: 80px 140px; animation: refBossNod 2.3s ease-in-out infinite; }
+
+        @keyframes refShockPop {
+            0%, 100% { transform: translate(0, 0) scale(1, 1); }
+            25% { transform: translate(-2px, -2px) scale(0.97, 1.04); }
+            55% { transform: translate(2px, 1px) scale(1.03, 0.97); }
+        }
+        @keyframes refShockBurst {
+            0%, 100% { opacity: 0; transform: scale(0.5); }
+            50% { opacity: 1; transform: scale(1.12); }
+        }
+        .anim-ref-shock { transform-origin: 80px 140px; animation: refShockPop 0.42s ease-in-out infinite; }
+        .anim-ref-burst { transform-origin: 80px 44px; animation: refShockBurst 1s ease-in-out infinite; }
+
+        @keyframes refSleepBreathe {
+            0%, 100% { transform: scale(1, 1) translateY(0); }
+            50% { transform: scale(1.03, 0.96) translateY(2.5px); }
+        }
+        .anim-ref-sleep { transform-origin: 80px 138px; animation: refSleepBreathe 2.8s ease-in-out infinite; }
+    </style>
+</head>
+<body class="bg-white min-h-screen flex items-center justify-center p-6 sm:p-12">
+
+    <!-- Shared Pixar/Telegram Studio Lighting & Volumetric Gradients -->
+    <svg width="0" height="0" class="absolute pointer-events-none" aria-hidden="true">
+        <defs>
+            <!-- Matte-Satin 3D Duck Torso Gradient (Top-Left Softbox + Warm Subsurface Rim) -->
+            <radialGradient id="vinylTorso" cx="36%" cy="28%" r="68%" fx="28%" fy="20%">
+                <stop offset="0%" stop-color="#FFFDF2"/>
+                <stop offset="18%" stop-color="#FFEA75"/>
+                <stop offset="64%" stop-color="#FFC719"/>
+                <stop offset="88%" stop-color="#E59800"/>
+                <stop offset="100%" stop-color="#F5B014"/>
+            </radialGradient>
+
+            <!-- Matte-Satin 3D Duck Head Sphere Gradient -->
+            <radialGradient id="vinylHead" cx="35%" cy="25%" r="68%" fx="27%" fy="18%">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="18%" stop-color="#FFED85"/>
+                <stop offset="62%" stop-color="#FFCA1F"/>
+                <stop offset="88%" stop-color="#E69900"/>
+                <stop offset="100%" stop-color="#F7B519"/>
+            </radialGradient>
+
+            <!-- Soft Creamy Belly Patch -->
+            <radialGradient id="vinylBelly" cx="44%" cy="32%" r="64%">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="50%" stop-color="#FFF8CC"/>
+                <stop offset="100%" stop-color="#FFE270"/>
+            </radialGradient>
+
+            <!-- Sculpted 3D Wing Left (Studio Top-Left Lit + Warm Bounce Edge) -->
+            <linearGradient id="vinylWingL" x1="15%" y1="12%" x2="88%" y2="88%">
+                <stop offset="0%" stop-color="#FFF5AD"/>
+                <stop offset="35%" stop-color="#FFD23F"/>
+                <stop offset="78%" stop-color="#F0A500"/>
+                <stop offset="100%" stop-color="#D98800"/>
+            </linearGradient>
+
+            <!-- Sculpted 3D Wing Right -->
+            <linearGradient id="vinylWingR" x1="85%" y1="12%" x2="12%" y2="88%">
+                <stop offset="0%" stop-color="#FFF5AD"/>
+                <stop offset="35%" stop-color="#FFD23F"/>
+                <stop offset="78%" stop-color="#F0A500"/>
+                <stop offset="100%" stop-color="#D98800"/>
+            </linearGradient>
+
+            <!-- Glossy 3D Upper Mandible (Beak) -->
+            <radialGradient id="vinylBeakUpper" cx="38%" cy="25%" r="68%">
+                <stop offset="0%" stop-color="#FFE0B2"/>
+                <stop offset="22%" stop-color="#FF9B26"/>
+                <stop offset="72%" stop-color="#F25C00"/>
+                <stop offset="100%" stop-color="#C43E00"/>
+            </radialGradient>
+
+            <!-- Glossy 3D Lower Mandible -->
+            <radialGradient id="vinylBeakLower" cx="45%" cy="35%" r="65%">
+                <stop offset="0%" stop-color="#FFB347"/>
+                <stop offset="55%" stop-color="#E65100"/>
+                <stop offset="100%" stop-color="#AD3200"/>
+            </radialGradient>
+
+            <!-- Sculpted Chubby 3D Webbed Foot -->
+            <radialGradient id="vinylFoot" cx="40%" cy="28%" r="68%">
+                <stop offset="0%" stop-color="#FFCA7A"/>
+                <stop offset="30%" stop-color="#FF8C1A"/>
+                <stop offset="80%" stop-color="#E05300"/>
+                <stop offset="100%" stop-color="#B83D00"/>
+            </radialGradient>
+
+            <!-- Soft Subsurface Cheek Blush -->
+            <radialGradient id="vinylBlush" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#FF7A9E" stop-opacity="0.72"/>
+                <stop offset="65%" stop-color="#FF5C8A" stop-opacity="0.32"/>
+                <stop offset="100%" stop-color="#FF5C8A" stop-opacity="0"/>
+            </radialGradient>
+
+            <!-- Glossy Studio Eye Iris Depth -->
+            <radialGradient id="vinylEye" cx="38%" cy="35%" r="65%">
+                <stop offset="0%" stop-color="#334155"/>
+                <stop offset="45%" stop-color="#0F172A"/>
+                <stop offset="100%" stop-color="#020617"/>
+            </radialGradient>
+
+            <!-- Glossy 3D Ruby Heart -->
+            <radialGradient id="vinylHeart" cx="32%" cy="26%" r="70%">
+                <stop offset="0%" stop-color="#FFD6E0"/>
+                <stop offset="22%" stop-color="#FF477E"/>
+                <stop offset="72%" stop-color="#D90429"/>
+                <stop offset="100%" stop-color="#8A001A"/>
+            </radialGradient>
+
+            <!-- Heated Rage Head Gradient -->
+            <radialGradient id="vinylRageHead" cx="38%" cy="25%" r="70%">
+                <stop offset="0%" stop-color="#FFB49A"/>
+                <stop offset="25%" stop-color="#FF4522"/>
+                <stop offset="70%" stop-color="#D90429"/>
+                <stop offset="100%" stop-color="#8C0D19"/>
+            </radialGradient>
+
+            <!-- Shimmering 3D Water / Tear Stream -->
+            <linearGradient id="vinylWater" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#E0F2FE"/>
+                <stop offset="35%" stop-color="#38BDF8"/>
+                <stop offset="75%" stop-color="#0284C7"/>
+                <stop offset="100%" stop-color="#7DD3FC"/>
+            </linearGradient>
+
+            <!-- Glossy Black Sunglasses Lens -->
+            <linearGradient id="vinylLens" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#475569"/>
+                <stop offset="35%" stop-color="#0F172A"/>
+                <stop offset="85%" stop-color="#020617"/>
+                <stop offset="100%" stop-color="#1E293B"/>
+            </linearGradient>
+
+            <!-- Iridescent Dream Bubble -->
+            <radialGradient id="vinylBubble" cx="30%" cy="26%" r="70%">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+                <stop offset="38%" stop-color="#E0F2FE" stop-opacity="0.6"/>
+                <stop offset="80%" stop-color="#38BDF8" stop-opacity="0.42"/>
+                <stop offset="100%" stop-color="#0284C7" stop-opacity="0.78"/>
+            </radialGradient>
+
+            <!-- Striped Party Hat Cone -->
+            <linearGradient id="vinylPartyHat" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#F472B6"/>
+                <stop offset="48%" stop-color="#DB2777"/>
+                <stop offset="100%" stop-color="#831843"/>
+            </linearGradient>
+
+            <!-- Grounded Studio Contact Shadow -->
+            <radialGradient id="contactShadow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#0F172A" stop-opacity="0.28"/>
+                <stop offset="62%" stop-color="#0F172A" stop-opacity="0.11"/>
+                <stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+            </radialGradient>
+
+            <!-- ==================== TURTLE 3D VINYL STUDIO GRADIENTS ==================== -->
+            <!-- Emerald-Jade Sculpted Carapace (Shell Dome) -->
+            <radialGradient id="turtleShell" cx="35%" cy="24%" r="70%" fx="27%" fy="18%">
+                <stop offset="0%" stop-color="#D1FAE5"/>
+                <stop offset="18%" stop-color="#34D399"/>
+                <stop offset="58%" stop-color="#059669"/>
+                <stop offset="86%" stop-color="#065F46"/>
+                <stop offset="100%" stop-color="#047857"/>
+            </radialGradient>
+
+            <!-- Hexagonal Scute Plate Highlight -->
+            <linearGradient id="turtleScute" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.55"/>
+                <stop offset="50%" stop-color="#10B981" stop-opacity="0.25"/>
+                <stop offset="100%" stop-color="#064E3B" stop-opacity="0.45"/>
+            </linearGradient>
+
+            <!-- Warm Amber-Gold Shell Rim Bevel -->
+            <linearGradient id="turtleRim" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#FDE68A"/>
+                <stop offset="32%" stop-color="#F59E0B"/>
+                <stop offset="74%" stop-color="#D97706"/>
+                <stop offset="100%" stop-color="#92400E"/>
+            </linearGradient>
+
+            <!-- Creamy Warm Plastron (Underbelly) -->
+            <radialGradient id="turtlePlastron" cx="45%" cy="30%" r="68%">
+                <stop offset="0%" stop-color="#FFFBEB"/>
+                <stop offset="52%" stop-color="#FDE68A"/>
+                <stop offset="100%" stop-color="#F59E0B"/>
+            </radialGradient>
+
+            <!-- Soft Sage-Mint 3D Turtle Head Sphere -->
+            <radialGradient id="turtleHead" cx="35%" cy="25%" r="68%" fx="27%" fy="18%">
+                <stop offset="0%" stop-color="#F0FDF4"/>
+                <stop offset="20%" stop-color="#A7F3D0"/>
+                <stop offset="62%" stop-color="#4ADE80"/>
+                <stop offset="88%" stop-color="#16A34A"/>
+                <stop offset="100%" stop-color="#22C55E"/>
+            </radialGradient>
+
+            <!-- Sculpted Paddle Flipper Left -->
+            <linearGradient id="turtleFlipperL" x1="15%" y1="12%" x2="88%" y2="88%">
+                <stop offset="0%" stop-color="#BBF7D0"/>
+                <stop offset="36%" stop-color="#4ADE80"/>
+                <stop offset="78%" stop-color="#16A34A"/>
+                <stop offset="100%" stop-color="#15803D"/>
+            </linearGradient>
+
+            <!-- Sculpted Paddle Flipper Right -->
+            <linearGradient id="turtleFlipperR" x1="85%" y1="12%" x2="12%" y2="88%">
+                <stop offset="0%" stop-color="#BBF7D0"/>
+                <stop offset="36%" stop-color="#4ADE80"/>
+                <stop offset="78%" stop-color="#16A34A"/>
+                <stop offset="100%" stop-color="#15803D"/>
+            </linearGradient>
+
+            <!-- Volcanic Rage Shell Glow -->
+            <radialGradient id="turtleRageShell" cx="38%" cy="24%" r="70%">
+                <stop offset="0%" stop-color="#FED7AA"/>
+                <stop offset="22%" stop-color="#F97316"/>
+                <stop offset="68%" stop-color="#DC2626"/>
+                <stop offset="100%" stop-color="#7F1D1D"/>
+            </radialGradient>
+
+            <!-- Heated Rage Turtle Head -->
+            <radialGradient id="turtleRageHead" cx="38%" cy="25%" r="70%">
+                <stop offset="0%" stop-color="#FECACA"/>
+                <stop offset="24%" stop-color="#F87171"/>
+                <stop offset="68%" stop-color="#DC2626"/>
+                <stop offset="100%" stop-color="#991B1B"/>
+            </radialGradient>
+
+            <!-- ==================== REFERENCE CARTOON TURTLE GRADIENTS ==================== -->
+            <!-- Vibrant Emerald-Green Skin with Tactile Glossy Top-Left Dimension -->
+            <radialGradient id="refTurtleGreen" cx="34%" cy="24%" r="72%" fx="26%" fy="18%">
+                <stop offset="0%" stop-color="#6EE7B7"/>
+                <stop offset="24%" stop-color="#22C55E"/>
+                <stop offset="72%" stop-color="#16A34A"/>
+                <stop offset="100%" stop-color="#15803D"/>
+            </radialGradient>
+
+            <!-- Bright Sunny Yellow Segmented Belly Plastron -->
+            <radialGradient id="refTurtleBelly" cx="42%" cy="30%" r="68%">
+                <stop offset="0%" stop-color="#FEF9C3"/>
+                <stop offset="30%" stop-color="#FDE047"/>
+                <stop offset="78%" stop-color="#FACC15"/>
+                <stop offset="100%" stop-color="#EAB308"/>
+            </radialGradient>
+
+            <!-- Deep Forest-Green Back Shell Rim -->
+            <linearGradient id="refTurtleBackShell" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#1E6B52"/>
+                <stop offset="55%" stop-color="#14533E"/>
+                <stop offset="100%" stop-color="#0B3B2B"/>
+            </linearGradient>
+
+            <!-- Glossy Cyan Sweat Drop -->
+            <radialGradient id="refSweatDrop" cx="34%" cy="28%" r="68%">
+                <stop offset="0%" stop-color="#E0F2FE"/>
+                <stop offset="32%" stop-color="#7DD3FC"/>
+                <stop offset="80%" stop-color="#0284C7"/>
+                <stop offset="100%" stop-color="#0369A1"/>
+            </radialGradient>
+
+            <!-- Flushed Rage Crimson-Green Skin -->
+            <radialGradient id="refTurtleRage" cx="36%" cy="24%" r="72%">
+                <stop offset="0%" stop-color="#FCA5A5"/>
+                <stop offset="26%" stop-color="#EF4444"/>
+                <stop offset="72%" stop-color="#DC2626"/>
+                <stop offset="100%" stop-color="#991B1B"/>
+            </radialGradient>
+        </defs>
+    </svg>
+
+    <!-- Pure #ffffff Background with Centered 3x3 Grid of 9 Animated Turtle Stickers -->
+    <main class="w-full max-w-4xl grid grid-cols-2 sm:grid-cols-3 gap-8 sm:gap-14 place-items-center">
+
+        <!-- ==================== T1. NERVOUS SWEAT / PANICKED (EXACT REFERENCE POSE) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="38" ry="6.5" fill="url(#contactShadow)"/>
+
+                <g class="anim-ref-panic">
+                    <!-- Dark Forest-Green Back Shell Rim Peeking Underneath & Behind -->
+                    <path d="M32 104 C28 134, 54 146, 84 146 C114 146, 136 130, 130 100 C126 78, 108 66, 80 66 C52 66, 36 78, 32 104 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <!-- Scute Lines on Back Shell Rim -->
+                    <path d="M48 134 L55 123 M92 145 L88 130 M122 126 L111 117" stroke="#0F172A" stroke-width="2.8" stroke-linecap="round"/>
+
+                    <!-- Chunky Emerald-Green Torso & Curled Shell Rim -->
+                    <path d="M30 94 C26 122, 50 136, 82 136 C114 136, 136 120, 132 92 C128 70, 106 62, 80 62 C54 62, 34 70, 30 94 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+
+                    <!-- Bright Yellow Segmented Belly Plastron with Cross Line -->
+                    <ellipse cx="81" cy="96" rx="43" ry="33" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <path d="M80 63 L82 129" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M39 95 Q81 91 123 95" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Bulbous Rounded Snout/Cheeks Head (Tilted Slightly Left-Upward like Reference) -->
+                    <g transform="rotate(-11 75 44)">
+                        <path d="M40 46 C38 24, 56 15, 76 15 C96 15, 111 23, 112 37 C118 42, 120 53, 112 61 C102 70, 52 70, 42 61 C36 55, 37 49, 40 46 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                        <!-- Subtle Glossy Top Highlight -->
+                        <path d="M52 23 A28 16 0 0 1 82 20" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                        <!-- Oversized Expressive White Eyes with Small Pinprick Pupils -->
+                        <path d="M48 39 C47 28, 63 25, 66 35 C67 39, 63 42, 55 43 C50 43, 48 41, 48 39 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
+                        <circle class="anim-ref-pupil" cx="57" cy="36.5" r="2.2" fill="#0F172A"/>
+
+                        <path d="M72 34 C72 24, 88 23, 91 33 C92 38, 87 40, 79 40 C74 40, 72 37, 72 34 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
+                        <circle class="anim-ref-pupil" cx="81" cy="34" r="2.2" fill="#0F172A"/>
+
+                        <!-- Wide Bean-Shaped Open Mouth with Coral-Red Tongue -->
+                        <path d="M55 51 C55 44, 68 47, 75 46 C83 45, 93 42, 95 50 C97 58, 86 64, 74 64 C62 64, 55 58, 55 51 Z" fill="#0F172A" stroke="#0F172A" stroke-width="2.6" stroke-linejoin="round"/>
+                        <path d="M64 62 Q76 55 88 60 Q82 64 74 64 Q67 64 64 62 Z" fill="#F87171"/>
+                    </g>
+
+                    <!-- Animated Dripping Blue Sweat Drop on Side of Head -->
+                    <g class="anim-ref-sweat">
+                        <path d="M32 46 C27 54, 23 60, 25 65 C27 68, 33 67, 34 63 C35 58, 33 52, 32 46 Z" fill="url(#refSweatDrop)" stroke="#0F172A" stroke-width="2.6" stroke-linejoin="round"/>
+                        <ellipse cx="28.5" cy="59" rx="1.3" ry="2.6" transform="rotate(14 28.5 59)" fill="#FFFFFF" opacity="0.88"/>
+                    </g>
+
+                    <!-- Stubby Clawed 3-Toed Green Flippers/Paws Hugging Yellow Belly -->
+                    <g class="anim-ref-clutch-l">
+                        <path d="M36 92 C35 76, 48 67, 63 69 L61 74 L67 78 L62 82 L68 87 C58 93, 44 96, 36 92 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+                    <g class="anim-ref-clutch-r">
+                        <path d="M125 91 C126 75, 112 66, 96 68 L99 73 L93 77 L98 81 L92 86 C102 92, 117 95, 125 91 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+
+                    <!-- Cute Stubby Rear Feet Curled Up Over Belly Rim -->
+                    <path d="M40 112 C40 101, 49 97, 54 104 C57 107, 61 101, 66 105 C71 110, 68 124, 57 127 C46 129, 40 121, 40 112 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M122 111 C122 100, 113 96, 108 103 C105 106, 101 100, 96 104 C91 109, 94 123, 105 126 C116 128, 122 120, 122 111 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T2. HAPPY BOUNCE / EXCITED ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse class="anim-joyful-shadow" cx="80" cy="147" rx="38" ry="6.5" fill="url(#contactShadow)"/>
+
+                <path class="anim-sparkle-1" d="M134 38 L136.2 43.8 L142 46 L136.2 48.2 L134 54 L131.8 48.2 L126 46 L131.8 43.8 Z" fill="#FACC15" stroke="#0F172A" stroke-width="1.4" stroke-linejoin="round"/>
+                <path class="anim-sparkle-2" d="M26 44 L27.8 48.2 L32 50 L27.8 51.8 L26 56 L24.2 51.8 L20 50 L24.2 48.2 Z" fill="#38BDF8" stroke="#0F172A" stroke-width="1.4" stroke-linejoin="round"/>
+
+                <g class="anim-ref-happy">
+                    <!-- Back Shell Rim & Cute Stubby Tail -->
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M123 116 L134 119 L121 125" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3" stroke-linejoin="round"/>
+
+                    <!-- Stubby Standing Feet -->
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <!-- Segmented Yellow Belly Plastron -->
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Cheering Clawed Paws Up -->
+                    <g class="anim-ref-cheer-l">
+                        <path d="M44 92 C28 84, 21 67, 30 57 L34 62 L39 56 L42 62 L48 58 C52 69, 49 84, 44 92 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+                    <g class="anim-ref-cheer-r">
+                        <path d="M116 92 C132 84, 139 67, 130 57 L126 62 L121 56 L118 62 L112 58 C108 69, 111 84, 116 92 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+
+                    <!-- Rounded Snout/Cheeks Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Rosy Cheeks -->
+                    <ellipse cx="53" cy="54" rx="6.5" ry="3.8" fill="url(#vinylBlush)"/>
+                    <ellipse cx="107" cy="54" rx="6.5" ry="3.8" fill="url(#vinylBlush)"/>
+
+                    <!-- Joyful Sparkling Eyes -->
+                    <path d="M56 42 Q64 31 72 42" fill="none" stroke="#0F172A" stroke-width="3.8" stroke-linecap="round"/>
+                    <path d="M88 42 Q96 31 104 42" fill="none" stroke="#0F172A" stroke-width="3.8" stroke-linecap="round"/>
+
+                    <!-- Big Joyful Bean Grin with Coral Tongue -->
+                    <path d="M59 50 Q80 48 101 50 Q99 67 80 67 Q61 67 59 50 Z" fill="#0F172A" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                    <path d="M68 65 Q80 57 92 65 Q86 67 80 67 Q74 67 68 65 Z" fill="#F87171"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T3. IN LOVE (BIG FLOATING HEARTS & HEART EYES) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="37" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Big Floating Glossy Hearts -->
+                <g class="anim-float-heart-1">
+                    <path d="M28 44 C28 36, 17 36, 17 44 C17 52, 28 60, 28 60 C28 60, 39 52, 39 44 C39 36, 28 36, 28 44 Z" fill="url(#vinylHeart)" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                    <ellipse cx="23" cy="42" rx="2.2" ry="1.2" transform="rotate(-25 23 42)" fill="#FFFFFF" opacity="0.9"/>
+                </g>
+                <g class="anim-float-heart-2">
+                    <path d="M132 40 C132 32, 121 32, 121 40 C121 48, 132 56, 132 56 C132 56, 143 48, 143 40 C143 32, 132 32, 132 40 Z" fill="url(#vinylHeart)" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                    <ellipse cx="127" cy="38" rx="2.2" ry="1.2" transform="rotate(-25 127 38)" fill="#FFFFFF" opacity="0.9"/>
+                </g>
+                <g class="anim-float-heart-3">
+                    <path d="M80 18 C80 11, 71 11, 71 18 C71 25, 80 32, 80 32 C80 32, 89 25, 89 18 C89 11, 80 11, 80 18 Z" fill="url(#vinylHeart)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+                </g>
+
+                <g class="anim-ref-love">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Clawed Paws Hugging Belly Happily -->
+                    <g class="anim-ref-clutch-l">
+                        <path d="M38 96 C37 81, 49 73, 64 75 L62 80 L68 84 L63 88 L69 93 C59 98, 46 100, 38 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+                    <g class="anim-ref-clutch-r">
+                        <path d="M122 96 C123 81, 111 73, 96 75 L98 80 L92 84 L97 88 L91 93 C101 98, 114 100, 122 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+
+                    <!-- Rounded Snout/Cheeks Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Deep Blushing Cheeks -->
+                    <ellipse cx="52" cy="54" rx="7.5" ry="4.5" fill="url(#vinylBlush)"/>
+                    <ellipse cx="108" cy="54" rx="7.5" ry="4.5" fill="url(#vinylBlush)"/>
+
+                    <!-- Pulsing Heart Eyes -->
+                    <g style="transform-origin: 63px 40px;" class="anim-heart-eye-l">
+                        <path d="M63 35 C63 28, 52 28, 52 36 C52 43, 63 49, 63 49 C63 49, 74 43, 74 36 C74 28, 63 28, 63 35 Z" fill="url(#vinylHeart)" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                        <ellipse cx="58" cy="34" rx="2.2" ry="1.2" transform="rotate(-25 58 34)" fill="#FFFFFF" opacity="0.9"/>
+                    </g>
+                    <g style="transform-origin: 97px 40px;" class="anim-heart-eye-r">
+                        <path d="M97 35 C97 28, 86 28, 86 36 C86 43, 97 49, 97 49 C97 49, 108 43, 108 36 C108 28, 97 28, 97 35 Z" fill="url(#vinylHeart)" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                        <ellipse cx="92" cy="34" rx="2.2" ry="1.2" transform="rotate(-25 92 34)" fill="#FFFFFF" opacity="0.9"/>
+                    </g>
+
+                    <!-- Sweet Smitten Smile -->
+                    <path d="M71 57 Q80 65 89 57" fill="none" stroke="#0F172A" stroke-width="3.4" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T4. MEGA RAGE (RED-FLUSHED FACE, FURROWED BROWS & STEAM) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="38" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Steam Puffs -->
+                <g class="anim-t-steam-l">
+                    <circle cx="32" cy="48" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.4"/>
+                    <circle cx="22" cy="38" r="5.5" fill="#F1F5F9" stroke="#0F172A" stroke-width="2"/>
+                </g>
+                <g class="anim-t-steam-r">
+                    <circle cx="128" cy="48" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.4"/>
+                    <circle cx="138" cy="38" r="5.5" fill="#F1F5F9" stroke="#0F172A" stroke-width="2"/>
+                </g>
+
+                <g class="anim-ref-rage">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Clenched Angry Clawed Paws -->
+                    <path d="M40 94 C27 98, 25 113, 35 119 L39 114 L43 119 L46 114 L51 118 C54 108, 48 97, 40 94 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M120 94 C133 98, 135 113, 125 119 L121 114 L117 119 L114 114 L109 118 C106 108, 112 97, 120 94 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+
+                    <!-- Bright Red-Flushed Angry Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleRage)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#FECACA" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Furious Eyes & Heavy Furrowed Brows -->
+                    <circle cx="63" cy="42" r="7.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+                    <circle cx="64.5" cy="42" r="2.3" fill="#0F172A"/>
+                    <circle cx="97" cy="42" r="7.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+                    <circle cx="95.5" cy="42" r="2.3" fill="#0F172A"/>
+
+                    <path d="M51 31 L73 40" stroke="#0F172A" stroke-width="4.8" stroke-linecap="round"/>
+                    <path d="M109 31 L87 40" stroke="#0F172A" stroke-width="4.8" stroke-linecap="round"/>
+
+                    <!-- Roaring Open Mouth -->
+                    <path d="M61 55 Q80 48 99 55 Q97 68 80 68 Q63 68 61 55 Z" fill="#0F172A" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                    <path d="M68 66 Q80 59 92 66 Q86 68 80 68 Q74 68 68 66 Z" fill="#F87171"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T5. WATERFALL CRY (STREAMING TEAR FOUNTAINS & WIPING EYES) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse class="anim-puddle" cx="80" cy="147" rx="48" ry="7" fill="url(#vinylWater)" stroke="#0F172A" stroke-width="2.2" opacity="0.88"/>
+
+                <g class="anim-ref-cry">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Rounded Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Sad Slanted Brows -->
+                    <path d="M53 31 Q61 27 69 31" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M107 31 Q99 27 91 31" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Teary Eyes -->
+                    <circle cx="63" cy="41" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+                    <circle cx="63" cy="42.5" r="2.4" fill="#0F172A"/>
+                    <circle cx="97" cy="41" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+                    <circle cx="97" cy="42.5" r="2.4" fill="#0F172A"/>
+
+                    <!-- Streaming Blue Tear Fountains -->
+                    <path d="M56 46 C42 68, 41 108, 46 146" fill="none" stroke="#0F172A" stroke-width="11" stroke-linecap="round"/>
+                    <path class="anim-waterfall" d="M56 46 C42 68, 41 108, 46 146" fill="none" stroke="url(#vinylWater)" stroke-width="7.5" stroke-linecap="round"/>
+
+                    <path d="M104 46 C118 68, 119 108, 114 146" fill="none" stroke="#0F172A" stroke-width="11" stroke-linecap="round"/>
+                    <path class="anim-waterfall" d="M104 46 C118 68, 119 108, 114 146" fill="none" stroke="url(#vinylWater)" stroke-width="7.5" stroke-linecap="round"/>
+
+                    <!-- Trembling Frown -->
+                    <g class="anim-t-lip">
+                        <path d="M68 62 Q80 51 92 62" fill="none" stroke="#0F172A" stroke-width="3.6" stroke-linecap="round"/>
+                    </g>
+
+                    <!-- Clawed Paws Raised Wiping Eyes -->
+                    <path d="M44 90 C31 79, 32 60, 44 52 L47 57 L52 52 L54 58 L60 55 C62 67, 53 82, 44 90 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M116 90 C129 79, 128 60, 116 52 L113 57 L108 52 L106 58 L100 55 C98 67, 107 82, 116 90 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T6. ROFL / HYSTERICAL LAUGH (TILTED BACK KICKING FEET) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="38" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Laughter Tears -->
+                <g class="anim-laugh-tear-l">
+                    <path d="M46 42 C34 36, 26 42, 29 50 C32 56, 42 50, 46 42 Z" fill="url(#vinylWater)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+                </g>
+                <g class="anim-laugh-tear-r">
+                    <path d="M114 38 C126 32, 134 38, 131 46 C128 52, 118 46, 114 38 Z" fill="url(#vinylWater)" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+                </g>
+
+                <g class="anim-ref-rofl">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Kicking Stubby Feet -->
+                    <g class="anim-ref-kick-l">
+                        <ellipse cx="52" cy="126" rx="13" ry="9" transform="rotate(-18 52 126)" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    </g>
+                    <g class="anim-ref-kick-r">
+                        <ellipse cx="108" cy="124" rx="13" ry="9" transform="rotate(22 108 124)" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    </g>
+
+                    <!-- Left Paw Clutching Belly & Right Paw Slapping Belly -->
+                    <path d="M40 96 C41 82, 54 75, 68 78 L66 83 L71 87 L66 91 L71 96 C60 100, 46 101, 40 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <g style="transform-origin: 114px 92px;" class="anim-t-slap">
+                        <path d="M120 96 C119 82, 106 75, 92 78 L94 83 L89 87 L94 91 L89 96 C100 100, 114 101, 120 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    </g>
+
+                    <!-- Rounded Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Eyes Squeezed Shut >< -->
+                    <path d="M54 34 L68 41 L54 48" fill="none" stroke="#0F172A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M106 34 L92 41 L106 48" fill="none" stroke="#0F172A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+                    <!-- Hysterical Wide Laughing Mouth -->
+                    <path d="M58 50 Q80 47 102 50 Q100 69 80 69 Q60 69 58 50 Z" fill="#0F172A" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round"/>
+                    <path d="M67 67 Q80 58 93 67 Q86 69 80 69 Q74 69 67 67 Z" fill="#F87171"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T7. COOL BOSS SHADES (SLEEK DARK SUNGLASSES & CONFIDENT SMIRK) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="37" ry="6.5" fill="url(#contactShadow)"/>
+
+                <g class="anim-ref-boss">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Clawed Paws Crossed Coolly Over Yellow Belly -->
+                    <path d="M40 96 C41 82, 58 76, 76 79 L74 84 L80 88 L74 92 L79 97 C64 101, 46 101, 40 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M120 96 C119 82, 102 76, 84 79 L86 84 L80 88 L86 92 L81 97 C96 101, 114 101, 120 96 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+
+                    <!-- Rounded Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Confident Smirk -->
+                    <path d="M67 59 Q81 62 94 54" fill="none" stroke="#0F172A" stroke-width="3.6" stroke-linecap="round"/>
+
+                    <!-- Sleek Dark Sunglasses with Specular Sheen -->
+                    <g>
+                        <rect x="46" y="32" width="30" height="19" rx="5" fill="url(#vinylLens)" stroke="#0F172A" stroke-width="3"/>
+                        <rect x="84" y="32" width="30" height="19" rx="5" fill="url(#vinylLens)" stroke="#0F172A" stroke-width="3"/>
+                        <path d="M75 37 Q80 35 85 37" fill="none" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
+                        <line x1="42" y1="36" x2="47" y2="36" stroke="#0F172A" stroke-width="3.5" stroke-linecap="round"/>
+                        <line x1="113" y1="36" x2="118" y2="36" stroke="#0F172A" stroke-width="3.5" stroke-linecap="round"/>
+                        <g class="anim-glint">
+                            <line x1="54" y1="48" x2="64" y2="35" stroke="#7DD3FC" stroke-width="3.2" stroke-linecap="round"/>
+                            <line x1="92" y1="48" x2="102" y2="35" stroke="#7DD3FC" stroke-width="3.2" stroke-linecap="round"/>
+                        </g>
+                    </g>
+
+                    <path class="anim-boss-star" d="M122 24 L124.5 31.5 L132 34 L124.5 36.5 L122 44 L119.5 36.5 L112 34 L119.5 31.5 Z" fill="#38BDF8" stroke="#0F172A" stroke-width="1.4" stroke-linejoin="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T8. MIND BLOWN / SHOCKED (JAW DROPPED & SHOCK LINES) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="37" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Popping Shock Lines Around Head -->
+                <g class="anim-ref-burst">
+                    <line x1="34" y1="24" x2="24" y2="16" stroke="#0F172A" stroke-width="3.2" stroke-linecap="round"/>
+                    <line x1="28" y1="38" x2="16" y2="36" stroke="#0F172A" stroke-width="3.2" stroke-linecap="round"/>
+                    <line x1="126" y1="24" x2="136" y2="16" stroke="#0F172A" stroke-width="3.2" stroke-linecap="round"/>
+                    <line x1="132" y1="38" x2="144" y2="36" stroke="#0F172A" stroke-width="3.2" stroke-linecap="round"/>
+                    <line x1="80" y1="11" x2="80" y2="2" stroke="#F59E0B" stroke-width="3.4" stroke-linecap="round"/>
+                </g>
+
+                <g class="anim-ref-shock">
+                    <path d="M35 102 C32 128, 54 139, 80 139 C106 139, 128 128, 125 102 C122 80, 104 68, 80 68 C56 68, 38 80, 35 102 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <ellipse cx="56" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="104" cy="134" rx="12" ry="8" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <ellipse cx="80" cy="100" rx="40" ry="31" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="69" x2="80" y2="131" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M41 99 Q80 96 119 99" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Clawed Paws Raised Beside Cheeks in Shock -->
+                    <path d="M42 90 C28 80, 26 61, 35 50 L38 56 L43 50 L46 56 L51 52 C54 64, 48 80, 42 90 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M118 90 C132 80, 134 61, 125 50 L122 56 L117 50 L114 56 L109 52 C106 64, 112 80, 118 90 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+
+                    <!-- Rounded Head -->
+                    <path d="M44 48 C43 26, 60 17, 80 17 C100 17, 117 26, 116 48 C121 53, 120 63, 111 68 C99 74, 61 74, 49 68 C40 63, 39 53, 44 48 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M57 25 A28 16 0 0 1 88 22" fill="none" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Huge Pinprick Eyes -->
+                    <circle cx="62" cy="38" r="10.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="3"/>
+                    <circle cx="62" cy="38" r="2.4" fill="#0F172A"/>
+
+                    <circle cx="98" cy="38" r="10.5" fill="#FFFFFF" stroke="#0F172A" stroke-width="3"/>
+                    <circle cx="98" cy="38" r="2.4" fill="#0F172A"/>
+
+                    <!-- Jaw Dropped Wide -->
+                    <ellipse cx="80" cy="59" rx="11" ry="12" fill="#0F172A" stroke="#0F172A" stroke-width="2.6"/>
+                    <ellipse cx="80" cy="65" rx="6.5" ry="4" fill="#F87171"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== T9. SLEEPY ZZZ (CURLED COZY INSIDE SHELL WITH FLOATING ZZZs) ==================== -->
+        <div class="sticker-vinyl w-36 h-36 sm:w-44 sm:h-44">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="40" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Animated Floating Zzzs -->
+                <text class="anim-z1" x="104" y="48" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="14" fill="#38BDF8" stroke="#0F172A" stroke-width="0.9">z</text>
+                <text class="anim-z2" x="114" y="36" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="18" fill="#6366F1" stroke="#0F172A" stroke-width="1">z</text>
+                <text class="anim-z3" x="126" y="22" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="22" fill="#818CF8" stroke="#0F172A" stroke-width="1.1">Z</text>
+
+                <g class="anim-ref-sleep">
+                    <!-- Cozy Curled Dark Forest-Green Shell -->
+                    <path d="M28 104 C26 70, 52 54, 80 54 C108 54, 134 70, 132 104 C130 132, 108 142, 80 142 C52 142, 30 132, 28 104 Z" fill="url(#refTurtleBackShell)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <!-- Scute Lines -->
+                    <path d="M52 62 L62 76 M108 62 L98 76 M33 94 L49 96 M127 94 L111 96" stroke="#0F172A" stroke-width="2.8" stroke-linecap="round"/>
+
+                    <!-- Bright Yellow Segmented Belly Plastron -->
+                    <ellipse cx="80" cy="108" rx="42" ry="27" fill="url(#refTurtleBelly)" stroke="#0F172A" stroke-width="3.2"/>
+                    <line x1="80" y1="81" x2="80" y2="135" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M39 108 Q80 105 121 108" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Tucked Stubby Feet -->
+                    <ellipse cx="52" cy="134" rx="12" ry="7.5" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+                    <ellipse cx="108" cy="134" rx="12" ry="7.5" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2"/>
+
+                    <!-- Sleepy Head Tucked Cozy Into Shell Collar -->
+                    <path d="M46 66 C45 46, 61 38, 80 38 C99 38, 115 46, 114 66 C118 71, 117 80, 108 84 C97 89, 63 89, 52 84 C43 80, 42 71, 46 66 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M58 45 A26 14 0 0 1 88 42" fill="none" stroke="#A7F3D0" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/>
+
+                    <!-- Closed Peaceful Eyelids -->
+                    <path d="M57 62 Q64 69 71 62" fill="none" stroke="#0F172A" stroke-width="3.6" stroke-linecap="round"/>
+                    <path d="M89 62 Q96 69 103 62" fill="none" stroke="#0F172A" stroke-width="3.6" stroke-linecap="round"/>
+
+                    <!-- Soft Peaceful Mouth -->
+                    <path d="M74 75 Q80 79 86 75" fill="none" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>
+
+                    <!-- Clawed Paws Tucked Cozy Over Belly -->
+                    <path d="M40 104 C41 91, 52 84, 65 86 L63 91 L68 95 L63 99 L68 103 C58 107, 46 108, 40 104 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                    <path d="M120 104 C119 91, 108 84, 95 86 L97 91 L92 95 L97 99 L92 103 C102 107, 114 108, 120 104 Z" fill="url(#refTurtleGreen)" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round"/>
+                </g>
+            </svg>
+        </div>
+
+    </main>
+
+</body>
+</html>

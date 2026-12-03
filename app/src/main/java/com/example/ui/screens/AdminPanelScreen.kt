@@ -449,18 +449,26 @@ fun AdminPanelScreen(
     }
 
     takeoverTargetMember?.let { target ->
+        val adminProfile = (myProfileState as? UiState.Success)?.data
+        val affiliateMembers = remember(allMembersList) {
+            allMembersList.filter { it.isAffiliate && !it.isServiceAccount }
+        }
         AdminTakeoverUsernameDialog(
             member = target,
+            adminProfile = adminProfile,
+            affiliateMembers = affiliateMembers,
             busy = busy,
             onDismiss = { takeoverTargetMember = null },
-            onConfirm = { newUsername, category, note, reserveOld, notifyUser ->
+            onConfirm = { newUsername, category, note, reserveOld, notifyUser, noticeSenderUserId, customNoticeText ->
                 viewModel.adminTakeoverUsername(
                     member = target,
                     newUsername = newUsername,
                     category = category,
                     note = note,
                     reserveOld = reserveOld,
-                    notifyUser = notifyUser
+                    notifyUser = notifyUser,
+                    noticeSenderUserId = noticeSenderUserId,
+                    customNoticeText = customNoticeText
                 ) { res ->
                     if (res.isSuccess) {
                         takeoverTargetMember = null

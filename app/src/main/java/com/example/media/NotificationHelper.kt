@@ -24,7 +24,7 @@ import kotlin.math.absoluteValue
 
 object NotificationHelper {
     const val CHANNEL_MESSAGES = "uchat_messages_v2"
-    const val CHANNEL_CALLS = "uchat_calls_v2"
+    const val CHANNEL_CALLS = "uchat_calls_v3"
     const val CHANNEL_ONGOING_CALL = "uchat_ongoing_call_v1"
     const val CHANNEL_SERVICE = "uchat_realtime_service_v1"
 

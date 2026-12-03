@@ -115,6 +115,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -142,6 +143,7 @@ import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.RichTextFormattingToolbar
+import com.example.ui.components.RichTextVisualTransformation
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
@@ -149,6 +151,7 @@ import com.example.ui.components.UChatAnimatedEmojiPacks
 import com.example.ui.components.UChatStickerPack
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
+import com.example.ui.components.cleanupEmptyRichTagsOnDelete
 import com.example.ui.components.extractFirstUrl
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatDurationSec
@@ -1101,8 +1104,17 @@ fun ChatDetailScreen(
                                     OutlinedTextField(
                                         value = composerText,
                                         onValueChange = { next ->
-                                            composerText = if (next.text.length <= 4000) next
-                                            else next.copy(text = next.text.take(4000))
+                                            composerText = if (canFormatRichText) {
+                                                cleanupEmptyRichTagsOnDelete(composerText, next, maxLength = 4000)
+                                            } else {
+                                                if (next.text.length <= 4000) next
+                                                else next.copy(text = next.text.take(4000))
+                                            }
+                                        },
+                                        visualTransformation = if (canFormatRichText) {
+                                            RichTextVisualTransformation
+                                        } else {
+                                            VisualTransformation.None
                                         },
                                         placeholder = {
                                             Text(

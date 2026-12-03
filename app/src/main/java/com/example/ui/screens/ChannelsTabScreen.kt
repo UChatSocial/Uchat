@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,6 +99,11 @@ import com.example.media.StorageAccessManager
 import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.ChatDoodleBackground
 import com.example.ui.components.CustomEmojiInputDialog
+import com.example.ui.components.RichTextFormattingToolbar
+import com.example.ui.components.RichTextVisualTransformation
+import com.example.ui.components.cleanupEmptyRichTagsOnDelete
+import com.example.ui.components.parseRichMessageAnnotatedString
+import com.example.ui.components.stripRichFormatting
 import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.EmptyStateCard
 import androidx.compose.foundation.layout.WindowInsets
@@ -374,7 +380,7 @@ fun ChannelDetailScreen(
     val isOwner = channel.ownerId == viewModel.currentUserId
     val canDeletePosts = isOwner || myProfile?.isAdminAccount() == true
 
-    var postText by remember { mutableStateOf("") }
+    var postText by remember { mutableStateOf(TextFieldValue("")) }
     var attachedImageBase64 by remember { mutableStateOf<String?>(null) }
     var showAdminPhotoSheet by remember(channel.id) { mutableStateOf(false) }
 
@@ -728,6 +734,11 @@ fun ChannelDetailScreen(
                                 }
                             }
                         }
+                        RichTextFormattingToolbar(
+                            value = postText,
+                            onValueChange = { postText = it },
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
@@ -743,7 +754,10 @@ fun ChannelDetailScreen(
                             }
                             OutlinedTextField(
                                 value = postText,
-                                onValueChange = { postText = it.take(2000) },
+                                onValueChange = { next ->
+                                    postText = cleanupEmptyRichTagsOnDelete(postText, next, maxLength = 2000)
+                                },
+                                visualTransformation = RichTextVisualTransformation,
                                 placeholder = { Text("Write a channel update...") },
                                 maxLines = 4,
                                 shape = RoundedCornerShape(24.dp),
@@ -763,9 +777,9 @@ fun ChannelDetailScreen(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable {
-                                        if (postText.isNotBlank() || attachedImageBase64 != null) {
-                                            viewModel.publishChannelPost(channel, postText, attachedImageBase64)
-                                            postText = ""
+                                        if (stripRichFormatting(postText.text).isNotBlank() || attachedImageBase64 != null) {
+                                            viewModel.publishChannelPost(channel, postText.text, attachedImageBase64)
+                                            postText = TextFieldValue("")
                                             attachedImageBase64 = null
                                         }
                                     }
@@ -869,7 +883,7 @@ fun ChannelDetailScreen(
                         label = "Copy text",
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("UChat Channel Update", actionPost.text))
+                            cm.setPrimaryClip(ClipData.newPlainText("UChat Channel Update", stripRichFormatting(actionPost.text)))
                             viewModel.showStatus("Copied to clipboard")
                             activeActionPostId = null
                         }
@@ -1050,7 +1064,7 @@ private fun ChannelPostBubble(
                                 .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 5.dp)
                         ) {
                             Text(
-                                text = post.text,
+                                text = parseRichMessageAnnotatedString(post.text),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = extended.onIncomingBubble
                             )
@@ -1069,7 +1083,7 @@ private fun ChannelPostBubble(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = post.text,
+                        text = parseRichMessageAnnotatedString(post.text),
                         style = MaterialTheme.typography.bodyLarge,
                         color = extended.onIncomingBubble
                     )

@@ -52,6 +52,13 @@ fun StickerArtwork(
         is ChatSticker.DieCutArtSticker -> {
             DieCutVectorSticker(sticker = sticker, modifier = modifier)
         }
+        is ChatSticker.AnimatedTurtleSticker -> {
+            AnimatedTurtleStickerView(
+                variant = sticker.variant,
+                label = sticker.label,
+                modifier = modifier
+            )
+        }
     }
 }
 

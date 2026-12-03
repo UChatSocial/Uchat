@@ -43,16 +43,23 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 private val RICH_TAG_TOKEN_REGEX = Regex(
     """\[(/?)(b|i|u|s|color)(?:=(#[0-9A-Fa-f]{6}))?\]""",
+    RegexOption.IGNORE_CASE
+)
+private val EMPTY_RICH_TAG_PAIR_REGEX = Regex(
+    """\[(b|i|u|s)\]\s*\[/\1\]|\[color=#[0-9A-Fa-f]{6}\]\s*\[/color\]""",
     RegexOption.IGNORE_CASE
 )
 
@@ -74,11 +81,35 @@ val RichTextColorPalette = listOf(
     RichTextColorSwatch("Pink", "#EC4899", Color(0xFFEC4899))
 )
 
+private fun buildRichSpanStyle(
+    boldDepth: Int,
+    italicDepth: Int,
+    underlineDepth: Int,
+    strikeDepth: Int,
+    colorStack: ArrayDeque<Color>
+): SpanStyle {
+    val decorations = mutableListOf<TextDecoration>()
+    if (underlineDepth > 0) decorations.add(TextDecoration.Underline)
+    if (strikeDepth > 0) decorations.add(TextDecoration.LineThrough)
+    val decoration = when (decorations.size) {
+        0 -> null
+        1 -> decorations[0]
+        else -> TextDecoration.combine(decorations)
+    }
+    return SpanStyle(
+        // Use system SansSerif when bold so true Bold glyphs always render on every Android device
+        fontFamily = if (boldDepth > 0) FontFamily.SansSerif else null,
+        fontWeight = if (boldDepth > 0) FontWeight.Bold else null,
+        fontStyle = if (italicDepth > 0) FontStyle.Italic else null,
+        textDecoration = decoration,
+        color = colorStack.lastOrNull() ?: Color.Unspecified
+    )
+}
+
 /**
  * Safely parses UChat privileged rich-text tags ([b], [i], [u], [s], [color=#RRGGBB])
  * into a native Jetpack Compose [AnnotatedString].
  * Supports nested styles (e.g. bold + italic + underline + strikethrough + custom color).
- * Never executes arbitrary markup or HTML; invalid tags render safely as plain text.
  */
 fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
     if (raw.isEmpty() || !raw.contains('[')) return AnnotatedString(raw)
@@ -89,23 +120,6 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
     var strikeDepth = 0
     val colorStack = ArrayDeque<Color>()
 
-    fun currentSpanStyle(): SpanStyle {
-        val decorations = mutableListOf<TextDecoration>()
-        if (underlineDepth > 0) decorations.add(TextDecoration.Underline)
-        if (strikeDepth > 0) decorations.add(TextDecoration.LineThrough)
-        val decoration = when (decorations.size) {
-            0 -> null
-            1 -> decorations[0]
-            else -> TextDecoration.combine(decorations)
-        }
-        return SpanStyle(
-            fontWeight = if (boldDepth > 0) FontWeight.Bold else null,
-            fontStyle = if (italicDepth > 0) FontStyle.Italic else null,
-            textDecoration = decoration,
-            color = colorStack.lastOrNull() ?: Color.Unspecified
-        )
-    }
-
     return buildAnnotatedString {
         var cursor = 0
         for (match in RICH_TAG_TOKEN_REGEX.findAll(raw)) {
@@ -113,7 +127,7 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
             val end = match.range.last + 1
             if (start > cursor) {
                 val segment = raw.substring(cursor, start)
-                val style = currentSpanStyle()
+                val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
                 if (style != SpanStyle()) {
                     pushStyle(style)
                     append(segment)
@@ -148,7 +162,7 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
         }
         if (cursor < raw.length) {
             val tail = raw.substring(cursor)
-            val style = currentSpanStyle()
+            val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
             if (style != SpanStyle()) {
                 pushStyle(style)
                 append(tail)
@@ -161,6 +175,184 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
 }
 
 /**
+ * Live WYSIWYG [VisualTransformation] that hides raw formatting codes ([b], [/b], [i], [u], [s],
+ * [color=#RRGGBB], [/color]) and renders all styles directly inside the input box.
+ */
+object RichTextVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        if (raw.isEmpty() || !raw.contains('[')) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+
+        val matches = RICH_TAG_TOKEN_REGEX.findAll(raw).toList()
+        if (matches.isEmpty()) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+
+        val origToTrans = IntArray(raw.length + 1)
+        val transToOrigList = ArrayList<Int>(raw.length + 1)
+
+        var boldDepth = 0
+        var italicDepth = 0
+        var underlineDepth = 0
+        var strikeDepth = 0
+        val colorStack = ArrayDeque<Color>()
+
+        var visLen = 0
+        var rawCursor = 0
+
+        val transformed = buildAnnotatedString {
+            for (idx in matches.indices) {
+                val match = matches[idx]
+                val tagStart = match.range.first
+                val tagEnd = match.range.last + 1
+
+                if (tagStart > rawCursor) {
+                    val segment = raw.substring(rawCursor, tagStart)
+                    val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
+                    for (i in rawCursor until tagStart) {
+                        origToTrans[i] = visLen
+                        transToOrigList.add(i)
+                        visLen++
+                    }
+                    if (style != SpanStyle()) {
+                        pushStyle(style)
+                        append(segment)
+                        pop()
+                    } else {
+                        append(segment)
+                    }
+                }
+
+                // Tag characters themselves are invisible (collapsed to current visLen)
+                for (i in tagStart until tagEnd) {
+                    origToTrans[i] = visLen
+                }
+
+                val isClosing = match.groupValues[1] == "/"
+                val tag = match.groupValues[2].lowercase()
+                val colorArg = match.groupValues[3]
+                when (tag) {
+                    "b" -> if (isClosing) boldDepth = (boldDepth - 1).coerceAtLeast(0) else boldDepth++
+                    "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
+                    "u" -> if (isClosing) underlineDepth = (underlineDepth - 1).coerceAtLeast(0) else underlineDepth++
+                    "s" -> if (isClosing) strikeDepth = (strikeDepth - 1).coerceAtLeast(0) else strikeDepth++
+                    "color" -> {
+                        if (isClosing) {
+                            if (colorStack.isNotEmpty()) colorStack.removeLast()
+                        } else if (HEX_COLOR_REGEX.matches(colorArg)) {
+                            runCatching { Color(android.graphics.Color.parseColor(colorArg)) }
+                                .getOrNull()
+                                ?.let { colorStack.addLast(it) }
+                        }
+                    }
+                }
+                rawCursor = tagEnd
+            }
+
+            if (rawCursor < raw.length) {
+                val tail = raw.substring(rawCursor)
+                val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
+                for (i in rawCursor until raw.length) {
+                    origToTrans[i] = visLen
+                    transToOrigList.add(i)
+                    visLen++
+                }
+                if (style != SpanStyle()) {
+                    pushStyle(style)
+                    append(tail)
+                    pop()
+                } else {
+                    append(tail)
+                }
+            }
+        }
+
+        origToTrans[raw.length] = visLen
+        transToOrigList.add(raw.length)
+
+        // If an empty open+close tag pair (e.g. [b][/b]) sits at a visible position,
+        // map that transformed cursor offset directly inside the empty pair so typing is styled live!
+        for (i in 0 until matches.lastIndex) {
+            val openMatch = matches[i]
+            val closeMatch = matches[i + 1]
+            val openIsOpening = openMatch.groupValues[1].isEmpty()
+            val closeIsClosing = closeMatch.groupValues[1] == "/"
+            val sameTag = openMatch.groupValues[2].equals(closeMatch.groupValues[2], ignoreCase = true)
+            val openEnd = openMatch.range.last + 1
+            val closeStart = closeMatch.range.first
+            if (openIsOpening && closeIsClosing && sameTag && openEnd == closeStart) {
+                val visPos = origToTrans[openEnd].coerceIn(0, transToOrigList.lastIndex)
+                transToOrigList[visPos] = openEnd
+            }
+        }
+
+        val transToOrig = transToOrigList.toIntArray()
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                return origToTrans[offset.coerceIn(0, raw.length)]
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                return transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
+            }
+        }
+
+        return TransformedText(transformed, mapping)
+    }
+}
+
+/**
+ * Cleans up orphaned empty formatting tag pairs (e.g. [b][/b]) left behind when a user
+ * backspaces or deletes styled text, while preserving newly inserted toolbar tags.
+ */
+fun cleanupEmptyRichTagsOnDelete(
+    previous: TextFieldValue,
+    next: TextFieldValue,
+    maxLength: Int = 4000
+): TextFieldValue {
+    val clampedText = if (next.text.length <= maxLength) next.text else next.text.take(maxLength)
+    val clamped = if (clampedText.length == next.text.length) {
+        next
+    } else {
+        next.copy(
+            text = clampedText,
+            selection = TextRange(
+                next.selection.start.coerceIn(0, clampedText.length),
+                next.selection.end.coerceIn(0, clampedText.length)
+            )
+        )
+    }
+
+    if (clamped.text.length >= previous.text.length || !clamped.text.contains('[')) {
+        return clamped
+    }
+
+    var text = clamped.text
+    var selStart = clamped.selection.start.coerceIn(0, text.length)
+    var selEnd = clamped.selection.end.coerceIn(0, text.length)
+
+    while (true) {
+        val match = EMPTY_RICH_TAG_PAIR_REGEX.find(text) ?: break
+        val rStart = match.range.first
+        val rEnd = match.range.last + 1
+        val removed = rEnd - rStart
+        text = text.removeRange(rStart, rEnd)
+        if (selStart > rStart) selStart = (selStart - removed).coerceAtLeast(rStart)
+        if (selEnd > rStart) selEnd = (selEnd - removed).coerceAtLeast(rStart)
+    }
+
+    return clamped.copy(
+        text = text,
+        selection = TextRange(
+            selStart.coerceIn(0, text.length),
+            selEnd.coerceIn(0, text.length)
+        )
+    )
+}
+
+/**
  * Strips rich formatting tags for clean single-line previews (chat list, reply quotes, notifications).
  */
 fun stripRichFormatting(raw: String): String {
@@ -170,7 +362,7 @@ fun stripRichFormatting(raw: String): String {
 
 /**
  * Wraps the user's currently selected text inside [openTag]...[closeTag].
- * If no text is selected, inserts the tag pair at the cursor and places the cursor between them.
+ * If no text is selected, inserts (or toggles off) the tag pair at the cursor so live typing is styled.
  */
 fun applyRichTagToSelection(
     value: TextFieldValue,
@@ -182,6 +374,15 @@ fun applyRichTagToSelection(
     val end = value.selection.max.coerceIn(start, text.length)
 
     if (start == end) {
+        // Toggle off if cursor is already sitting inside an empty matching tag pair
+        val hasOpenBefore = start >= openTag.length && text.substring(start - openTag.length, start).equals(openTag, ignoreCase = true)
+        val hasCloseAfter = start + closeTag.length <= text.length && text.substring(start, start + closeTag.length).equals(closeTag, ignoreCase = true)
+        if (hasOpenBefore && hasCloseAfter) {
+            val nextText = text.removeRange(start - openTag.length, start + closeTag.length)
+            val newCursor = (start - openTag.length).coerceIn(0, nextText.length)
+            return TextFieldValue(text = nextText, selection = TextRange(newCursor))
+        }
+
         val inserted = text.substring(0, start) + openTag + closeTag + text.substring(end)
         val newCursor = (start + openTag.length).coerceAtMost(inserted.length)
         return TextFieldValue(
@@ -191,9 +392,12 @@ fun applyRichTagToSelection(
     }
 
     val selected = text.substring(start, end)
-    // Toggle off if already wrapped with the exact same tags
-    if (selected.startsWith(openTag) && selected.endsWith(closeTag) && selected.length >= openTag.length + closeTag.length) {
-        val unwrapped = selected.removePrefix(openTag).removeSuffix(closeTag)
+    // Toggle off if selection itself is wrapped OR immediately surrounded by the matching tags
+    if (selected.startsWith(openTag, ignoreCase = true) &&
+        selected.endsWith(closeTag, ignoreCase = true) &&
+        selected.length >= openTag.length + closeTag.length
+    ) {
+        val unwrapped = selected.substring(openTag.length, selected.length - closeTag.length)
         val nextText = text.substring(0, start) + unwrapped + text.substring(end)
         return TextFieldValue(
             text = nextText,
@@ -201,19 +405,31 @@ fun applyRichTagToSelection(
         )
     }
 
+    val surroundedBefore = start >= openTag.length && text.substring(start - openTag.length, start).equals(openTag, ignoreCase = true)
+    val surroundedAfter = end + closeTag.length <= text.length && text.substring(end, end + closeTag.length).equals(closeTag, ignoreCase = true)
+    if (surroundedBefore && surroundedAfter) {
+        val nextText = text.substring(0, start - openTag.length) + selected + text.substring(end + closeTag.length)
+        val newStart = start - openTag.length
+        return TextFieldValue(
+            text = nextText,
+            selection = TextRange(newStart, newStart + selected.length)
+        )
+    }
+
     val wrapped = openTag + selected + closeTag
     val nextText = (text.substring(0, start) + wrapped + text.substring(end)).take(4000)
-    val newEnd = (start + wrapped.length).coerceAtMost(nextText.length)
+    val newStart = (start + openTag.length).coerceAtMost(nextText.length)
+    val newEnd = (newStart + selected.length).coerceAtMost(nextText.length)
     return TextFieldValue(
         text = nextText,
-        selection = TextRange(start.coerceAtMost(newEnd), newEnd)
+        selection = TextRange(newStart, newEnd)
     )
 }
 
 /**
- * Rich text formatting toolbar exclusively shown to UChat Admin and Affiliate accounts.
- * Supports Bold, Italic, Underline, Strikethrough, and Text Color on selected text (or at cursor),
- * plus a live styled preview when tags are present in the composer.
+ * Rich text formatting toolbar shown to UChat Admin, Affiliates, and Channel Owners.
+ * Formatting renders live directly inside the input field without any separate preview bar
+ * or visible formatting codes.
  */
 @Composable
 fun RichTextFormattingToolbar(
@@ -223,7 +439,6 @@ fun RichTextFormattingToolbar(
 ) {
     var showColorPalette by remember { mutableStateOf(false) }
     val hasSelection = !value.selection.collapsed
-    val hasRichTags = remember(value.text) { RICH_TAG_TOKEN_REGEX.containsMatchIn(value.text) }
 
     Column(
         modifier = modifier
@@ -231,37 +446,6 @@ fun RichTextFormattingToolbar(
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .testTag("rich_text_formatting_toolbar")
     ) {
-        if (hasRichTags) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Preview:",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OfficialVerifiedBlue
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = parseRichMessageAnnotatedString(value.text),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -306,7 +490,7 @@ fun RichTextFormattingToolbar(
             )
             Spacer(Modifier.width(2.dp))
             Text(
-                text = if (hasSelection) "Selected text ready" else "Select text to format",
+                text = if (hasSelection) "Tap style to apply" else "Select text or tap to format",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (hasSelection) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurfaceVariant
             )

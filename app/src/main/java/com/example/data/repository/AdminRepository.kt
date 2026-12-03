@@ -280,29 +280,64 @@ class AdminRepository(
 
     suspend fun takeoverUserUsername(
         targetUserId: String,
+        oldUsername: String = "",
         newUsername: String,
         category: String,
         note: String,
         reserveOld: Boolean = true,
-        notifyUser: Boolean = true
+        notifyUser: Boolean = true,
+        noticeSenderUserId: String? = null,
+        customNoticeText: String? = null
     ): Result<String> {
         val cleanTarget = targetUserId.trim()
         val cleanNew = newUsername.trim().removePrefix("@").lowercase()
+        val cleanSenderId = noticeSenderUserId?.trim()?.takeIf { it.isNotBlank() }
         if (cleanTarget.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID."))
         if (cleanNew.isNotBlank() && !cleanNew.matches(Regex("^[a-z0-9_]{3,24}$"))) {
             return Result.failure(IllegalArgumentException("Replacement username must be 3–24 lowercase letters, numbers, or _."))
         }
         return try {
+            val useServiceNotification = notifyUser && cleanSenderId == null
             val payload = JSONObject()
                 .put("p_target_user_id", cleanTarget)
                 .put("p_new_username", cleanNew)
                 .put("p_category", category.trim().take(32).ifBlank { "Legal" })
                 .put("p_note", note.trim().take(240))
                 .put("p_reserve_old", reserveOld)
-                .put("p_notify_user", notifyUser)
+                .put("p_notify_user", useServiceNotification)
             val raw = supabase.restRpc("uchat_admin_takeover_username", payload)
             val obj = JSONObject(raw)
             val assigned = obj.optString("new_username", cleanNew)
+
+            if (notifyUser && cleanSenderId != null) {
+                val cleanOld = oldUsername.trim().removePrefix("@")
+                val defaultNotice = buildString {
+                    append("[b]Official Username Notice[/b]\n\n")
+                    if (cleanOld.isNotBlank()) {
+                        append("Your previous username @$cleanOld has been retained by UChat Administration")
+                    } else {
+                        append("Your previous username has been retained by UChat Administration")
+                    }
+                    if (assigned.isNotBlank()) {
+                        append(" and your account has been reassigned to [b]@$assigned[/b].")
+                    } else {
+                        append(".")
+                    }
+                    val trimmedNote = note.trim()
+                    if (trimmedNote.isNotBlank()) {
+                        append("\n\nReason: $trimmedNote")
+                    }
+                }
+                val finalNotice = customNoticeText?.trim()?.takeIf { it.isNotBlank() } ?: defaultNotice
+                runCatching {
+                    val msgPayload = JSONObject()
+                        .put("p_sender_id", cleanSenderId)
+                        .put("p_recipient_id", cleanTarget)
+                        .put("p_text", finalNotice.take(4000))
+                    supabase.restRpc("uchat_admin_send_message_as", msgPayload)
+                }
+            }
+
             supabase.notifyLocalChange("profiles", "reserved_usernames", "conversations", "messages")
             Result.success(assigned)
         } catch (e: CancellationException) {

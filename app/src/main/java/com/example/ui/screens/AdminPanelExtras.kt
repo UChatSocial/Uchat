@@ -84,8 +84,10 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.OfficialVerifiedBlue
 import com.example.ui.components.RichTextFormattingToolbar
+import com.example.ui.components.RichTextVisualTransformation
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
+import com.example.ui.components.cleanupEmptyRichTagsOnDelete
 import com.example.ui.components.formatFullDateTime
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.theme.LocalUChatColors
@@ -965,7 +967,10 @@ fun AdminReportFullScreen(
 
                         OutlinedTextField(
                             value = replyFieldValue,
-                            onValueChange = { replyFieldValue = it },
+                            onValueChange = { next ->
+                                replyFieldValue = cleanupEmptyRichTagsOnDelete(replyFieldValue, next, maxLength = 4000)
+                            },
+                            visualTransformation = RichTextVisualTransformation,
                             label = {
                                 Text(
                                     "Message to @${reporterUsername.ifBlank { reporterName }}"
@@ -1462,6 +1467,8 @@ private fun AdminPickMemberForTakeoverDialog(
 @Composable
 fun AdminTakeoverUsernameDialog(
     member: AdminMemberRecord,
+    adminProfile: UserProfile? = null,
+    affiliateMembers: List<AdminMemberRecord> = emptyList(),
     busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (
@@ -1469,7 +1476,9 @@ fun AdminTakeoverUsernameDialog(
         category: String,
         note: String,
         reserveOld: Boolean,
-        notifyUser: Boolean
+        notifyUser: Boolean,
+        noticeSenderUserId: String?,
+        customNoticeText: String?
     ) -> Unit
 ) {
     var replacementUsername by remember(member.username) {
@@ -1479,6 +1488,32 @@ fun AdminTakeoverUsernameDialog(
     var note by remember { mutableStateOf("Claimed by UChat Admin for official/brand marketplace protection") }
     var reserveOld by remember { mutableStateOf(true) }
     var notifyUser by remember { mutableStateOf(true) }
+
+    // null = Official Service Notification, non-null = Admin or Affiliate userId
+    var selectedNoticeSenderId by remember(member.userId) { mutableStateOf<String?>(null) }
+    var customNoticeValue by remember(member.userId) { mutableStateOf(TextFieldValue("")) }
+
+    val extraNoticeSenders = remember(adminProfile, affiliateMembers) {
+        buildList {
+            val adminUid = adminProfile?.userId?.ifBlank { adminProfile.id }.orEmpty()
+            if (adminProfile != null && adminUid.isNotBlank()) {
+                add(
+                    AdminMemberRecord(
+                        userId = adminUid,
+                        displayName = adminProfile.displayName.ifBlank { "UChat Admin" },
+                        username = adminProfile.username.ifBlank { "uchat" },
+                        usernameLower = adminProfile.username.lowercase(),
+                        isAdmin = true,
+                        isAffiliate = true,
+                        isServiceAccount = false
+                    )
+                )
+            }
+            affiliateMembers
+                .filter { it.isAffiliate && !it.isServiceAccount && it.userId != adminUid }
+                .forEach { add(it) }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -1558,9 +1593,70 @@ fun AdminTakeoverUsernameDialog(
                 ) {
                     Checkbox(checked = notifyUser, onCheckedChange = { notifyUser = it })
                     Text(
-                        text = "Notify user via official Service Notification",
+                        text = "Send official notice to user",
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+
+                if (notifyUser) {
+                    Text(
+                        text = "Send Notice From:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedNoticeSenderId == null,
+                            onClick = { selectedNoticeSenderId = null },
+                            leadingIcon = { VerifiedBlueBadge(size = 14.dp) },
+                            label = { Text("Service Notification") },
+                            modifier = Modifier.testTag("takeover_sender_service")
+                        )
+                        extraNoticeSenders.forEach { sender ->
+                            FilterChip(
+                                selected = selectedNoticeSenderId == sender.userId,
+                                onClick = { selectedNoticeSenderId = sender.userId },
+                                leadingIcon = { VerifiedBlueBadge(size = 14.dp) },
+                                label = {
+                                    Text(
+                                        if (sender.isAdmin) "@${sender.username} (Admin)"
+                                        else "@${sender.username} (Affiliate)"
+                                    )
+                                },
+                                modifier = Modifier.testTag("takeover_sender_${sender.username}")
+                            )
+                        }
+                    }
+
+                    if (selectedNoticeSenderId != null) {
+                        RichTextFormattingToolbar(
+                            value = customNoticeValue,
+                            onValueChange = { customNoticeValue = it }
+                        )
+                        OutlinedTextField(
+                            value = customNoticeValue,
+                            onValueChange = { next ->
+                                customNoticeValue = cleanupEmptyRichTagsOnDelete(customNoticeValue, next, maxLength = 2000)
+                            },
+                            visualTransformation = RichTextVisualTransformation,
+                            label = { Text("Custom notice message (optional)") },
+                            placeholder = {
+                                Text("Leave blank to send standard official notice about @${member.username}")
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_takeover_custom_notice_input")
+                        )
+                    }
                 }
             }
         },
@@ -1572,7 +1668,9 @@ fun AdminTakeoverUsernameDialog(
                         selectedCategory,
                         note,
                         reserveOld,
-                        notifyUser
+                        notifyUser,
+                        if (notifyUser) selectedNoticeSenderId else null,
+                        if (notifyUser && selectedNoticeSenderId != null) customNoticeValue.text.trim().ifBlank { null } else null
                     )
                 },
                 enabled = !busy,

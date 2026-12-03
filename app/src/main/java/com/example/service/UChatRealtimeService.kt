@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -7,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
@@ -24,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -84,6 +88,9 @@ class UChatRealtimeService : Service() {
     @Volatile
     private var lastMetaRefreshMs: Long = 0L
 
+    @Volatile
+    private var explicitlyStopped: Boolean = false
+
     private data class ConvMeta(
         val id: String,
         val kind: String,
@@ -104,6 +111,7 @@ class UChatRealtimeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                explicitlyStopped = true
                 releaseCallWakeLock()
                 stopForegroundCompat()
                 stopSelf()
@@ -144,11 +152,14 @@ class UChatRealtimeService : Service() {
             }
         }
 
-        if (authManager.currentUserId().isNullOrBlank() || !SupabaseConfig.isConfigured) {
+        if (!SupabaseConfig.isConfigured) {
             stopSelf()
             return START_NOT_STICKY
         }
 
+        explicitlyStopped = false
+        // Must promote to foreground immediately (Android requires <5s after startForegroundService),
+        // BEFORE waiting asynchronously for DataStore to hydrate the saved user session.
         startForegroundCompat()
         ensureMonitoring()
         return START_STICKY
@@ -201,6 +212,16 @@ class UChatRealtimeService : Service() {
         }
 
         monitorJob = serviceScope.launch {
+            // Wait for DataStore session hydration on fresh-process restarts (e.g. after app closed/swiped)
+            runCatching { authManager.initializing.first { !it } }
+            val hydratedUid = authManager.currentUserId()
+            if (hydratedUid.isNullOrBlank()) {
+                explicitlyStopped = true
+                stopForegroundCompat()
+                stopSelf()
+                return@launch
+            }
+
             while (isActive) {
                 val myUid = authManager.currentUserId()
                 if (myUid.isNullOrBlank() || !SupabaseConfig.isConfigured) {
@@ -739,7 +760,39 @@ class UChatRealtimeService : Service() {
         }
     }
 
+    private fun scheduleServiceRevival(delayMs: Long = 1_500L) {
+        if (explicitlyStopped || !SupabaseConfig.isConfigured) return
+        if (authManager.currentUserId().isNullOrBlank()) return
+        runCatching {
+            val restartIntent = Intent(applicationContext, UChatServiceRestartReceiver::class.java).apply {
+                action = UChatServiceRestartReceiver.ACTION_RESTART_REALTIME_SERVICE
+            }
+            val pi = PendingIntent.getBroadcast(
+                applicationContext,
+                7701,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        }.onFailure { e ->
+            Log.w(SVC_TAG, "Unable to schedule service revival: ${e.message}")
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // When user swipes UChat out of Recents, immediately schedule revival so calls keep ringing
+        scheduleServiceRevival(1_500L)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        val shouldRevive = !explicitlyStopped && !authManager.currentUserId().isNullOrBlank()
         monitorJob?.cancel()
         realtimeCollectorJob?.cancel()
         activeNotifiedCallIds.forEach {
@@ -749,6 +802,9 @@ class UChatRealtimeService : Service() {
         activeNotifiedCallIds.clear()
         releaseCallWakeLock()
         serviceScope.cancel()
+        if (shouldRevive) {
+            scheduleServiceRevival(2_000L)
+        }
         super.onDestroy()
     }
 

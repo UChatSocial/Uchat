@@ -1878,6 +1878,8 @@ class UChatViewModel(
         note: String,
         reserveOld: Boolean,
         notifyUser: Boolean,
+        noticeSenderUserId: String? = null,
+        customNoticeText: String? = null,
         onDone: (Result<String>) -> Unit = {}
     ) {
         val repo = adminRepo ?: return
@@ -1886,11 +1888,14 @@ class UChatViewModel(
             _adminActionBusy.value = true
             val result = repo.takeoverUserUsername(
                 targetUserId = member.userId,
+                oldUsername = member.username,
                 newUsername = newUsername,
                 category = category,
                 note = note,
                 reserveOld = reserveOld,
-                notifyUser = notifyUser
+                notifyUser = notifyUser,
+                noticeSenderUserId = noticeSenderUserId,
+                customNoticeText = customNoticeText
             )
             result.onSuccess { assigned ->
                 showStatus("Reassigned @${member.username} → @$assigned")

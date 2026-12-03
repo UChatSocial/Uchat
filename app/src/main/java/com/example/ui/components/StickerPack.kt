@@ -37,6 +37,13 @@ sealed interface ChatSticker {
         val tiltDegrees: Float = -3f,
         val shapeStyle: StickerShapeStyle = StickerShapeStyle.SPEECH_BUBBLE
     ) : ChatSticker
+
+    data class AnimatedTurtleSticker(
+        override val id: String,
+        override val label: String,
+        override val packId: String,
+        val variant: TurtleStickerVariant
+    ) : ChatSticker
 }
 
 data class StickerPackGroup(
@@ -52,12 +59,29 @@ data class StickerPackGroup(
  * sticker picker and borderless WhatsApp/Telegram-style chat bubbles.
  */
 object UChatStickerPack {
+    const val PACK_ANIMATED_TURTLE = "pack_animated_turtle"
     const val PACK_CHIBI_BOY = "pack_chibi_boy"
     const val PACK_REPLIES = "pack_replies"
     const val PACK_MOODS = "pack_moods"
     const val PACK_LOVE_FRIENDS = "pack_love_friends"
 
     val packs: List<StickerPackGroup> = listOf(
+        StickerPackGroup(
+            id = PACK_ANIMATED_TURTLE,
+            title = "Turtle Live",
+            tabIconEmoji = "🐢",
+            stickers = listOf(
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_panic", "Nervous Sweat", PACK_ANIMATED_TURTLE, TurtleStickerVariant.PANIC),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_happy", "Happy Bounce", PACK_ANIMATED_TURTLE, TurtleStickerVariant.HAPPY),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_love", "In Love", PACK_ANIMATED_TURTLE, TurtleStickerVariant.LOVE),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_rage", "Mega Rage", PACK_ANIMATED_TURTLE, TurtleStickerVariant.RAGE),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_cry", "Waterfall Cry", PACK_ANIMATED_TURTLE, TurtleStickerVariant.CRY),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_rofl", "ROFL Laugh", PACK_ANIMATED_TURTLE, TurtleStickerVariant.ROFL),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_boss", "Cool Boss", PACK_ANIMATED_TURTLE, TurtleStickerVariant.BOSS),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_shock", "Mind Blown", PACK_ANIMATED_TURTLE, TurtleStickerVariant.SHOCK),
+                ChatSticker.AnimatedTurtleSticker("sticker_turtle_sleep", "Sleepy Zzz", PACK_ANIMATED_TURTLE, TurtleStickerVariant.SLEEP)
+            )
+        ),
         StickerPackGroup(
             id = PACK_CHIBI_BOY,
             title = "UChat Boy",
