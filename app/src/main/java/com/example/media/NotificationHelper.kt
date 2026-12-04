@@ -8,14 +8,22 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.service.UChatRealtimeService
@@ -24,8 +32,8 @@ import kotlin.math.absoluteValue
 
 object NotificationHelper {
     const val CHANNEL_MESSAGES = "uchat_messages_v2"
-    const val CHANNEL_CALLS = "uchat_calls_v3"
-    const val CHANNEL_ONGOING_CALL = "uchat_ongoing_call_v1"
+    const val CHANNEL_CALLS = "uchat_calls_v4"
+    const val CHANNEL_ONGOING_CALL = "uchat_ongoing_call_v2"
     const val CHANNEL_SERVICE = "uchat_realtime_service_v1"
 
     const val GROUP_MESSAGES = "uchat_messages_group"
@@ -42,6 +50,9 @@ object NotificationHelper {
     private const val WHATSAPP_GREEN = 0xFF1EA952.toInt()
     private const val UCHAT_GREEN = 0xFF25D366.toInt()
 
+    @Volatile
+    private var cachedGreenCallBitmap: Bitmap? = null
+
     private data class StackedMessage(
         val messageId: String,
         val senderName: String,
@@ -53,6 +64,37 @@ object NotificationHelper {
     private val stackedByConversation = ConcurrentHashMap<String, MutableList<StackedMessage>>()
     private val convTitleById = ConcurrentHashMap<String, String>()
     private val convAllowReplyById = ConcurrentHashMap<String, Boolean>()
+
+    fun getGreenPhoneLargeIcon(context: Context): Bitmap {
+        cachedGreenCallBitmap?.let { return it }
+        val size = 144
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                0f,
+                size.toFloat(),
+                0xFF2EE66B.toInt(),
+                0xFF18A94B.toInt(),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val radius = size * 0.24f
+        canvas.drawRoundRect(RectF(4f, 4f, size - 4f, size - 4f), radius, radius, bgPaint)
+
+        val phoneDrawable = ContextCompat.getDrawable(context, R.drawable.ic_stat_call)?.mutate()
+        if (phoneDrawable != null) {
+            val pad = (size * 0.24f).toInt()
+            phoneDrawable.setTint(0xFFFFFFFF.toInt())
+            phoneDrawable.setBounds(pad, pad, size - pad, size - pad)
+            phoneDrawable.draw(canvas)
+        }
+        cachedGreenCallBitmap = bmp
+        return bmp
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -83,7 +125,7 @@ object NotificationHelper {
             "Incoming Calls",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Full-screen and top banner alerts for incoming voice and video calls"
+            description = "Full-screen and top status bar banner alerts for incoming voice and video calls"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -103,11 +145,11 @@ object NotificationHelper {
             "Ongoing Calls",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Live call timer chip and quick return to active calls"
+            description = "Status bar green call icon, live call timer, and quick return to active calls"
             setSound(null, null)
             enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            setShowBadge(false)
+            setShowBadge(true)
         }
 
         val serviceChannel = NotificationChannel(
@@ -429,12 +471,11 @@ object NotificationHelper {
         callType: String,
         soundEnabled: Boolean = true
     ) {
-        if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
         val notifId = callNotificationId(callId)
         val isVideo = callType.equals("video", ignoreCase = true)
-        val label = if (isVideo) "Incoming UChat video call" else "Incoming UChat voice call"
+        val label = if (isVideo) "Incoming video call" else "Incoming voice call"
         val displayCaller = callerName.ifBlank {
             callerUsername.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "UChat User"
         }
@@ -477,8 +518,10 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val greenIconBmp = getGreenPhoneLargeIcon(context)
         val callerPerson = Person.Builder()
             .setName(displayCaller)
+            .setIcon(IconCompat.createWithBitmap(greenIconBmp))
             .setImportant(true)
             .build()
 
@@ -489,7 +532,8 @@ object NotificationHelper {
         ).setIsVideo(isVideo)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_stat_call)
+            .setLargeIcon(greenIconBmp)
             .setColor(WHATSAPP_GREEN)
             .setContentTitle(displayCaller)
             .setContentText(label)
@@ -516,15 +560,14 @@ object NotificationHelper {
         }
     }
 
-    fun showOngoingCallNotification(
+    fun buildOngoingCallNotification(
         context: Context,
         callId: String,
         peerName: String,
         callType: String,
         isConnected: Boolean,
         connectedSinceMs: Long
-    ) {
-        if (!hasNotificationPermission(context)) return
+    ): Notification {
         ensureChannels(context)
 
         val isVideo = callType.equals("video", ignoreCase = true)
@@ -555,44 +598,80 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val greenIconBmp = getGreenPhoneLargeIcon(context)
         val peerPerson = Person.Builder()
             .setName(displayPeer)
+            .setIcon(IconCompat.createWithBitmap(greenIconBmp))
             .setImportant(true)
             .build()
 
         val callStyle = NotificationCompat.CallStyle.forOngoingCall(peerPerson, hangupPi)
             .setIsVideo(isVideo)
 
+        val statusText = when {
+            isConnected && isVideo -> "Current video call"
+            isConnected -> "Current call"
+            isVideo -> "Calling video…"
+            else -> "Calling…"
+        }
+
+        val effectiveWhen = if (connectedSinceMs > 0L) connectedSinceMs else System.currentTimeMillis()
+        val promotedExtras = Bundle().apply {
+            putBoolean("android.requestPromotedOngoing", true)
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_stat_call)
+            .setLargeIcon(greenIconBmp)
             .setColor(WHATSAPP_GREEN)
-            .setColorized(true)
             .setContentTitle(displayPeer)
-            .setContentText(
-                when {
-                    isConnected && isVideo -> "Ongoing video call • Tap to return"
-                    isConnected -> "Ongoing voice call • Tap to return"
-                    isVideo -> "Video call connecting • Tap to return"
-                    else -> "Voice call connecting • Tap to return"
-                }
-            )
+            .setContentText(statusText)
             .setStyle(callStyle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setWhen(effectiveWhen)
+            .setUsesChronometer(isConnected)
+            .setShowWhen(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addExtras(promotedExtras)
             .setContentIntent(reopenPi)
 
-        if (isConnected && connectedSinceMs > 0L) {
-            builder.setWhen(connectedSinceMs)
-            builder.setUsesChronometer(true)
-            builder.setShowWhen(true)
-        }
+        return builder.build()
+    }
 
+    fun showOngoingCallNotification(
+        context: Context,
+        callId: String,
+        peerName: String,
+        callType: String,
+        isConnected: Boolean,
+        connectedSinceMs: Long
+    ) {
+        ensureChannels(context)
+        val notification = buildOngoingCallNotification(
+            context = context,
+            callId = callId,
+            peerName = peerName,
+            callType = callType,
+            isConnected = isConnected,
+            connectedSinceMs = connectedSinceMs
+        )
+        // Promote UChatRealtimeService foreground notification to CallStyle.forOngoingCall
+        // so Android 12+ / ColorOS / Realme UI / OneUI displays the green status bar call pill & icon!
+        UChatRealtimeService.startOngoingCallForeground(
+            context = context,
+            callId = callId,
+            peerName = peerName,
+            callType = callType,
+            isConnected = isConnected,
+            connectedSinceMs = connectedSinceMs
+        )
         runCatching {
-            NotificationManagerCompat.from(context).notify(ID_ONGOING_CALL, builder.build())
+            NotificationManagerCompat.from(context).notify(ID_SERVICE, notification)
         }
     }
 
@@ -600,6 +679,7 @@ object NotificationHelper {
         runCatching {
             NotificationManagerCompat.from(context).cancel(ID_ONGOING_CALL)
         }
+        UChatRealtimeService.stopOngoingCallForeground(context)
     }
 
     fun cancelCallNotification(context: Context, callId: String) {

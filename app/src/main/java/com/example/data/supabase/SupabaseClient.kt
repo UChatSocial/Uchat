@@ -146,6 +146,13 @@ class SupabaseClient(
         realtimeSocket = null
     }
 
+    fun reconnectRealtimeNow() {
+        runCatching { realtimeSocket?.cancel() }
+        realtimeSocket = null
+        ensureRealtimeConnected()
+        _tableChanges.tryEmit("*")
+    }
+
     fun ensureRealtimeConnected() {
         if (realtimeStarted || !SupabaseConfig.isConfigured) return
         synchronized(this) {

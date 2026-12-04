@@ -44,6 +44,13 @@ sealed interface ChatSticker {
         override val packId: String,
         val variant: TurtleStickerVariant
     ) : ChatSticker
+
+    data class AnimatedHamsterSticker(
+        override val id: String,
+        override val label: String,
+        override val packId: String,
+        val variant: HamsterStickerVariant
+    ) : ChatSticker
 }
 
 data class StickerPackGroup(
@@ -59,6 +66,7 @@ data class StickerPackGroup(
  * sticker picker and borderless WhatsApp/Telegram-style chat bubbles.
  */
 object UChatStickerPack {
+    const val PACK_ANIMATED_HAMSTER = "pack_animated_hamster"
     const val PACK_ANIMATED_TURTLE = "pack_animated_turtle"
     const val PACK_CHIBI_BOY = "pack_chibi_boy"
     const val PACK_REPLIES = "pack_replies"
@@ -66,6 +74,33 @@ object UChatStickerPack {
     const val PACK_LOVE_FRIENDS = "pack_love_friends"
 
     val packs: List<StickerPackGroup> = listOf(
+        StickerPackGroup(
+            id = PACK_ANIMATED_HAMSTER,
+            title = "Hamster 3D",
+            tabIconEmoji = "🐹",
+            stickers = listOf(
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_happy_wave", "Happy Wave", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.HAPPY_WAVE),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_seed_munch", "Seed Munch", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.SEED_MUNCH),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_in_love", "In Love", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.IN_LOVE),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_sad_teary", "Sad Teary", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.SAD_TEARY),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_rofl_laugh", "ROFL Laugh", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.ROFL_LAUGH),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_steaming_mad", "Steaming Mad", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.STEAMING_MAD),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_cool_boss", "Cool Boss", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.COOL_BOSS),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_sleepy_zzz", "Sleepy Zzz", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.SLEEPY_ZZZ),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_mind_blown", "Mind Blown", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.MIND_BLOWN),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_wheel_zoomies", "Wheel Zoomies", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.WHEEL_ZOOMIES),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_shy_blush", "Shy Blush", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.SHY_BLUSH),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_party_time", "Party Time", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.PARTY_TIME),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_curious_think", "Thinking...", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.CURIOUS_THINK),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_dizzy_woozy", "Dizzy", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.DIZZY_WOOZY),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_music_vibes", "Music Vibes", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.MUSIC_VIBES),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_thumbs_up", "Thumbs Up", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.THUMBS_UP),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_burrow_peek", "Burrow Peek", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.BURROW_PEEK),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_cozy_ramen", "Cozy Ramen", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.COZY_RAMEN),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_dj_turntable", "DJ Drop", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.DJ_TURNTABLE),
+                ChatSticker.AnimatedHamsterSticker("sticker_hamster_astro_float", "Space Float", PACK_ANIMATED_HAMSTER, HamsterStickerVariant.ASTRO_FLOAT)
+            )
+        ),
         StickerPackGroup(
             id = PACK_ANIMATED_TURTLE,
             title = "Turtle Live",

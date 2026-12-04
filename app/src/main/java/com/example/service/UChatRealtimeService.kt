@@ -1,11 +1,16 @@
 package com.example.service
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -37,9 +42,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 private const val SVC_TAG = "UChatRealtimeSvc"
-private const val FOREGROUND_NOTIFICATION_ID = 42001
 
 /**
  * Tracks whether the UChat UI is currently foregrounded and which conversation is open
@@ -57,10 +62,9 @@ object UChatAppVisibility {
 }
 
 /**
- * Lightweight remoteMessaging foreground service that keeps UChat connected over
+ * Persistent remoteMessaging foreground service that keeps UChat connected over
  * Supabase Realtime so incoming voice/video calls wake even a closed screen and
- * incoming messages trigger instant WhatsApp-style stacked push notifications
- * with inline Reply and Mark as Read actions.
+ * ongoing calls display a green status-bar call pill and chronometer card.
  */
 class UChatRealtimeService : Service() {
 
@@ -72,6 +76,7 @@ class UChatRealtimeService : Service() {
     private var monitorJob: Job? = null
     private var realtimeCollectorJob: Job? = null
     private var callWakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val activeNotifiedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val notifiedMessageIds = LinkedHashSet<String>()
@@ -91,6 +96,17 @@ class UChatRealtimeService : Service() {
     @Volatile
     private var explicitlyStopped: Boolean = false
 
+    @Volatile
+    private var ongoingCallState: OngoingCallSpec? = null
+
+    private data class OngoingCallSpec(
+        val callId: String,
+        val peerName: String,
+        val callType: String,
+        val isConnected: Boolean,
+        val connectedSinceMs: Long
+    )
+
     private data class ConvMeta(
         val id: String,
         val kind: String,
@@ -106,16 +122,58 @@ class UChatRealtimeService : Service() {
         authManager = UChatAuthManager(applicationContext)
         supabase = SupabaseClient(authManager)
         localCache = LocalChatCache(applicationContext)
+        registerNetworkMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 explicitlyStopped = true
+                ongoingCallState = null
+                UChatCallWatchdogJobService.cancelWatchdog(applicationContext)
                 releaseCallWakeLock()
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_START_ONGOING_CALL -> {
+                val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
+                val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
+                val callType = intent.getStringExtra(EXTRA_CALL_TYPE).orEmpty().ifBlank { "voice" }
+                val isConnected = intent.getBooleanExtra(EXTRA_IS_CONNECTED, false)
+                val connectedSinceMs = intent.getLongExtra(EXTRA_CONNECTED_SINCE_MS, System.currentTimeMillis())
+                if (callId.isNotBlank()) {
+                    val spec = OngoingCallSpec(
+                        callId = callId,
+                        peerName = peerName,
+                        callType = callType,
+                        isConnected = isConnected,
+                        connectedSinceMs = connectedSinceMs
+                    )
+                    ongoingCallState = spec
+                    acquireCallWakeLock()
+                    promoteWithForegroundNotification(
+                        NotificationHelper.buildOngoingCallNotification(
+                            context = this,
+                            callId = spec.callId,
+                            peerName = spec.peerName,
+                            callType = spec.callType,
+                            isConnected = spec.isConnected,
+                            connectedSinceMs = spec.connectedSinceMs
+                        )
+                    )
+                }
+                ensureMonitoring()
+                return START_STICKY
+            }
+            ACTION_STOP_ONGOING_CALL -> {
+                ongoingCallState = null
+                syncCallWakeLock()
+                promoteWithForegroundNotification(
+                    NotificationHelper.buildBackgroundServiceNotification(this)
+                )
+                ensureMonitoring()
+                return START_STICKY
             }
             ACTION_DECLINE_CALL -> {
                 val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
@@ -158,24 +216,41 @@ class UChatRealtimeService : Service() {
         }
 
         explicitlyStopped = false
-        // Must promote to foreground immediately (Android requires <5s after startForegroundService),
-        // BEFORE waiting asynchronously for DataStore to hydrate the saved user session.
+        // Must promote to foreground immediately (<5s after startForegroundService),
+        // using ongoing call CallStyle notification if an active call is in progress.
         startForegroundCompat()
+        UChatCallWatchdogJobService.scheduleWatchdog(applicationContext)
         ensureMonitoring()
         return START_STICKY
     }
 
     private fun startForegroundCompat() {
-        val notif = NotificationHelper.buildBackgroundServiceNotification(this)
+        val activeSpec = ongoingCallState
+        val notif = if (activeSpec != null) {
+            NotificationHelper.buildOngoingCallNotification(
+                context = this,
+                callId = activeSpec.callId,
+                peerName = activeSpec.peerName,
+                callType = activeSpec.callType,
+                isConnected = activeSpec.isConnected,
+                connectedSinceMs = activeSpec.connectedSinceMs
+            )
+        } else {
+            NotificationHelper.buildBackgroundServiceNotification(this)
+        }
+        promoteWithForegroundNotification(notif)
+    }
+
+    private fun promoteWithForegroundNotification(notif: Notification) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
-                    FOREGROUND_NOTIFICATION_ID,
+                    NotificationHelper.ID_SERVICE,
                     notif,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
                 )
             } else {
-                startForeground(FOREGROUND_NOTIFICATION_ID, notif)
+                startForeground(NotificationHelper.ID_SERVICE, notif)
             }
         }.onFailure { e ->
             Log.w(SVC_TAG, "Unable to promote foreground service: ${e.message}")
@@ -191,6 +266,39 @@ class UChatRealtimeService : Service() {
                 stopForeground(true)
             }
         }
+    }
+
+    private fun registerNetworkMonitor() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                serviceScope.launch {
+                    runCatching {
+                        supabase.reconnectRealtimeNow()
+                        val myUid = authManager.currentUserId()
+                        if (!myUid.isNullOrBlank()) {
+                            pollIncomingCalls(myUid)
+                            pollIncomingMessages(myUid)
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
     private fun ensureMonitoring() {
@@ -225,7 +333,7 @@ class UChatRealtimeService : Service() {
             while (isActive) {
                 val myUid = authManager.currentUserId()
                 if (myUid.isNullOrBlank() || !SupabaseConfig.isConfigured) {
-                    delay(5_000L)
+                    delay(4_000L)
                     continue
                 }
                 supabase.ensureRealtimeConnected()
@@ -238,14 +346,17 @@ class UChatRealtimeService : Service() {
                 }
                 val fastPoll = UChatAppVisibility.isForeground ||
                     activeNotifiedCallIds.isNotEmpty() ||
+                    ongoingCallState != null ||
                     UChatAppVisibility.activeCallId != null
-                delay(if (fastPoll) 1_800L else 3_000L)
+                delay(if (fastPoll) 1_500L else 2_500L)
             }
         }
     }
 
     private fun syncCallWakeLock() {
-        val needsKeepAlive = activeNotifiedCallIds.isNotEmpty() || !UChatAppVisibility.activeCallId.isNullOrBlank()
+        val needsKeepAlive = activeNotifiedCallIds.isNotEmpty() ||
+            ongoingCallState != null ||
+            !UChatAppVisibility.activeCallId.isNullOrBlank()
         if (needsKeepAlive) {
             acquireCallWakeLock()
         } else {
@@ -297,14 +408,12 @@ class UChatRealtimeService : Service() {
             val callId = obj.optString("id", "")
             if (callId.isBlank()) continue
             val createdMs = AppTimestamp.parseIso(obj.optString("created_at", ""))?.epochMillis ?: nowMs
-            // Ignore stale unclosed call rows older than 90 seconds
-            if (nowMs - createdMs > 90_000L) continue
+            // Tolerate device clock skew up to 5 minutes while ignoring stale rows
+            if (abs(nowMs - createdMs) > 300_000L) continue
             liveRingingIds.add(callId)
 
-            val screenOff = !isScreenInteractive()
-            val shouldAlert = settings?.callNotif != false &&
-                (!UChatAppVisibility.isForeground || screenOff) &&
-                UChatAppVisibility.activeCallId != callId
+            val alreadyInOngoingCall = ongoingCallState?.callId == callId
+            val shouldAlert = settings?.callNotif != false && !alreadyInOngoingCall
 
             if (shouldAlert && activeNotifiedCallIds.add(callId)) {
                 val callerName = obj.optString("caller_name", "").ifBlank { "UChat User" }
@@ -315,6 +424,8 @@ class UChatRealtimeService : Service() {
 
                 acquireCallWakeLock()
                 wakeScreenForIncomingCall()
+                // Always post the status-bar incoming call banner (Answer / Decline) so the user can
+                // pick or reject the call from the status bar even if the app was swiped away or screen is off.
                 NotificationHelper.notifyIncomingCall(
                     context = applicationContext,
                     callId = callId,
@@ -323,7 +434,10 @@ class UChatRealtimeService : Service() {
                     callType = callType,
                     soundEnabled = soundEnabled
                 )
-                if (soundEnabled) {
+                val uiAlreadyRingingSameCall = UChatAppVisibility.isForeground &&
+                    isScreenInteractive() &&
+                    UChatAppVisibility.activeCallId == callId
+                if (soundEnabled && !uiAlreadyRingingSameCall) {
                     CallAudioController.startIncomingRingtone(
                         context = applicationContext,
                         callId = callId,
@@ -338,7 +452,9 @@ class UChatRealtimeService : Service() {
         endedIds.forEach { oldId ->
             activeNotifiedCallIds.remove(oldId)
             NotificationHelper.cancelCallNotification(applicationContext, oldId)
-            CallAudioController.stopAllTones()
+            if (ongoingCallState == null && UChatAppVisibility.activeCallId == null) {
+                CallAudioController.stopAllTones()
+            }
         }
     }
 
@@ -581,7 +697,6 @@ class UChatRealtimeService : Service() {
                     queryParams = listOf("id" to "eq.$callId"),
                     body = JSONObject().apply {
                         put("status", "rejected")
-                        put("ended_at", now)
                         put("updated_at", now)
                     }
                 )
@@ -592,8 +707,12 @@ class UChatRealtimeService : Service() {
 
     private fun handleEndCallFromNotification(callId: String) {
         activeNotifiedCallIds.remove(callId)
+        ongoingCallState = null
         NotificationHelper.cancelCallNotification(applicationContext, callId)
         NotificationHelper.cancelOngoingCallNotification(applicationContext)
+        promoteWithForegroundNotification(
+            NotificationHelper.buildBackgroundServiceNotification(this)
+        )
         CallAudioController.stopAllTones()
         CallAudioController.resetAudioRouting(applicationContext)
         releaseCallWakeLock()
@@ -605,7 +724,6 @@ class UChatRealtimeService : Service() {
                     queryParams = listOf("id" to "eq.$callId"),
                     body = JSONObject().apply {
                         put("status", "ended")
-                        put("ended_at", now)
                         put("updated_at", now)
                     }
                 )
@@ -760,9 +878,9 @@ class UChatRealtimeService : Service() {
         }
     }
 
-    private fun scheduleServiceRevival(delayMs: Long = 1_500L) {
+    private fun scheduleServiceRevival(delayMs: Long = 1_000L) {
         if (explicitlyStopped || !SupabaseConfig.isConfigured) return
-        if (authManager.currentUserId().isNullOrBlank()) return
+        UChatCallWatchdogJobService.scheduleImmediateRevival(applicationContext)
         runCatching {
             val restartIntent = Intent(applicationContext, UChatServiceRestartReceiver::class.java).apply {
                 action = UChatServiceRestartReceiver.ACTION_RESTART_REALTIME_SERVICE
@@ -786,24 +904,22 @@ class UChatRealtimeService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // When user swipes UChat out of Recents, immediately schedule revival so calls keep ringing
-        scheduleServiceRevival(1_500L)
+        // When user swipes UChat out of Recents, mark app backgrounded and immediately schedule revival
+        UChatAppVisibility.isForeground = false
+        UChatAppVisibility.activeConversationId = null
+        scheduleServiceRevival(1_000L)
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         val shouldRevive = !explicitlyStopped && !authManager.currentUserId().isNullOrBlank()
+        unregisterNetworkMonitor()
         monitorJob?.cancel()
         realtimeCollectorJob?.cancel()
-        activeNotifiedCallIds.forEach {
-            NotificationHelper.cancelCallNotification(applicationContext, it)
-        }
-        CallAudioController.stopAllTones()
-        activeNotifiedCallIds.clear()
         releaseCallWakeLock()
         serviceScope.cancel()
         if (shouldRevive) {
-            scheduleServiceRevival(2_000L)
+            scheduleServiceRevival(1_000L)
         }
         super.onDestroy()
     }
@@ -831,19 +947,58 @@ class UChatRealtimeService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.example.action.STOP_REALTIME_SERVICE"
+        const val ACTION_START_ONGOING_CALL = "com.example.action.START_ONGOING_CALL"
+        const val ACTION_STOP_ONGOING_CALL = "com.example.action.STOP_ONGOING_CALL"
         const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
         const val ACTION_END_CALL = "com.example.action.END_CALL"
         const val ACTION_MARK_AS_READ = "com.example.action.MARK_AS_READ"
         const val ACTION_INLINE_REPLY = "com.example.action.INLINE_REPLY"
 
+        private const val EXTRA_PEER_NAME = "extra_ongoing_peer_name"
+        private const val EXTRA_CALL_TYPE = "extra_ongoing_call_type"
+        private const val EXTRA_IS_CONNECTED = "extra_ongoing_is_connected"
+        private const val EXTRA_CONNECTED_SINCE_MS = "extra_ongoing_connected_since_ms"
+
         fun start(context: Context) {
             if (!SupabaseConfig.isConfigured) return
+            UChatCallWatchdogJobService.scheduleWatchdog(context)
             val intent = Intent(context, UChatRealtimeService::class.java)
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
             }.onFailure { e ->
                 Log.w(SVC_TAG, "startForegroundService deferred: ${e.message}")
             }
+        }
+
+        fun startOngoingCallForeground(
+            context: Context,
+            callId: String,
+            peerName: String,
+            callType: String,
+            isConnected: Boolean,
+            connectedSinceMs: Long
+        ) {
+            if (!SupabaseConfig.isConfigured) return
+            val intent = Intent(context, UChatRealtimeService::class.java).apply {
+                action = ACTION_START_ONGOING_CALL
+                putExtra(NotificationHelper.EXTRA_CALL_ID, callId)
+                putExtra(EXTRA_PEER_NAME, peerName)
+                putExtra(EXTRA_CALL_TYPE, callType)
+                putExtra(EXTRA_IS_CONNECTED, isConnected)
+                putExtra(EXTRA_CONNECTED_SINCE_MS, connectedSinceMs)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                runCatching { context.startService(intent) }
+            }
+        }
+
+        fun stopOngoingCallForeground(context: Context) {
+            val intent = Intent(context, UChatRealtimeService::class.java).apply {
+                action = ACTION_STOP_ONGOING_CALL
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {

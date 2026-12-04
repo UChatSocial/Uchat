@@ -1,0 +1,1862 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Telegram 3D Animated Hamster Stickers</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            background-color: #ffffff;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Crisp Telegram white die-cut contour + grounded studio vinyl collectible shadow */
+        .sticker-vinyl {
+            width: 220px;
+            height: 220px;
+            max-width: 100%;
+            filter:
+                drop-shadow(0px 0px 2.5px #ffffff)
+                drop-shadow(0px 0px 2.5px #ffffff)
+                drop-shadow(0px 14px 22px rgba(15, 23, 42, 0.13))
+                drop-shadow(0px 4px 8px rgba(15, 23, 42, 0.07));
+            transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            will-change: transform;
+        }
+
+        .sticker-vinyl:hover {
+            transform: scale(1.08);
+        }
+
+        /* ==================== SHARED EAR & AMBIENT MICRO-ANIMATIONS ==================== */
+        @keyframes earWiggleL {
+            0%, 100% { transform: rotate(0deg); }
+            25% { transform: rotate(-10deg); }
+            75% { transform: rotate(6deg); }
+        }
+        @keyframes earWiggleR {
+            0%, 100% { transform: rotate(0deg); }
+            25% { transform: rotate(10deg); }
+            75% { transform: rotate(-6deg); }
+        }
+        @keyframes earDroopL {
+            0%, 100% { transform: rotate(-16deg) translateY(2px); }
+            50% { transform: rotate(-22deg) translateY(4px); }
+        }
+        @keyframes earDroopR {
+            0%, 100% { transform: rotate(16deg) translateY(2px); }
+            50% { transform: rotate(22deg) translateY(4px); }
+        }
+        .anim-ear-l { transform-origin: 54px 36px; animation: earWiggleL 1.4s ease-in-out infinite; }
+        .anim-ear-r { transform-origin: 106px 36px; animation: earWiggleR 1.4s ease-in-out 0.15s infinite; }
+        .anim-ear-droop-l { transform-origin: 54px 36px; animation: earDroopL 2.2s ease-in-out infinite; }
+        .anim-ear-droop-r { transform-origin: 106px 36px; animation: earDroopR 2.2s ease-in-out infinite; }
+
+        /* ==================== 1. HAPPY WAVE / GREETING ==================== */
+        @keyframes hamBounce {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(-2deg); }
+            30% { transform: translateY(-11px) scale(0.96, 1.05) rotate(2deg); }
+            62% { transform: translateY(0) scale(1.02, 0.97) rotate(-1deg); }
+        }
+        @keyframes shadowSquash {
+            0%, 100% { transform: scaleX(1.05); opacity: 0.34; }
+            30% { transform: scaleX(0.75); opacity: 0.16; }
+            62% { transform: scaleX(1.03); opacity: 0.32; }
+        }
+        @keyframes pawWaveHigh {
+            0%, 100% { transform: rotate(-14deg); }
+            50% { transform: rotate(-52deg); }
+        }
+        @keyframes sparkleFlash {
+            0%, 100% { transform: scale(0) rotate(0deg); opacity: 0; }
+            50% { transform: scale(1.1) rotate(35deg); opacity: 1; }
+        }
+        .anim-h1-body { transform-origin: 80px 144px; animation: hamBounce 1.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+        .anim-h1-shadow { transform-origin: 80px 147px; animation: shadowSquash 1.1s ease-in-out infinite; }
+        .anim-h1-wave { transform-origin: 112px 92px; animation: pawWaveHigh 0.52s ease-in-out infinite; }
+        .anim-h1-spark1 { transform-origin: 134px 42px; animation: sparkleFlash 1.6s ease-in-out infinite; }
+        .anim-h1-spark2 { transform-origin: 26px 48px; animation: sparkleFlash 1.6s ease-in-out 0.8s infinite; }
+
+        /* ==================== 2. STUFFING CHEEKS / SUNFLOWER SEED MUNCH ==================== */
+        @keyframes cheekStuffL {
+            0%, 100% { transform: scale(1, 1); }
+            40% { transform: scale(1.26, 1.2) translate(-3px, 1px); }
+            60% { transform: scale(1.32, 1.24) translate(-4px, 1px); }
+            80% { transform: scale(1.12, 1.08) translate(-1px, 0); }
+        }
+        @keyframes cheekStuffR {
+            0%, 100% { transform: scale(1, 1); }
+            40% { transform: scale(1.26, 1.2) translate(3px, 1px); }
+            60% { transform: scale(1.32, 1.24) translate(4px, 1px); }
+            80% { transform: scale(1.12, 1.08) translate(1px, 0); }
+        }
+        @keyframes seedNibble {
+            0%, 100% { transform: translateY(0) rotate(-6deg); }
+            25% { transform: translateY(-3px) rotate(-12deg); }
+            50% { transform: translateY(0) rotate(-2deg); }
+            75% { transform: translateY(-2.5px) rotate(-10deg); }
+        }
+        @keyframes munchHead {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            50% { transform: translateY(1.5px) scale(1.03, 0.97); }
+        }
+        .anim-h2-head { transform-origin: 80px 80px; animation: munchHead 0.38s ease-in-out infinite; }
+        .anim-h2-cheek-l { transform-origin: 54px 66px; animation: cheekStuffL 1.6s ease-in-out infinite; }
+        .anim-h2-cheek-r { transform-origin: 106px 66px; animation: cheekStuffR 1.6s ease-in-out infinite; }
+        .anim-h2-seed { transform-origin: 80px 86px; animation: seedNibble 0.38s ease-in-out infinite; }
+
+        /* ==================== 3. HEART EYES / IN LOVE ==================== */
+        @keyframes loveSway {
+            0%, 100% { transform: rotate(-5deg) translateY(0); }
+            50% { transform: rotate(5deg) translateY(-5px); }
+        }
+        @keyframes heartBeat {
+            0%, 100% { transform: scale(1); }
+            25% { transform: scale(1.24); }
+            50% { transform: scale(0.96); }
+            75% { transform: scale(1.18); }
+        }
+        @keyframes heartFloatUpA {
+            0% { opacity: 0; transform: translateY(10px) scale(0.35) rotate(-10deg); }
+            35% { opacity: 1; transform: translateY(-6px) scale(1.05) rotate(6deg); }
+            100% { opacity: 0; transform: translateY(-34px) scale(0.8) rotate(-8deg); }
+        }
+        @keyframes heartFloatUpB {
+            0% { opacity: 0; transform: translateY(10px) scale(0.35) rotate(10deg); }
+            35% { opacity: 1; transform: translateY(-8px) scale(1.1) rotate(-6deg); }
+            100% { opacity: 0; transform: translateY(-36px) scale(0.85) rotate(8deg); }
+        }
+        .anim-h3-body { transform-origin: 80px 144px; animation: loveSway 1.75s ease-in-out infinite; }
+        .anim-h3-eye-l { transform-origin: 63px 54px; animation: heartBeat 0.9s ease-in-out infinite; }
+        .anim-h3-eye-r { transform-origin: 97px 54px; animation: heartBeat 0.9s ease-in-out infinite; }
+        .anim-h3-float1 { animation: heartFloatUpA 2.1s ease-out infinite; }
+        .anim-h3-float2 { animation: heartFloatUpB 2.1s ease-out 0.7s infinite; }
+        .anim-h3-float3 { animation: heartFloatUpA 2.1s ease-out 1.4s infinite; }
+
+        /* ==================== 4. SAD PUPPY EYES / TEARY ==================== */
+        @keyframes sadSob {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            50% { transform: translateY(3.5px) scale(1.03, 0.96); }
+        }
+        @keyframes quiverLip {
+            0%, 100% { transform: translateX(0) scaleY(1); }
+            25% { transform: translateX(-1.2px) scaleY(1.1); }
+            75% { transform: translateX(1.2px) scaleY(0.92); }
+        }
+        @keyframes tearDropFall {
+            0% { opacity: 0; transform: translateY(0) scale(0.5); }
+            25% { opacity: 1; transform: translateY(4px) scale(1); }
+            85% { opacity: 0.95; transform: translateY(24px) scale(0.92); }
+            100% { opacity: 0; transform: translateY(32px) scale(0.6); }
+        }
+        .anim-h4-body { transform-origin: 80px 144px; animation: sadSob 0.85s ease-in-out infinite; }
+        .anim-h4-lip { transform-origin: 80px 72px; animation: quiverLip 0.16s linear infinite; }
+        .anim-h4-tear-l { animation: tearDropFall 1.35s ease-in infinite; }
+        .anim-h4-tear-r { animation: tearDropFall 1.35s ease-in 0.65s infinite; }
+
+        /* ==================== 5. LAUGHING OUT LOUD / ROFL ==================== */
+        @keyframes roflTilt {
+            0%, 100% { transform: rotate(-11deg) translateY(0); }
+            25% { transform: rotate(-18deg) translateY(-6px); }
+            50% { transform: rotate(-5deg) translateY(2px); }
+            75% { transform: rotate(-16deg) translateY(-4px); }
+        }
+        @keyframes bellySlap {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-26deg) translate(2px, 3px); }
+        }
+        @keyframes joyTearL {
+            0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(-24px, -14px) scale(1.05); }
+        }
+        @keyframes joyTearR {
+            0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(24px, -16px) scale(1.05); }
+        }
+        .anim-h5-body { transform-origin: 80px 140px; animation: roflTilt 0.5s ease-in-out infinite; }
+        .anim-h5-slap { transform-origin: 110px 96px; animation: bellySlap 0.25s ease-in-out infinite; }
+        .anim-h5-tear-l { animation: joyTearL 0.9s ease-out infinite; }
+        .anim-h5-tear-r { animation: joyTearR 0.9s ease-out 0.3s infinite; }
+
+        /* ==================== 6. ANGRY / STEAMING MAD ==================== */
+        @keyframes rageStomp {
+            0%, 100% { transform: translate(0, 0) scale(1.02, 0.98) rotate(0deg); }
+            20% { transform: translate(-2.6px, -2px) scale(0.99, 1.02) rotate(-1.8deg); }
+            40% { transform: translate(2.6px, 1.5px) scale(1.03, 0.97) rotate(1.8deg); }
+            60% { transform: translate(-2.2px, -1.5px) rotate(-1.3deg); }
+            80% { transform: translate(2.2px, 1px) rotate(1.3deg); }
+        }
+        @keyframes steamJetL {
+            0% { opacity: 0; transform: translate(6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(-24px, -24px) scale(1.35); }
+        }
+        @keyframes steamJetR {
+            0% { opacity: 0; transform: translate(-6px, 4px) scale(0.3); }
+            25% { opacity: 0.95; }
+            100% { opacity: 0; transform: translate(24px, -24px) scale(1.35); }
+        }
+        .anim-h6-body { transform-origin: 80px 136px; animation: rageStomp 0.28s linear infinite; }
+        .anim-h6-steam-l { transform-origin: 42px 34px; animation: steamJetL 0.95s ease-out infinite; }
+        .anim-h6-steam-r { transform-origin: 118px 34px; animation: steamJetR 0.95s ease-out 0.45s infinite; }
+
+        /* ==================== 7. COOL BOSS SUNGLASSES ==================== */
+        @keyframes bossGroove {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            35% { transform: translateY(3px) rotate(2.8deg); }
+            70% { transform: translateY(-2px) rotate(-2deg); }
+        }
+        @keyframes shadesDrop {
+            0%, 12% { transform: translateY(-16px) rotate(-6deg); }
+            26% { transform: translateY(2px) rotate(1deg); }
+            34%, 88% { transform: translateY(0) rotate(0deg); }
+            100% { transform: translateY(-16px) rotate(-6deg); }
+        }
+        @keyframes lensSheenSweep {
+            0%, 36% { transform: translateX(-24px); opacity: 0; }
+            54% { opacity: 0.95; }
+            74%, 100% { transform: translateX(26px); opacity: 0; }
+        }
+        .anim-h7-body { transform-origin: 80px 144px; animation: bossGroove 2.6s ease-in-out infinite; }
+        .anim-h7-shades { transform-origin: 80px 54px; animation: shadesDrop 3.2s cubic-bezier(0.34, 1.56, 0.64, 1) infinite; }
+        .anim-h7-sheen { animation: lensSheenSweep 3.2s ease-in-out infinite; }
+
+        /* ==================== 8. SLEEPY / ZZZ ==================== */
+        @keyframes sleepBreathe {
+            0%, 100% { transform: scale(1, 1) translateY(0); }
+            50% { transform: scale(1.04, 0.95) translateY(2.5px); }
+        }
+        @keyframes dreamBubble {
+            0%, 100% { transform: scale(0.45); opacity: 0.78; }
+            50% { transform: scale(1.22); opacity: 0.96; }
+        }
+        @keyframes zFloat1 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(-8deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(16px, -28px) scale(1.05) rotate(8deg); }
+        }
+        @keyframes zFloat2 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(8deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(24px, -34px) scale(1.2) rotate(-8deg); }
+        }
+        @keyframes zFloat3 {
+            0% { opacity: 0; transform: translate(0, 6px) scale(0.5) rotate(-6deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(30px, -40px) scale(1.3) rotate(6deg); }
+        }
+        .anim-h8-body { transform-origin: 80px 144px; animation: sleepBreathe 2.8s ease-in-out infinite; }
+        .anim-h8-bubble { transform-origin: 90px 66px; animation: dreamBubble 2.8s ease-in-out infinite; }
+        .anim-h8-z1 { animation: zFloat1 2.7s ease-out infinite; }
+        .anim-h8-z2 { animation: zFloat2 2.7s ease-out 0.9s infinite; }
+        .anim-h8-z3 { animation: zFloat3 2.7s ease-out 1.8s infinite; }
+
+        /* ==================== 9. SHOCKED / MIND BLOWN ==================== */
+        @keyframes shockTremble {
+            0%, 100% { transform: translate(0, 0) scale(1, 1); }
+            25% { transform: translate(-2.2px, -2px) scale(0.97, 1.04); }
+            55% { transform: translate(2.2px, 1px) scale(1.03, 0.97); }
+        }
+        @keyframes shockWavePulse {
+            0%, 100% { opacity: 0; transform: scale(0.65); }
+            50% { opacity: 1; transform: scale(1.12); }
+        }
+        .anim-h9-body { transform-origin: 80px 144px; animation: shockTremble 0.36s ease-in-out infinite; }
+        .anim-h9-waves { transform-origin: 80px 44px; animation: shockWavePulse 0.95s ease-in-out infinite; }
+
+        /* ==================== 10. RUNNING ON INVISIBLE WHEEL / ZOOMIES ==================== */
+        @keyframes zoomieLean {
+            0%, 100% { transform: rotate(12deg) translateY(0); }
+            50% { transform: rotate(16deg) translateY(-4px); }
+        }
+        @keyframes wheelBlurSpin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        @keyframes speedStreak {
+            0% { opacity: 0; transform: translateX(12px); }
+            45% { opacity: 0.9; }
+            100% { opacity: 0; transform: translateX(-26px); }
+        }
+        @keyframes pumpArmL {
+            0%, 100% { transform: rotate(-28deg); }
+            50% { transform: rotate(32deg); }
+        }
+        @keyframes pumpArmR {
+            0%, 100% { transform: rotate(32deg); }
+            50% { transform: rotate(-28deg); }
+        }
+        .anim-h10-body { transform-origin: 80px 120px; animation: zoomieLean 0.24s ease-in-out infinite; }
+        .anim-h10-feet { transform-origin: 80px 132px; animation: wheelBlurSpin 0.28s linear infinite; }
+        .anim-h10-arm-l { transform-origin: 54px 88px; animation: pumpArmL 0.24s ease-in-out infinite; }
+        .anim-h10-arm-r { transform-origin: 102px 88px; animation: pumpArmR 0.24s ease-in-out infinite; }
+        .anim-h10-streak1 { animation: speedStreak 0.45s linear infinite; }
+        .anim-h10-streak2 { animation: speedStreak 0.45s linear 0.15s infinite; }
+        .anim-h10-streak3 { animation: speedStreak 0.45s linear 0.3s infinite; }
+
+        /* ==================== 11. SHY / BLUSHING COVER FACE ==================== */
+        @keyframes shySway {
+            0%, 100% { transform: rotate(-4deg) translateY(0); }
+            50% { transform: rotate(4deg) translateY(2px); }
+        }
+        @keyframes shyPeekL {
+            0%, 100% { transform: translateX(0) rotate(0deg); }
+            50% { transform: translateX(-3.5px) rotate(-6deg); }
+        }
+        @keyframes shyPeekR {
+            0%, 100% { transform: translateX(0) rotate(0deg); }
+            50% { transform: translateX(3.5px) rotate(6deg); }
+        }
+        @keyframes blushGlow {
+            0%, 100% { opacity: 0.72; transform: scale(1); }
+            50% { opacity: 1; transform: scale(1.14); }
+        }
+        .anim-h11-body { transform-origin: 80px 144px; animation: shySway 2.2s ease-in-out infinite; }
+        .anim-h11-paw-l { transform-origin: 60px 88px; animation: shyPeekL 2.2s ease-in-out infinite; }
+        .anim-h11-paw-r { transform-origin: 100px 88px; animation: shyPeekR 2.2s ease-in-out infinite; }
+        .anim-h11-blush-l { transform-origin: 51px 64px; animation: blushGlow 1.5s ease-in-out infinite; }
+        .anim-h11-blush-r { transform-origin: 109px 64px; animation: blushGlow 1.5s ease-in-out infinite; }
+
+        /* ==================== 12. PARTY CELEBRATION ==================== */
+        @keyframes partyJump {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96) rotate(0deg); }
+            30% { transform: translateY(-13px) scale(0.96, 1.05) rotate(-5deg); }
+            65% { transform: translateY(-3px) scale(1.01, 0.99) rotate(5deg); }
+        }
+        @keyframes hornUnroll {
+            0%, 100% { transform: scaleX(0.45); }
+            45%, 75% { transform: scaleX(1.18); }
+        }
+        @keyframes confettiPopL {
+            0% { opacity: 0; transform: translateY(10px) scale(0.4) rotate(0deg); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(-16px, -32px) scale(1.05) rotate(220deg); }
+        }
+        @keyframes confettiPopR {
+            0% { opacity: 0; transform: translateY(10px) scale(0.4) rotate(0deg); }
+            30% { opacity: 1; }
+            100% { opacity: 0; transform: translate(16px, -32px) scale(1.05) rotate(-220deg); }
+        }
+        .anim-h12-body { transform-origin: 80px 144px; animation: partyJump 1s ease-in-out infinite; }
+        .anim-h12-horn { transform-origin: 86px 68px; animation: hornUnroll 1s ease-in-out infinite; }
+        .anim-h12-conf1 { transform-origin: 28px 44px; animation: confettiPopL 1.45s ease-out infinite; }
+        .anim-h12-conf2 { transform-origin: 132px 42px; animation: confettiPopR 1.45s ease-out 0.55s infinite; }
+
+        /* ==================== 13. THINKING / CURIOUS TILT ==================== */
+        @keyframes curiousHeadTilt {
+            0%, 100% { transform: rotate(-6deg); }
+            50% { transform: rotate(8deg); }
+        }
+        @keyframes chinTap {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            50% { transform: translateY(-2px) rotate(-5deg); }
+        }
+        @keyframes qMarkFloat {
+            0%, 100% { transform: translateY(0) rotate(-6deg) scale(0.95); opacity: 0.85; }
+            50% { transform: translateY(-8px) rotate(8deg) scale(1.1); opacity: 1; }
+        }
+        .anim-h13-head { transform-origin: 80px 76px; animation: curiousHeadTilt 2.4s ease-in-out infinite; }
+        .anim-h13-paw { transform-origin: 102px 94px; animation: chinTap 1.2s ease-in-out infinite; }
+        .anim-h13-qmark { transform-origin: 126px 32px; animation: qMarkFloat 2s ease-in-out infinite; }
+
+        /* ==================== 14. DIZZY / WOOZY ==================== */
+        @keyframes woozyWobble {
+            0%, 100% { transform: rotate(-8deg) translateX(-3px); }
+            50% { transform: rotate(8deg) translateX(3px); }
+        }
+        @keyframes starOrbit1 {
+            0% { transform: translate(-26px, 0px) scale(0.8); }
+            25% { transform: translate(0px, -7px) scale(1.15); }
+            50% { transform: translate(26px, 0px) scale(0.8); }
+            75% { transform: translate(0px, 6px) scale(0.65); }
+            100% { transform: translate(-26px, 0px) scale(0.8); }
+        }
+        @keyframes starOrbit2 {
+            0% { transform: translate(26px, 0px) scale(0.8); }
+            25% { transform: translate(0px, 6px) scale(0.65); }
+            50% { transform: translate(-26px, 0px) scale(0.8); }
+            75% { transform: translate(0px, -7px) scale(1.15); }
+            100% { transform: translate(26px, 0px) scale(0.8); }
+        }
+        .anim-h14-body { transform-origin: 80px 144px; animation: woozyWobble 1.8s ease-in-out infinite; }
+        .anim-h14-star1 { animation: starOrbit1 1.8s linear infinite; }
+        .anim-h14-star2 { animation: starOrbit2 1.8s linear infinite; }
+
+        /* ==================== 15. MUSIC VIBES / HEADPHONES ==================== */
+        @keyframes musicGroove {
+            0%, 100% { transform: translateY(0) rotate(-3deg) scale(1.02, 0.98); }
+            25% { transform: translateY(-6px) rotate(0deg) scale(0.98, 1.03); }
+            50% { transform: translateY(0) rotate(3deg) scale(1.02, 0.98); }
+            75% { transform: translateY(-6px) rotate(0deg) scale(0.98, 1.03); }
+        }
+        @keyframes noteDriftL {
+            0% { opacity: 0; transform: translate(4px, 8px) scale(0.4) rotate(-12deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(-18px, -28px) scale(1.05) rotate(12deg); }
+        }
+        @keyframes noteDriftR {
+            0% { opacity: 0; transform: translate(-4px, 8px) scale(0.4) rotate(12deg); }
+            35% { opacity: 1; }
+            100% { opacity: 0; transform: translate(18px, -30px) scale(1.1) rotate(-12deg); }
+        }
+        .anim-h15-body { transform-origin: 80px 144px; animation: musicGroove 0.9s ease-in-out infinite; }
+        .anim-h15-note1 { animation: noteDriftL 1.8s ease-out infinite; }
+        .anim-h15-note2 { animation: noteDriftR 1.8s ease-out 0.9s infinite; }
+
+        /* ==================== 16. THUMBS UP / CHEERFUL APPROVAL ==================== */
+        @keyframes doubleHop {
+            0%, 100% { transform: translateY(0) scale(1.03, 0.96); }
+            22% { transform: translateY(-10px) scale(0.97, 1.04); }
+            44% { transform: translateY(0) scale(1.02, 0.98); }
+            64% { transform: translateY(-7px) scale(0.98, 1.03); }
+            84% { transform: translateY(0) scale(1.01, 0.99); }
+        }
+        @keyframes thumbPop {
+            0%, 100% { transform: rotate(0deg) scale(1); }
+            30% { transform: rotate(-14deg) scale(1.12); }
+            65% { transform: rotate(-6deg) scale(1.06); }
+        }
+        .anim-h16-body { transform-origin: 80px 144px; animation: doubleHop 1.4s ease-in-out infinite; }
+        .anim-h16-thumb { transform-origin: 112px 92px; animation: thumbPop 1.4s cubic-bezier(0.34, 1.56, 0.64, 1) infinite; }
+
+        /* ==================== 17. BURROW PEEK (HEAD OUT OF A DIG) ==================== */
+        @keyframes burrowPop {
+            0%, 14% { transform: translateY(34px) scale(0.92, 1.06); }
+            28% { transform: translateY(-4px) scale(1.04, 0.96); }
+            38%, 68% { transform: translateY(0px) scale(1, 1); }
+            84% { transform: translateY(2px) scale(1.01, 0.99); }
+            100% { transform: translateY(34px) scale(0.92, 1.06); }
+        }
+        @keyframes burrowLook {
+            0%, 34% { transform: rotate(0deg) translateX(0); }
+            46% { transform: rotate(-7deg) translateX(-3px); }
+            60% { transform: rotate(7deg) translateX(3px); }
+            72%, 100% { transform: rotate(0deg) translateX(0); }
+        }
+        @keyframes whiskerTwitch {
+            0%, 100% { transform: rotate(0deg); }
+            25% { transform: rotate(-6deg); }
+            75% { transform: rotate(6deg); }
+        }
+        @keyframes dirtFlyL {
+            0%, 16% { opacity: 0; transform: translate(12px, 14px) scale(0.3) rotate(0deg); }
+            30% { opacity: 1; transform: translate(-10px, -16px) scale(1.05) rotate(-110deg); }
+            55%, 100% { opacity: 0; transform: translate(-24px, 10px) scale(0.6) rotate(-240deg); }
+        }
+        @keyframes dirtFlyR {
+            0%, 16% { opacity: 0; transform: translate(-12px, 14px) scale(0.3) rotate(0deg); }
+            30% { opacity: 1; transform: translate(10px, -18px) scale(1.05) rotate(120deg); }
+            55%, 100% { opacity: 0; transform: translate(24px, 8px) scale(0.6) rotate(250deg); }
+        }
+        @keyframes dirtFlyTop {
+            0%, 18% { opacity: 0; transform: translate(0, 18px) scale(0.3); }
+            32% { opacity: 1; transform: translate(4px, -22px) scale(0.95); }
+            58%, 100% { opacity: 0; transform: translate(8px, 6px) scale(0.5); }
+        }
+        .anim-h17-pop { transform-origin: 80px 118px; animation: burrowPop 3.2s cubic-bezier(0.34, 1.56, 0.64, 1) infinite; }
+        .anim-h17-look { transform-origin: 80px 76px; animation: burrowLook 3.2s ease-in-out infinite; }
+        .anim-h17-whisk-l { transform-origin: 54px 66px; animation: whiskerTwitch 0.35s ease-in-out infinite; }
+        .anim-h17-whisk-r { transform-origin: 106px 66px; animation: whiskerTwitch 0.35s ease-in-out 0.12s infinite; }
+        .anim-h17-dirt1 { animation: dirtFlyL 3.2s ease-out infinite; }
+        .anim-h17-dirt2 { animation: dirtFlyR 3.2s ease-out 0.06s infinite; }
+        .anim-h17-dirt3 { animation: dirtFlyTop 3.2s ease-out 0.1s infinite; }
+
+        /* ==================== 18. COZY RAMEN / NOODLE SLURP ==================== */
+        @keyframes slurpHeadBob {
+            0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+            35% { transform: translateY(4px) rotate(-3deg) scale(1.03, 0.97); }
+            70% { transform: translateY(-2px) rotate(2deg) scale(0.98, 1.02); }
+        }
+        @keyframes chopstickLift {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            45% { transform: translateY(-7px) rotate(-4deg); }
+        }
+        @keyframes noodleStretch {
+            0%, 100% { transform: scaleY(1); }
+            45% { transform: scaleY(1.28); }
+        }
+        @keyframes ramenSteam {
+            0% { opacity: 0; transform: translateY(4px) scale(0.7); }
+            40% { opacity: 0.78; }
+            100% { opacity: 0; transform: translateY(-22px) scale(1.2); }
+        }
+        .anim-h18-head { transform-origin: 80px 74px; animation: slurpHeadBob 0.85s ease-in-out infinite; }
+        .anim-h18-sticks { transform-origin: 108px 86px; animation: chopstickLift 0.85s ease-in-out infinite; }
+        .anim-h18-noodles { transform-origin: 80px 68px; animation: noodleStretch 0.85s ease-in-out infinite; }
+        .anim-h18-steam1 { animation: ramenSteam 2.1s ease-out infinite; }
+        .anim-h18-steam2 { animation: ramenSteam 2.1s ease-out 1.05s infinite; }
+
+        /* ==================== 19. DJ VINYL TURNTABLE DROP ==================== */
+        @keyframes djBounce {
+            0%, 100% { transform: translateY(0) rotate(-3deg); }
+            25% { transform: translateY(-5px) rotate(0deg); }
+            50% { transform: translateY(0) rotate(3deg); }
+            75% { transform: translateY(-5px) rotate(0deg); }
+        }
+        @keyframes vinylSpin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        @keyframes scratchHand {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            25% { transform: translate(-4px, -2px) rotate(-10deg); }
+            50% { transform: translate(3px, 1px) rotate(8deg); }
+            75% { transform: translate(-3px, -1px) rotate(-6deg); }
+        }
+        @keyframes eqBar {
+            0%, 100% { transform: scaleY(0.35); }
+            50% { transform: scaleY(1.15); }
+        }
+        .anim-h19-body { transform-origin: 80px 92px; animation: djBounce 0.76s ease-in-out infinite; }
+        .anim-h19-disc { transform-origin: 80px 124px; animation: vinylSpin 1.6s linear infinite; }
+        .anim-h19-scratch { transform-origin: 108px 94px; animation: scratchHand 0.52s ease-in-out infinite; }
+        .anim-h19-eq1 { transform-origin: 24px 58px; animation: eqBar 0.44s ease-in-out infinite; }
+        .anim-h19-eq2 { transform-origin: 31px 58px; animation: eqBar 0.44s ease-in-out 0.14s infinite; }
+        .anim-h19-eq3 { transform-origin: 129px 58px; animation: eqBar 0.44s ease-in-out 0.08s infinite; }
+        .anim-h19-eq4 { transform-origin: 136px 58px; animation: eqBar 0.44s ease-in-out 0.22s infinite; }
+
+        /* ==================== 20. ASTRONAUT ZERO-G FLOAT ==================== */
+        @keyframes zeroGFloat {
+            0%, 100% { transform: translateY(0px) rotate(-5deg); }
+            50% { transform: translateY(-11px) rotate(6deg); }
+        }
+        @keyframes astroShadow {
+            0%, 100% { transform: scaleX(0.95); opacity: 0.24; }
+            50% { transform: scaleX(0.72); opacity: 0.12; }
+        }
+        @keyframes jetpackPuff {
+            0% { opacity: 0.9; transform: translate(0, 0) scale(0.4); }
+            100% { opacity: 0; transform: translate(-18px, 16px) scale(1.45); }
+        }
+        @keyframes spaceStarTwinkle {
+            0%, 100% { transform: scale(0.65) rotate(0deg); opacity: 0.65; }
+            50% { transform: scale(1.18) rotate(25deg); opacity: 1; }
+        }
+        .anim-h20-float { transform-origin: 80px 80px; animation: zeroGFloat 3.1s ease-in-out infinite; }
+        .anim-h20-shadow { transform-origin: 80px 149px; animation: astroShadow 3.1s ease-in-out infinite; }
+        .anim-h20-puff1 { transform-origin: 42px 104px; animation: jetpackPuff 1.1s ease-out infinite; }
+        .anim-h20-puff2 { transform-origin: 42px 104px; animation: jetpackPuff 1.1s ease-out 0.55s infinite; }
+        .anim-h20-star1 { transform-origin: 24px 32px; animation: spaceStarTwinkle 1.8s ease-in-out infinite; }
+        .anim-h20-star2 { transform-origin: 136px 38px; animation: spaceStarTwinkle 1.8s ease-in-out 0.6s infinite; }
+        .anim-h20-star3 { transform-origin: 132px 118px; animation: spaceStarTwinkle 1.8s ease-in-out 1.2s infinite; }
+    </style>
+</head>
+<body class="bg-white min-h-screen flex items-center justify-center p-4 sm:p-10">
+
+    <!-- Shared Pixar/Telegram 3D Matte-Satin Vinyl Toy Hamster Studio Gradients -->
+    <svg width="0" height="0" class="absolute pointer-events-none" aria-hidden="true">
+        <defs>
+            <!-- Golden-Caramel / Ginger-Cream 3D Torso Fur Gradient -->
+            <radialGradient id="hamTorso" cx="36%" cy="26%" r="70%" fx="28%" fy="18%">
+                <stop offset="0%" stop-color="#FFF4DF"/>
+                <stop offset="22%" stop-color="#F7B96B"/>
+                <stop offset="68%" stop-color="#E58E35"/>
+                <stop offset="92%" stop-color="#C86D1F"/>
+                <stop offset="100%" stop-color="#D97B29"/>
+            </radialGradient>
+
+            <!-- Golden-Caramel 3D Head Sphere Gradient -->
+            <radialGradient id="hamHead" cx="35%" cy="24%" r="70%" fx="27%" fy="16%">
+                <stop offset="0%" stop-color="#FFF7E8"/>
+                <stop offset="22%" stop-color="#F9C278"/>
+                <stop offset="66%" stop-color="#E58E35"/>
+                <stop offset="92%" stop-color="#C66B1D"/>
+                <stop offset="100%" stop-color="#DC7D2B"/>
+            </radialGradient>
+
+            <!-- Creamy Warm Belly & Muzzle Patch -->
+            <radialGradient id="hamCream" cx="44%" cy="30%" r="68%">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="55%" stop-color="#FFE8C2"/>
+                <stop offset="100%" stop-color="#F7CA88"/>
+            </radialGradient>
+
+            <!-- Rounded 3D Hamster Outer Ear -->
+            <radialGradient id="hamEarOuter" cx="38%" cy="28%" r="68%">
+                <stop offset="0%" stop-color="#F9C278"/>
+                <stop offset="62%" stop-color="#E58E35"/>
+                <stop offset="100%" stop-color="#B85D14"/>
+            </radialGradient>
+
+            <!-- Soft Peach Inner Ear Shell -->
+            <radialGradient id="hamEarInner" cx="45%" cy="38%" r="65%">
+                <stop offset="0%" stop-color="#FFD1D8"/>
+                <stop offset="55%" stop-color="#FF9EAA"/>
+                <stop offset="100%" stop-color="#E86F82"/>
+            </radialGradient>
+
+            <!-- Sculpted Rounded 3D Mitten Paw -->
+            <radialGradient id="hamPaw" cx="38%" cy="26%" r="68%">
+                <stop offset="0%" stop-color="#FFF5E4"/>
+                <stop offset="35%" stop-color="#FFE0B5"/>
+                <stop offset="82%" stop-color="#F3B878"/>
+                <stop offset="100%" stop-color="#D9934E"/>
+            </radialGradient>
+
+            <!-- Cute Pink Button Nose -->
+            <radialGradient id="hamNose" cx="35%" cy="28%" r="68%">
+                <stop offset="0%" stop-color="#FFD6DE"/>
+                <stop offset="32%" stop-color="#FF7A96"/>
+                <stop offset="80%" stop-color="#E14B6D"/>
+                <stop offset="100%" stop-color="#B32B4B"/>
+            </radialGradient>
+
+            <!-- Glossy Studio Eye Iris -->
+            <radialGradient id="hamEye" cx="38%" cy="35%" r="65%">
+                <stop offset="0%" stop-color="#334155"/>
+                <stop offset="48%" stop-color="#0F172A"/>
+                <stop offset="100%" stop-color="#020617"/>
+            </radialGradient>
+
+            <!-- Soft Subsurface Cheek Blush -->
+            <radialGradient id="hamBlush" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#FF7597" stop-opacity="0.78"/>
+                <stop offset="65%" stop-color="#FF5C8A" stop-opacity="0.34"/>
+                <stop offset="100%" stop-color="#FF5C8A" stop-opacity="0"/>
+            </radialGradient>
+
+            <!-- Heated Rage Fur Gradient -->
+            <radialGradient id="hamRageHead" cx="38%" cy="25%" r="70%">
+                <stop offset="0%" stop-color="#FECACA"/>
+                <stop offset="26%" stop-color="#F87171"/>
+                <stop offset="70%" stop-color="#DC2626"/>
+                <stop offset="100%" stop-color="#881313"/>
+            </radialGradient>
+
+            <!-- Glossy 3D Ruby Heart -->
+            <radialGradient id="hamHeart" cx="32%" cy="26%" r="70%">
+                <stop offset="0%" stop-color="#FFD6E0"/>
+                <stop offset="22%" stop-color="#FF477E"/>
+                <stop offset="72%" stop-color="#D90429"/>
+                <stop offset="100%" stop-color="#8A001A"/>
+            </radialGradient>
+
+            <!-- Shimmering 3D Tear / Water -->
+            <linearGradient id="hamTear" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#E0F2FE"/>
+                <stop offset="40%" stop-color="#38BDF8"/>
+                <stop offset="100%" stop-color="#0284C7"/>
+            </linearGradient>
+
+            <!-- Glossy Dark Sunglasses Lens -->
+            <linearGradient id="hamLens" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#475569"/>
+                <stop offset="35%" stop-color="#0F172A"/>
+                <stop offset="85%" stop-color="#020617"/>
+                <stop offset="100%" stop-color="#1E293B"/>
+            </linearGradient>
+
+            <!-- Sleek Pastel-Aqua 3D Headphones -->
+            <linearGradient id="hamAquaCup" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#CCFBF1"/>
+                <stop offset="35%" stop-color="#5EEAD4"/>
+                <stop offset="78%" stop-color="#14B8A6"/>
+                <stop offset="100%" stop-color="#0F766E"/>
+            </linearGradient>
+
+            <!-- 3D Striped Party Hat -->
+            <linearGradient id="hamPartyHat" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#F472B6"/>
+                <stop offset="50%" stop-color="#DB2777"/>
+                <stop offset="100%" stop-color="#831843"/>
+            </linearGradient>
+
+            <!-- 3D Golden Star -->
+            <radialGradient id="hamGoldStar" cx="35%" cy="28%" r="70%">
+                <stop offset="0%" stop-color="#FEF9C3"/>
+                <stop offset="35%" stop-color="#FACC15"/>
+                <stop offset="85%" stop-color="#CA8A04"/>
+                <stop offset="100%" stop-color="#854D0E"/>
+            </radialGradient>
+
+            <!-- Iridescent Sleep Bubble -->
+            <radialGradient id="hamBubble" cx="30%" cy="26%" r="70%">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+                <stop offset="40%" stop-color="#E0F2FE" stop-opacity="0.6"/>
+                <stop offset="82%" stop-color="#38BDF8" stop-opacity="0.45"/>
+                <stop offset="100%" stop-color="#0284C7" stop-opacity="0.78"/>
+            </radialGradient>
+
+            <!-- Grounded Studio Contact Shadow -->
+            <radialGradient id="contactShadow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#0F172A" stop-opacity="0.28"/>
+                <stop offset="62%" stop-color="#0F172A" stop-opacity="0.11"/>
+                <stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+            </radialGradient>
+
+            <!-- ==================== NEW STYLE CLAY/VELVET 3D SHADERS (#h17 - #h20) ==================== -->
+            <!-- #h17: Rich Velvet Clay Fur & 3D Soil Mound / Burrow Hole -->
+            <radialGradient id="h17ClayFur" cx="35%" cy="24%" r="72%" fx="26%" fy="15%">
+                <stop offset="0%" stop-color="#FFF9EE"/>
+                <stop offset="24%" stop-color="#F8C27A"/>
+                <stop offset="65%" stop-color="#DF822D"/>
+                <stop offset="92%" stop-color="#B95814"/>
+                <stop offset="100%" stop-color="#D47422"/>
+            </radialGradient>
+            <radialGradient id="h17DirtMound" cx="42%" cy="24%" r="74%">
+                <stop offset="0%" stop-color="#B07D56"/>
+                <stop offset="38%" stop-color="#7C4D2B"/>
+                <stop offset="82%" stop-color="#4A2B14"/>
+                <stop offset="100%" stop-color="#2E190A"/>
+            </radialGradient>
+            <radialGradient id="h17BurrowPit" cx="50%" cy="62%" r="58%">
+                <stop offset="0%" stop-color="#090402"/>
+                <stop offset="68%" stop-color="#1F1108"/>
+                <stop offset="100%" stop-color="#3B2110"/>
+            </radialGradient>
+
+            <!-- #h18: Glossy Ceramic Ramen Bowl & Golden Broth -->
+            <linearGradient id="h18CeramicBowl" x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stop-color="#FFEDD5"/>
+                <stop offset="32%" stop-color="#F97316"/>
+                <stop offset="76%" stop-color="#C2410C"/>
+                <stop offset="100%" stop-color="#7C2D12"/>
+            </linearGradient>
+            <radialGradient id="h18Broth" cx="45%" cy="40%" r="60%">
+                <stop offset="0%" stop-color="#FDE047"/>
+                <stop offset="55%" stop-color="#F59E0B"/>
+                <stop offset="100%" stop-color="#B45309"/>
+            </radialGradient>
+
+            <!-- #h19: Neon Cyber Visor & Glossy 3D Vinyl Record -->
+            <linearGradient id="h19NeonVisor" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#22D3EE"/>
+                <stop offset="48%" stop-color="#818CF8"/>
+                <stop offset="100%" stop-color="#F472B6"/>
+            </linearGradient>
+            <radialGradient id="h19VinylDisc" cx="38%" cy="32%" r="68%">
+                <stop offset="0%" stop-color="#475569"/>
+                <stop offset="35%" stop-color="#1E293B"/>
+                <stop offset="78%" stop-color="#090D16"/>
+                <stop offset="100%" stop-color="#334155"/>
+            </radialGradient>
+            <linearGradient id="h19TurntableDeck" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#F1F5F9"/>
+                <stop offset="50%" stop-color="#CBD5E1"/>
+                <stop offset="100%" stop-color="#64748B"/>
+            </linearGradient>
+
+            <!-- #h20: Space Suit & Crystal-Clear Glass Bubble Helmet -->
+            <radialGradient id="h20SpaceSuit" cx="36%" cy="26%" r="72%">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="48%" stop-color="#E2E8F0"/>
+                <stop offset="86%" stop-color="#94A3B8"/>
+                <stop offset="100%" stop-color="#64748B"/>
+            </radialGradient>
+            <radialGradient id="h20GlassDome" cx="30%" cy="24%" r="74%">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+                <stop offset="32%" stop-color="#BAE6FD" stop-opacity="0.22"/>
+                <stop offset="76%" stop-color="#38BDF8" stop-opacity="0.16"/>
+                <stop offset="94%" stop-color="#0284C7" stop-opacity="0.48"/>
+                <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.82"/>
+            </radialGradient>
+
+            <!-- Clip Path for Burrow Hole Emergence (#h17) -->
+            <clipPath id="h17BurrowClip">
+                <path d="M16 14 L144 14 L144 123 C124 132, 36 132, 16 123 Z"/>
+            </clipPath>
+        </defs>
+    </svg>
+
+    <!-- Pure #ffffff Background with Centered 4-Column Responsive Grid (20 Total 3D Hamster Stickers) -->
+    <main class="w-full max-w-5xl grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-8 place-items-center">
+
+        <!-- ==================== 1. HAPPY WAVE / GREETING ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse class="anim-h1-shadow" cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <path class="anim-h1-spark1" d="M134 34 L136.2 39.8 L142 42 L136.2 44.2 L134 50 L131.8 44.2 L126 42 L131.8 39.8 Z" fill="url(#hamGoldStar)"/>
+                <path class="anim-h1-spark2" d="M26 40 L27.8 44.2 L32 46 L27.8 47.8 L26 52 L24.2 47.8 L20 46 L24.2 44.2 Z" fill="#38BDF8"/>
+
+                <g class="anim-h1-body">
+                    <!-- Chubby 3D Hamster Torso -->
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+
+                    <!-- Rounded 3D Feet -->
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Left Resting Mitten Paw -->
+                    <path d="M47 92 C37 96, 35 110, 44 114 C51 117, 56 108, 53 97 Z" fill="url(#hamPaw)"/>
+
+                    <!-- Right Waving Mitten Paw -->
+                    <g class="anim-h1-wave">
+                        <path d="M111 94 C123 86, 134 72, 127 64 C121 58, 111 67, 106 82 Z" fill="url(#hamPaw)"/>
+                    </g>
+
+                    <!-- Rounded 3D Ears -->
+                    <g class="anim-ear-l">
+                        <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-r">
+                        <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <!-- Chubby Cheeky 3D Head -->
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <!-- Cream Muzzle & Puffed Cheeks -->
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Rosy Blush -->
+                    <ellipse cx="52" cy="63" rx="7" ry="4.2" fill="url(#hamBlush)"/>
+                    <ellipse cx="108" cy="63" rx="7" ry="4.2" fill="url(#hamBlush)"/>
+
+                    <!-- Glossy Studio Eyes with Dual Catchlights -->
+                    <circle cx="64" cy="51" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="62" cy="48.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="66.2" cy="53" r="1.1" fill="#FFFFFF" opacity="0.85"/>
+
+                    <circle cx="96" cy="51" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="94" cy="48.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="98.2" cy="53" r="1.1" fill="#FFFFFF" opacity="0.85"/>
+
+                    <!-- Cute Pink Button Nose & Happy Smile -->
+                    <ellipse cx="80" cy="58.5" rx="4.2" ry="3" fill="url(#hamNose)"/>
+                    <ellipse cx="78.8" cy="57.6" rx="1.4" ry="0.8" fill="#FFFFFF" opacity="0.9"/>
+                    <path d="M72 64 Q76 68 80 63.5 Q84 68 88 64" fill="none" stroke="#5C2D16" stroke-width="2.2" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 2. STUFFING CHEEKS / SUNFLOWER SEED MUNCH ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Torso & Feet -->
+                <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                <g class="anim-h2-head">
+                    <g class="anim-ear-l">
+                        <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-r">
+                        <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <!-- Base Head -->
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C119 58, 119 71, 110 76 C99 81, 61 81, 50 76 C41 71, 41 58, 46 52 Z" fill="url(#hamHead)"/>
+
+                    <!-- Animated Inflating Cheek Pouches -->
+                    <ellipse class="anim-h2-cheek-l" cx="52" cy="64" rx="15" ry="12" fill="url(#hamHead)"/>
+                    <ellipse class="anim-h2-cheek-r" cx="108" cy="64" rx="15" ry="12" fill="url(#hamHead)"/>
+
+                    <!-- Cream Muzzle -->
+                    <ellipse cx="80" cy="66" rx="22" ry="11.5" fill="url(#hamCream)"/>
+                    <ellipse cx="50" cy="64" rx="7" ry="4.5" fill="url(#hamBlush)"/>
+                    <ellipse cx="110" cy="64" rx="7" ry="4.5" fill="url(#hamBlush)"/>
+
+                    <!-- Happy Squinting Munching Eyes -->
+                    <path d="M58 51 Q64 45 70 51" fill="none" stroke="#1E293B" stroke-width="3.2" stroke-linecap="round"/>
+                    <path d="M90 51 Q96 45 102 51" fill="none" stroke="#1E293B" stroke-width="3.2" stroke-linecap="round"/>
+
+                    <!-- Pink Nose & Nibbling Teeth -->
+                    <ellipse cx="80" cy="58.5" rx="4.2" ry="3" fill="url(#hamNose)"/>
+                    <rect x="76.5" y="63" width="3.2" height="4.2" rx="1" fill="#FFFFFF"/>
+                    <rect x="80.3" y="63" width="3.2" height="4.2" rx="1" fill="#FFFFFF"/>
+                </g>
+
+                <!-- 3D Striped Sunflower Seed & Paws Holding It -->
+                <g class="anim-h2-seed">
+                    <path d="M80 73 C86 79, 88 90, 80 96 C72 90, 74 79, 80 73 Z" fill="#1E293B"/>
+                    <path d="M80 75 C83 80, 84 89, 80 94 C76 89, 77 80, 80 75 Z" fill="#F8FAFC"/>
+                    <line x1="80" y1="75" x2="80" y2="94" stroke="#334155" stroke-width="1.6"/>
+                    <!-- Left & Right Mitten Paws Holding Seed -->
+                    <ellipse cx="67" cy="87" rx="9" ry="6.5" transform="rotate(-18 67 87)" fill="url(#hamPaw)"/>
+                    <ellipse cx="93" cy="87" rx="9" ry="6.5" transform="rotate(18 93 87)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 3. HEART EYES / IN LOVE ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Floating 3D Glossy Hearts -->
+                <g class="anim-h3-float1">
+                    <path d="M28 44 C28 36, 17 36, 17 44 C17 52, 28 60, 28 60 C28 60, 39 52, 39 44 C39 36, 28 36, 28 44 Z" fill="url(#hamHeart)"/>
+                    <ellipse cx="23" cy="42" rx="2.2" ry="1.2" transform="rotate(-25 23 42)" fill="#FFFFFF" opacity="0.9"/>
+                </g>
+                <g class="anim-h3-float2">
+                    <path d="M132 40 C132 32, 121 32, 121 40 C121 48, 132 56, 132 56 C132 56, 143 48, 143 40 C143 32, 132 32, 132 40 Z" fill="url(#hamHeart)"/>
+                    <ellipse cx="127" cy="38" rx="2.2" ry="1.2" transform="rotate(-25 127 38)" fill="#FFFFFF" opacity="0.9"/>
+                </g>
+                <g class="anim-h3-float3">
+                    <path d="M80 16 C80 9, 71 9, 71 16 C71 23, 80 30, 80 30 C80 30, 89 23, 89 16 C89 9, 80 9, 80 16 Z" fill="url(#hamHeart)"/>
+                </g>
+
+                <g class="anim-h3-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Paws Clasped Near Chest -->
+                    <ellipse cx="68" cy="94" rx="9" ry="6.5" transform="rotate(24 68 94)" fill="url(#hamPaw)"/>
+                    <ellipse cx="92" cy="94" rx="9" ry="6.5" transform="rotate(-24 92 94)" fill="url(#hamPaw)"/>
+
+                    <g class="anim-ear-l">
+                        <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-r">
+                        <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+                    <ellipse cx="51" cy="63" rx="8" ry="4.8" fill="url(#hamBlush)"/>
+                    <ellipse cx="109" cy="63" rx="8" ry="4.8" fill="url(#hamBlush)"/>
+
+                    <!-- Pulsing 3D Heart Eyes -->
+                    <g class="anim-h3-eye-l">
+                        <path d="M63 48 C63 42, 53 42, 53 49 C53 56, 63 62, 63 62 C63 62, 73 56, 73 49 C73 42, 63 42, 63 48 Z" fill="url(#hamHeart)"/>
+                        <ellipse cx="58" cy="47" rx="2" ry="1.1" transform="rotate(-25 58 47)" fill="#FFFFFF" opacity="0.9"/>
+                    </g>
+                    <g class="anim-h3-eye-r">
+                        <path d="M97 48 C97 42, 87 42, 87 49 C87 56, 97 62, 97 62 C97 62, 107 56, 107 49 C107 42, 97 42, 97 48 Z" fill="url(#hamHeart)"/>
+                        <ellipse cx="92" cy="47" rx="2" ry="1.1" transform="rotate(-25 92 47)" fill="#FFFFFF" opacity="0.9"/>
+                    </g>
+
+                    <ellipse cx="80" cy="60" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M74 66 Q80 72 86 66" fill="none" stroke="#5C2D16" stroke-width="2.4" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 4. SAD PUPPY EYES / TEARY ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <g class="anim-h4-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Drooping Sad Ears -->
+                    <g class="anim-ear-droop-l">
+                        <circle cx="52" cy="36" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="52" cy="37" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-droop-r">
+                        <circle cx="108" cy="36" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="108" cy="37" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Sad Slanted Brows -->
+                    <path d="M55 41 Q62 37 69 40" fill="none" stroke="#78350F" stroke-width="2.5" stroke-linecap="round"/>
+                    <path d="M105 41 Q98 37 91 40" fill="none" stroke="#78350F" stroke-width="2.5" stroke-linecap="round"/>
+
+                    <!-- Big Glossy Puppy Eyes with Shimmering Tear Rims -->
+                    <circle cx="64" cy="51" r="7.6" fill="url(#hamEye)"/>
+                    <circle cx="61.5" cy="48" r="2.8" fill="#FFFFFF"/>
+                    <circle cx="66.5" cy="53.5" r="1.4" fill="#FFFFFF"/>
+                    <path d="M56 54 Q64 60 72 54" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+
+                    <circle cx="96" cy="51" r="7.6" fill="url(#hamEye)"/>
+                    <circle cx="93.5" cy="48" r="2.8" fill="#FFFFFF"/>
+                    <circle cx="98.5" cy="53.5" r="1.4" fill="#FFFFFF"/>
+                    <path d="M88 54 Q96 60 104 54" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+
+                    <!-- Falling 3D Teardrops -->
+                    <path class="anim-h4-tear-l" d="M57 57 C54 62, 52 66, 54 69 C56 71, 60 70, 60 67 C60 64, 58 60, 57 57 Z" fill="url(#hamTear)"/>
+                    <path class="anim-h4-tear-r" d="M103 57 C106 62, 108 66, 106 69 C104 71, 100 70, 100 67 C100 64, 102 60, 103 57 Z" fill="url(#hamTear)"/>
+
+                    <!-- Nose & Quivering Frown -->
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <g class="anim-h4-lip">
+                        <path d="M72 69 Q80 62 88 69" fill="none" stroke="#5C2D16" stroke-width="2.5" stroke-linecap="round"/>
+                    </g>
+
+                    <!-- Paws Held Together Shyly/Sadly -->
+                    <ellipse cx="70" cy="96" rx="9" ry="6.5" transform="rotate(15 70 96)" fill="url(#hamPaw)"/>
+                    <ellipse cx="90" cy="96" rx="9" ry="6.5" transform="rotate(-15 90 96)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 5. LAUGHING OUT LOUD / ROFL ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Flying Tears of Joy -->
+                <path class="anim-h5-tear-l" d="M46 44 C34 38, 26 44, 29 52 C32 58, 42 52, 46 44 Z" fill="url(#hamTear)"/>
+                <path class="anim-h5-tear-r" d="M114 40 C126 34, 134 40, 131 48 C128 54, 118 48, 114 40 Z" fill="url(#hamTear)"/>
+
+                <g class="anim-h5-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+
+                    <!-- Kicking Feet -->
+                    <ellipse cx="56" cy="134" rx="11" ry="7.5" transform="rotate(-22 56 134)" fill="url(#hamPaw)"/>
+                    <ellipse cx="104" cy="132" rx="11" ry="7.5" transform="rotate(26 104 132)" fill="url(#hamPaw)"/>
+
+                    <!-- Left Paw Holding Belly & Right Paw Slapping Belly -->
+                    <ellipse cx="64" cy="102" rx="9.5" ry="6.5" transform="rotate(20 64 102)" fill="url(#hamPaw)"/>
+                    <g class="anim-h5-slap">
+                        <ellipse cx="104" cy="98" rx="9.5" ry="6.5" transform="rotate(-24 104 98)" fill="url(#hamPaw)"/>
+                    </g>
+
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Squeezed Shut Laughing Eyes >< -->
+                    <path d="M55 44 L67 50 L55 56" fill="none" stroke="#1E293B" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M105 44 L93 50 L105 56" fill="none" stroke="#1E293B" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+                    <ellipse cx="80" cy="57" rx="3.8" ry="2.6" fill="url(#hamNose)"/>
+
+                    <!-- Wide Open Laughing Mouth -->
+                    <path d="M64 62 Q80 60 96 62 Q94 76 80 76 Q66 76 64 62 Z" fill="#7F1D1D"/>
+                    <path d="M70 74 Q80 67 90 74 Q85 76 80 76 Q75 76 70 74 Z" fill="#FB7185"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 6. ANGRY / STEAMING MAD ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Animated Steam Puffs Shooting from Ears -->
+                <g class="anim-h6-steam-l">
+                    <circle cx="34" cy="30" r="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+                    <circle cx="23" cy="21" r="5.5" fill="#F1F5F9"/>
+                </g>
+                <g class="anim-h6-steam-r">
+                    <circle cx="126" cy="30" r="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+                    <circle cx="137" cy="21" r="5.5" fill="#F1F5F9"/>
+                </g>
+
+                <g class="anim-h6-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Clenched Fists on Hips -->
+                    <circle cx="43" cy="102" r="8" fill="url(#hamPaw)"/>
+                    <circle cx="117" cy="102" r="8" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="34" r="13" fill="#DC2626"/>
+                    <circle cx="54" cy="35" r="7.5" fill="#FCA5A5"/>
+                    <circle cx="106" cy="34" r="13" fill="#DC2626"/>
+                    <circle cx="106" cy="35" r="7.5" fill="#FCA5A5"/>
+
+                    <!-- Red-Flushed Angry Head -->
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamRageHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="#FECACA"/>
+
+                    <!-- Furious Eyes & Heavy Furrowed Brows -->
+                    <circle cx="64" cy="52" r="6.2" fill="url(#hamEye)"/>
+                    <circle cx="62.2" cy="50" r="2" fill="#FFFFFF"/>
+                    <circle cx="96" cy="52" r="6.2" fill="url(#hamEye)"/>
+                    <circle cx="94.2" cy="50" r="2" fill="#FFFFFF"/>
+
+                    <path d="M52 40 L72 48" stroke="#450A0A" stroke-width="4.2" stroke-linecap="round"/>
+                    <path d="M108 40 L88 48" stroke="#450A0A" stroke-width="4.2" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="#991B1B"/>
+                    <path d="M68 70 Q80 62 92 70" fill="none" stroke="#450A0A" stroke-width="3" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 7. COOL BOSS SUNGLASSES ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <g class="anim-h7-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Confident Crossed Paws -->
+                    <ellipse cx="70" cy="96" rx="11" ry="6.5" transform="rotate(12 70 96)" fill="url(#hamPaw)"/>
+                    <ellipse cx="90" cy="96" rx="11" ry="6.5" transform="rotate(-12 90 96)" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Eyes Underneath -->
+                    <circle cx="64" cy="51" r="6.4" fill="url(#hamEye)"/>
+                    <circle cx="96" cy="51" r="6.4" fill="url(#hamEye)"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <!-- Confident Smirk -->
+                    <path d="M70 66 Q82 69 92 62" fill="none" stroke="#5C2D16" stroke-width="2.6" stroke-linecap="round"/>
+
+                    <!-- Dropping 3D Dark Shades with Specular Sheen -->
+                    <g class="anim-h7-shades">
+                        <rect x="47" y="42" width="29" height="18" rx="5" fill="url(#hamLens)" stroke="#020617" stroke-width="2.2"/>
+                        <rect x="84" y="42" width="29" height="18" rx="5" fill="url(#hamLens)" stroke="#020617" stroke-width="2.2"/>
+                        <path d="M75 47 Q80 45 85 47" fill="none" stroke="#020617" stroke-width="3.2" stroke-linecap="round"/>
+                        <g class="anim-h7-sheen">
+                            <line x1="54" y1="57" x2="64" y2="45" stroke="#7DD3FC" stroke-width="2.8" stroke-linecap="round"/>
+                            <line x1="91" y1="57" x2="101" y2="45" stroke="#7DD3FC" stroke-width="2.8" stroke-linecap="round"/>
+                        </g>
+                    </g>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 8. SLEEPY / ZZZ ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="38" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Floating Animated Z's -->
+                <text class="anim-h8-z1" x="104" y="44" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="14" fill="#38BDF8">z</text>
+                <text class="anim-h8-z2" x="114" y="32" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="18" fill="#6366F1">z</text>
+                <text class="anim-h8-z3" x="125" y="18" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="22" fill="#818CF8">Z</text>
+
+                <g class="anim-h8-body">
+                    <!-- Curled Cozy Sleeping Ball Posture -->
+                    <ellipse cx="80" cy="108" rx="38" ry="32" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="112" rx="25" ry="22" fill="url(#hamCream)"/>
+
+                    <ellipse cx="60" cy="137" rx="11" ry="6.5" fill="url(#hamPaw)"/>
+                    <ellipse cx="100" cy="137" rx="11" ry="6.5" fill="url(#hamPaw)"/>
+
+                    <circle cx="55" cy="40" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="55" cy="41" r="7" fill="url(#hamEarInner)"/>
+                    <circle cx="105" cy="40" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="105" cy="41" r="7" fill="url(#hamEarInner)"/>
+
+                    <path d="M47 57 C47 37, 61 29, 80 29 C99 29, 113 37, 113 57 C119 62, 119 75, 110 80 C99 85, 61 85, 50 80 C41 75, 41 62, 47 57 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="70" rx="23" ry="11.5" fill="url(#hamCream)"/>
+                    <ellipse cx="53" cy="67" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+                    <ellipse cx="107" cy="67" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+
+                    <!-- Closed Peaceful Eyelids -->
+                    <path d="M58 56 Q64 62 70 56" fill="none" stroke="#5C2D16" stroke-width="2.8" stroke-linecap="round"/>
+                    <path d="M90 56 Q96 62 102 56" fill="none" stroke="#5C2D16" stroke-width="2.8" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="63" rx="3.8" ry="2.6" fill="url(#hamNose)"/>
+                    <circle cx="80" cy="70" r="3" fill="#7F1D1D"/>
+
+                    <!-- Iridescent Dream Snot Bubble -->
+                    <g class="anim-h8-bubble">
+                        <circle cx="91" cy="67" r="9.5" fill="url(#hamBubble)"/>
+                        <ellipse cx="88" cy="64" rx="3" ry="1.6" transform="rotate(-30 88 64)" fill="#FFFFFF" opacity="0.9"/>
+                    </g>
+
+                    <!-- Tucked Cozy Paws -->
+                    <ellipse cx="64" cy="100" rx="9.5" ry="6.5" transform="rotate(16 64 100)" fill="url(#hamPaw)"/>
+                    <ellipse cx="96" cy="100" rx="9.5" ry="6.5" transform="rotate(-16 96 100)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 9. SHOCKED / MIND BLOWN ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Trembling Shockwave Lines -->
+                <g class="anim-h9-waves">
+                    <line x1="34" y1="22" x2="22" y2="14" stroke="#F59E0B" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="28" y1="38" x2="14" y2="36" stroke="#F59E0B" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="126" y1="22" x2="138" y2="14" stroke="#F59E0B" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="132" y1="38" x2="146" y2="36" stroke="#F59E0B" stroke-width="3" stroke-linecap="round"/>
+                    <line x1="80" y1="12" x2="80" y2="2" stroke="#EF4444" stroke-width="3.2" stroke-linecap="round"/>
+                </g>
+
+                <g class="anim-h9-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Startled Wide Eyes with Small Pupils -->
+                    <circle cx="63" cy="49" r="9.5" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+                    <circle cx="63" cy="49" r="3.4" fill="url(#hamEye)"/>
+                    <circle cx="61.8" cy="47.8" r="1.2" fill="#FFFFFF"/>
+
+                    <circle cx="97" cy="49" r="9.5" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+                    <circle cx="97" cy="49" r="3.4" fill="url(#hamEye)"/>
+                    <circle cx="95.8" cy="47.8" r="1.2" fill="#FFFFFF"/>
+
+                    <ellipse cx="80" cy="58" rx="3.8" ry="2.6" fill="url(#hamNose)"/>
+                    <!-- Tiny Jaw Drop O -->
+                    <ellipse cx="80" cy="68" rx="5.5" ry="7" fill="#7F1D1D"/>
+                    <ellipse cx="80" cy="72" rx="3.2" ry="2" fill="#FB7185"/>
+
+                    <!-- Paws Raised to Cheeks in Shock -->
+                    <ellipse cx="45" cy="72" rx="7.5" ry="10" transform="rotate(-14 45 72)" fill="url(#hamPaw)"/>
+                    <ellipse cx="115" cy="72" rx="7.5" ry="10" transform="rotate(14 115 72)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 10. RUNNING ON INVISIBLE WHEEL / ZOOMIES ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="82" cy="147" rx="40" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Motion Speed Lines Behind -->
+                <line class="anim-h10-streak1" x1="36" y1="68" x2="10" y2="68" stroke="#94A3B8" stroke-width="3" stroke-linecap="round"/>
+                <line class="anim-h10-streak2" x1="32" y1="92" x2="4" y2="92" stroke="#CBD5E1" stroke-width="3" stroke-linecap="round"/>
+                <line class="anim-h10-streak3" x1="38" y1="116" x2="12" y2="116" stroke="#94A3B8" stroke-width="3" stroke-linecap="round"/>
+
+                <g class="anim-h10-body">
+                    <!-- Fast Comical Feet Blur Wheel -->
+                    <g class="anim-h10-feet">
+                        <ellipse cx="80" cy="132" rx="18" ry="12" fill="#FFE0B5" opacity="0.65"/>
+                        <ellipse cx="68" cy="130" rx="10" ry="6" transform="rotate(-25 68 130)" fill="url(#hamPaw)"/>
+                        <ellipse cx="92" cy="134" rx="10" ry="6" transform="rotate(25 92 134)" fill="url(#hamPaw)"/>
+                        <ellipse cx="80" cy="123" rx="10" ry="6" fill="url(#hamPaw)"/>
+                    </g>
+
+                    <!-- Chubby Torso -->
+                    <path d="M46 102 C44 80, 60 70, 80 70 C100 70, 116 80, 114 102 C112 122, 100 130, 80 130 C60 130, 48 122, 46 102 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="84" cy="104" rx="22" ry="22" fill="url(#hamCream)"/>
+
+                    <!-- Pumping Arms -->
+                    <g class="anim-h10-arm-l">
+                        <ellipse cx="52" cy="94" rx="8" ry="11" fill="url(#hamPaw)"/>
+                    </g>
+                    <g class="anim-h10-arm-r">
+                        <ellipse cx="106" cy="94" rx="8" ry="11" fill="url(#hamPaw)"/>
+                    </g>
+
+                    <circle cx="56" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="56" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="108" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="108" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M48 52 C48 31, 63 23, 82 23 C101 23, 116 31, 116 52 C123 57, 123 71, 113 76 C102 81, 62 81, 51 76 C41 71, 41 57, 48 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="84" cy="66" rx="23" ry="12" fill="url(#hamCream)"/>
+                    <ellipse cx="56" cy="63" rx="6.5" ry="4" fill="url(#hamBlush)"/>
+                    <ellipse cx="112" cy="63" rx="6.5" ry="4" fill="url(#hamBlush)"/>
+
+                    <!-- Determined Zoomie Eyes -->
+                    <circle cx="69" cy="50" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="67" cy="47.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="99" cy="50" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="97" cy="47.5" r="2.4" fill="#FFFFFF"/>
+
+                    <ellipse cx="85" cy="58" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M77 65 Q85 71 93 65" fill="none" stroke="#5C2D16" stroke-width="2.4" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 11. SHY / BLUSHING COVER FACE ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <g class="anim-h11-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <g class="anim-ear-l">
+                        <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-r">
+                        <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Glowing Rosy Cheeks -->
+                    <ellipse class="anim-h11-blush-l" cx="50" cy="63" rx="8.5" ry="5" fill="url(#hamBlush)"/>
+                    <ellipse class="anim-h11-blush-r" cx="110" cy="63" rx="8.5" ry="5" fill="url(#hamBlush)"/>
+
+                    <!-- Peeking Shy Eyes -->
+                    <circle cx="65" cy="51" r="6.6" fill="url(#hamEye)"/>
+                    <circle cx="63" cy="48.5" r="2.3" fill="#FFFFFF"/>
+                    <circle cx="95" cy="51" r="6.6" fill="url(#hamEye)"/>
+                    <circle cx="93" cy="48.5" r="2.3" fill="#FFFFFF"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M75 66 Q80 69 85 66" fill="none" stroke="#5C2D16" stroke-width="2.2" stroke-linecap="round"/>
+
+                    <!-- Cute Rounded Mitten Paws Covering Face & Peeking -->
+                    <g class="anim-h11-paw-l">
+                        <ellipse cx="64" cy="64" rx="11" ry="14" transform="rotate(-14 64 64)" fill="url(#hamPaw)"/>
+                    </g>
+                    <g class="anim-h11-paw-r">
+                        <ellipse cx="96" cy="64" rx="11" ry="14" transform="rotate(14 96 64)" fill="url(#hamPaw)"/>
+                    </g>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 12. PARTY CELEBRATION ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Animated Confetti Pieces -->
+                <g class="anim-h12-conf1">
+                    <rect x="24" y="42" width="7" height="7" rx="1.5" fill="#38BDF8"/>
+                    <circle cx="38" cy="30" r="3.5" fill="#FACC15"/>
+                </g>
+                <g class="anim-h12-conf2">
+                    <rect x="128" y="40" width="7" height="7" rx="1.5" fill="#F472B6"/>
+                    <circle cx="118" cy="28" r="3.5" fill="#4ADE80"/>
+                </g>
+
+                <g class="anim-h12-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Cheering Paws -->
+                    <ellipse cx="42" cy="84" rx="8" ry="11" transform="rotate(-28 42 84)" fill="url(#hamPaw)"/>
+                    <ellipse cx="118" cy="84" rx="8" ry="11" transform="rotate(28 118 84)" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="36" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="37" r="7" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="36" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="37" r="7" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 54 C46 33, 61 25, 80 25 C99 25, 114 33, 114 54 C121 59, 121 73, 111 78 C100 83, 60 83, 49 78 C39 73, 39 59, 46 54 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="68" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- 3D Striped Party Hat -->
+                    <g transform="rotate(-10 80 24)">
+                        <path d="M67 27 L80 2 L93 27 Z" fill="url(#hamPartyHat)"/>
+                        <path d="M72 18 L88 18" stroke="#FDE047" stroke-width="2.6" stroke-linecap="round"/>
+                        <circle cx="80" cy="2" r="4.5" fill="#FACC15"/>
+                    </g>
+
+                    <!-- Happy Festive Eyes -->
+                    <path d="M58 52 Q64 46 70 52" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M90 52 Q96 46 102 52" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="60" rx="4" ry="2.8" fill="url(#hamNose)"/>
+
+                    <!-- Unrolling Party Horn -->
+                    <g class="anim-h12-horn">
+                        <path d="M84 68 L124 62 L124 74 Z" fill="#38BDF8"/>
+                        <line x1="96" y1="66" x2="96" y2="70" stroke="#FACC15" stroke-width="2.5"/>
+                        <line x1="110" y1="64" x2="110" y2="72" stroke="#F472B6" stroke-width="2.5"/>
+                    </g>
+                    <circle cx="83" cy="68" r="3.5" fill="#DB2777"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 13. THINKING / CURIOUS TILT ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Floating Animated Question Mark -->
+                <text class="anim-h13-qmark" x="120" y="38" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="26" fill="#F59E0B">?</text>
+
+                <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                <!-- Left Resting Paw -->
+                <path d="M47 92 C37 96, 35 110, 44 114 C51 117, 56 108, 53 97 Z" fill="url(#hamPaw)"/>
+
+                <!-- Curiously Tilting Head -->
+                <g class="anim-h13-head">
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Asymmetrical Curious Brows -->
+                    <path d="M56 42 Q63 40 70 42" fill="none" stroke="#78350F" stroke-width="2.4" stroke-linecap="round"/>
+                    <path d="M90 38 Q97 33 104 38" fill="none" stroke="#78350F" stroke-width="2.4" stroke-linecap="round"/>
+
+                    <!-- Eyes Glancing Upward in Thought -->
+                    <circle cx="64" cy="50" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="65.5" cy="47.5" r="2.3" fill="#FFFFFF"/>
+                    <circle cx="96" cy="50" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="97.5" cy="47.5" r="2.3" fill="#FFFFFF"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M74 66 Q80 64 86 67" fill="none" stroke="#5C2D16" stroke-width="2.3" stroke-linecap="round"/>
+                </g>
+
+                <!-- Right Paw Resting Thoughtfully on Chin -->
+                <g class="anim-h13-paw">
+                    <ellipse cx="94" cy="79" rx="9" ry="11" transform="rotate(-22 94 79)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 14. DIZZY / WOOZY ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Orbiting 3D Golden Stars Above Head -->
+                <g style="transform-origin: 80px 14px;">
+                    <path class="anim-h14-star1" d="M80 6 L82.2 11.8 L88 14 L82.2 16.2 L80 22 L77.8 16.2 L72 14 L77.8 11.8 Z" fill="url(#hamGoldStar)"/>
+                    <path class="anim-h14-star2" d="M80 6 L82.2 11.8 L88 14 L82.2 16.2 L80 22 L77.8 16.2 L72 14 L77.8 11.8 Z" fill="#38BDF8"/>
+                </g>
+
+                <g class="anim-h14-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <ellipse cx="46" cy="98" rx="8" ry="11" transform="rotate(20 46 98)" fill="url(#hamPaw)"/>
+                    <ellipse cx="114" cy="98" rx="8" ry="11" transform="rotate(-20 114 98)" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+
+                    <!-- Spiral Dizzy Eyes -->
+                    <path d="M64 51 C64 49, 66 49, 66 51 C66 54, 61 54, 61 51 C61 46, 69 46, 69 51 C69 57, 58 57, 58 51" fill="none" stroke="#1E293B" stroke-width="2.2" stroke-linecap="round"/>
+                    <path d="M96 51 C96 49, 98 49, 98 51 C98 54, 93 54, 93 51 C93 46, 101 46, 101 51 C101 57, 90 57, 90 51" fill="none" stroke="#1E293B" stroke-width="2.2" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <!-- Wobbly Dizzy Mouth -->
+                    <path d="M70 67 Q75 64 80 67 Q85 70 90 67" fill="none" stroke="#5C2D16" stroke-width="2.4" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 15. MUSIC VIBES / HEADPHONES ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <!-- Floating Musical Notes -->
+                <g class="anim-h15-note1">
+                    <circle cx="24" cy="46" r="4" fill="#14B8A6"/>
+                    <path d="M27.5 46 L27.5 32 L35 30 L35 35 L27.5 37" fill="#14B8A6"/>
+                </g>
+                <g class="anim-h15-note2">
+                    <circle cx="132" cy="44" r="4" fill="#F472B6"/>
+                    <path d="M135.5 44 L135.5 30 L143 28 L143 33 L135.5 35" fill="#F472B6"/>
+                </g>
+
+                <g class="anim-h15-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Vibing Paws -->
+                    <ellipse cx="48" cy="96" rx="8.5" ry="6.5" transform="rotate(-18 48 96)" fill="url(#hamPaw)"/>
+                    <ellipse cx="112" cy="96" rx="8.5" ry="6.5" transform="rotate(18 112 96)" fill="url(#hamPaw)"/>
+
+                    <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+                    <ellipse cx="53" cy="63" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+                    <ellipse cx="107" cy="63" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+
+                    <!-- Sleek 3D Pastel-Aqua Headphones -->
+                    <path d="M42 52 C42 22, 118 22, 118 52" fill="none" stroke="#0F766E" stroke-width="5.5" stroke-linecap="round"/>
+                    <path d="M42 52 C42 22, 118 22, 118 52" fill="none" stroke="#5EEAD4" stroke-width="2.5" stroke-linecap="round"/>
+                    <rect x="35" y="42" width="12" height="22" rx="6" fill="url(#hamAquaCup)"/>
+                    <rect x="113" y="42" width="12" height="22" rx="6" fill="url(#hamAquaCup)"/>
+
+                    <!-- Happy Vibing Eyes -->
+                    <path d="M58 51 Q64 45 70 51" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M90 51 Q96 45 102 51" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="59" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M72 65 Q80 72 88 65" fill="none" stroke="#5C2D16" stroke-width="2.5" stroke-linecap="round"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 16. THUMBS UP / CHEERFUL APPROVAL ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="36" ry="6" fill="url(#contactShadow)"/>
+
+                <g class="anim-h16-body">
+                    <path d="M44 106 C42 82, 58 72, 80 72 C102 72, 118 82, 116 106 C114 130, 102 140, 80 140 C58 140, 46 130, 44 106 Z" fill="url(#hamTorso)"/>
+                    <ellipse cx="80" cy="108" rx="25" ry="26" fill="url(#hamCream)"/>
+                    <ellipse cx="62" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+                    <ellipse cx="98" cy="138" rx="11" ry="7" fill="url(#hamPaw)"/>
+
+                    <!-- Left Resting Paw -->
+                    <path d="M47 92 C37 96, 35 110, 44 114 C51 117, 56 108, 53 97 Z" fill="url(#hamPaw)"/>
+
+                    <!-- Raised Rounded Thumbs-Up Mitten Paw -->
+                    <g class="anim-h16-thumb">
+                        <ellipse cx="122" cy="86" rx="10" ry="8.5" fill="url(#hamPaw)"/>
+                        <rect x="117" y="70" width="6.5" height="12" rx="3.2" fill="url(#hamPaw)"/>
+                    </g>
+
+                    <g class="anim-ear-l">
+                        <circle cx="54" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="54" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+                    <g class="anim-ear-r">
+                        <circle cx="106" cy="34" r="13" fill="url(#hamEarOuter)"/>
+                        <circle cx="106" cy="35" r="7.5" fill="url(#hamEarInner)"/>
+                    </g>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#hamHead)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12.5" fill="url(#hamCream)"/>
+                    <ellipse cx="52" cy="63" rx="7" ry="4.2" fill="url(#hamBlush)"/>
+                    <ellipse cx="108" cy="63" rx="7" ry="4.2" fill="url(#hamBlush)"/>
+
+                    <!-- Left Open Glossy Eye & Right Cheerful Wink -->
+                    <circle cx="64" cy="51" r="6.8" fill="url(#hamEye)"/>
+                    <circle cx="62" cy="48.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="66.2" cy="53" r="1.1" fill="#FFFFFF" opacity="0.85"/>
+
+                    <path d="M90 51 Q96 45 102 51" fill="none" stroke="#1E293B" stroke-width="3.2" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="59" rx="4.2" ry="3" fill="url(#hamNose)"/>
+                    <!-- Big Bright Smile -->
+                    <path d="M68 64 Q80 62 92 64 Q90 74 80 74 Q70 74 68 64 Z" fill="#7F1D1D"/>
+                    <path d="M73 72 Q80 67 87 72 Q83.5 74 80 74 Q76.5 74 73 72 Z" fill="#FB7185"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 17. BURROW PEEK (HEAD OUT OF A DIG) ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <!-- Grounded Soil Mound Shadow -->
+                <ellipse cx="80" cy="146" rx="58" ry="8" fill="url(#contactShadow)"/>
+
+                <!-- Back Rim of the 3D Dug-Out Soil Mound -->
+                <path d="M22 134 C28 112, 52 104, 80 104 C108 104, 132 112, 138 134 C124 144, 36 144, 22 134 Z" fill="url(#h17DirtMound)"/>
+                <!-- Deep Dark 3D Burrow Tunnel Opening -->
+                <ellipse cx="80" cy="121" rx="40" ry="13" fill="url(#h17BurrowPit)"/>
+
+                <!-- Scattered Flying Dirt Clods & Pebbles as Hamster Pops Out -->
+                <g class="anim-h17-dirt1">
+                    <circle cx="42" cy="96" r="4.5" fill="#7C4D2B"/>
+                    <circle cx="33" cy="103" r="2.8" fill="#A16207"/>
+                </g>
+                <g class="anim-h17-dirt2">
+                    <circle cx="118" cy="94" r="4.8" fill="#7C4D2B"/>
+                    <circle cx="127" cy="102" r="3" fill="#92400E"/>
+                </g>
+                <g class="anim-h17-dirt3">
+                    <ellipse cx="82" cy="84" rx="3.8" ry="2.6" fill="#5C3419"/>
+                </g>
+
+                <!-- Hamster Popping Head & Little Paws Up Out of the Burrow -->
+                <g clip-path="url(#h17BurrowClip)">
+                    <g class="anim-h17-pop">
+                        <!-- Upper Torso Rising from Tunnel -->
+                        <path d="M47 132 C47 102, 60 88, 80 88 C100 88, 113 102, 113 132 Z" fill="url(#h17ClayFur)"/>
+                        <ellipse cx="80" cy="116" rx="22" ry="18" fill="url(#hamCream)"/>
+
+                        <!-- Curious Looking Head -->
+                        <g class="anim-h17-look">
+                            <g class="anim-ear-l">
+                                <circle cx="53" cy="48" r="13.5" fill="url(#hamEarOuter)"/>
+                                <circle cx="53" cy="49" r="7.8" fill="url(#hamEarInner)"/>
+                            </g>
+                            <g class="anim-ear-r">
+                                <circle cx="107" cy="48" r="13.5" fill="url(#hamEarOuter)"/>
+                                <circle cx="107" cy="49" r="7.8" fill="url(#hamEarInner)"/>
+                            </g>
+
+                            <!-- Rich Velvet-Clay 3D Head -->
+                            <path d="M45 66 C45 45, 60 37, 80 37 C100 37, 115 45, 115 66 C122 71, 122 85, 112 90 C100 95, 60 95, 48 90 C38 85, 38 71, 45 66 Z" fill="url(#h17ClayFur)"/>
+                            <ellipse cx="80" cy="80" rx="25" ry="13" fill="url(#hamCream)"/>
+                            <ellipse cx="51" cy="77" rx="7.5" ry="4.4" fill="url(#hamBlush)"/>
+                            <ellipse cx="109" cy="77" rx="7.5" ry="4.4" fill="url(#hamBlush)"/>
+
+                            <!-- Twitching 3D Whiskers -->
+                            <g class="anim-h17-whisk-l">
+                                <line x1="56" y1="76" x2="36" y2="72" stroke="#78350F" stroke-width="1.8" stroke-linecap="round"/>
+                                <line x1="56" y1="80" x2="37" y2="82" stroke="#78350F" stroke-width="1.8" stroke-linecap="round"/>
+                            </g>
+                            <g class="anim-h17-whisk-r">
+                                <line x1="104" y1="76" x2="124" y2="72" stroke="#78350F" stroke-width="1.8" stroke-linecap="round"/>
+                                <line x1="104" y1="80" x2="123" y2="82" stroke="#78350F" stroke-width="1.8" stroke-linecap="round"/>
+                            </g>
+
+                            <!-- Curious Sparkle Eyes -->
+                            <circle cx="64" cy="65" r="7.2" fill="url(#hamEye)"/>
+                            <circle cx="61.8" cy="62.2" r="2.6" fill="#FFFFFF"/>
+                            <circle cx="66.4" cy="67" r="1.2" fill="#FFFFFF" opacity="0.9"/>
+
+                            <circle cx="96" cy="65" r="7.2" fill="url(#hamEye)"/>
+                            <circle cx="93.8" cy="62.2" r="2.6" fill="#FFFFFF"/>
+                            <circle cx="98.4" cy="67" r="1.2" fill="#FFFFFF" opacity="0.9"/>
+
+                            <!-- Pink Button Nose & Curious 'o' Mouth -->
+                            <ellipse cx="80" cy="73" rx="4.4" ry="3.1" fill="url(#hamNose)"/>
+                            <ellipse cx="78.8" cy="72" rx="1.4" ry="0.8" fill="#FFFFFF" opacity="0.9"/>
+                            <path d="M73 79 Q76.5 83 80 79.5 Q83.5 83 87 79" fill="none" stroke="#5C2D16" stroke-width="2.2" stroke-linecap="round"/>
+                        </g>
+                    </g>
+                </g>
+
+                <!-- Front 3D Dirt Mound Lip Overlapping Bottom + Little Paws Resting on Dirt Edge -->
+                <path d="M18 134 C26 121, 52 125, 80 125 C108 125, 134 121, 142 134 C136 146, 24 146, 18 134 Z" fill="url(#h17DirtMound)"/>
+                <!-- Textured Pebbles on Front Dirt Rim -->
+                <ellipse cx="44" cy="135" rx="5" ry="2.8" fill="#4A2B14"/>
+                <ellipse cx="114" cy="136" rx="5.5" ry="3" fill="#4A2B14"/>
+                <circle cx="82" cy="138" r="2.6" fill="#9A6B46"/>
+                <!-- Little Rounded Mitten Paws Gripping the Burrow Rim -->
+                <ellipse cx="58" cy="123" rx="9.5" ry="6.2" transform="rotate(-8 58 123)" fill="url(#hamPaw)"/>
+                <ellipse cx="102" cy="123" rx="9.5" ry="6.2" transform="rotate(8 102 123)" fill="url(#hamPaw)"/>
+            </svg>
+        </div>
+
+        <!-- ==================== 18. COZY RAMEN / NOODLE SLURP ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="42" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Rising Cozy Ramen Steam Wisps -->
+                <path class="anim-h18-steam1" d="M44 92 Q38 82 44 72 Q50 62 44 52" fill="none" stroke="#CBD5E1" stroke-width="2.8" stroke-linecap="round"/>
+                <path class="anim-h18-steam2" d="M118 90 Q124 80 118 70 Q112 60 118 50" fill="none" stroke="#CBD5E1" stroke-width="2.8" stroke-linecap="round"/>
+
+                <!-- Hamster Sitting Behind Ramen Bowl -->
+                <g class="anim-h18-head">
+                    <circle cx="54" cy="33" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="34" r="7.2" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="33" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="34" r="7.2" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 51 C46 30, 61 22, 80 22 C99 22, 114 30, 114 51 C121 56, 121 70, 111 75 C100 80, 60 80, 49 75 C39 70, 39 56, 46 51 Z" fill="url(#h17ClayFur)"/>
+                    <ellipse cx="80" cy="65" rx="24" ry="12.5" fill="url(#hamCream)"/>
+                    <ellipse cx="52" cy="62" rx="7.5" ry="4.4" fill="url(#hamBlush)"/>
+                    <ellipse cx="108" cy="62" rx="7.5" ry="4.4" fill="url(#hamBlush)"/>
+
+                    <!-- Japanese Festival Hachimaki Headband -->
+                    <path d="M46 39 Q80 34 114 39 L114 45 Q80 40 46 45 Z" fill="#FFFFFF"/>
+                    <circle cx="80" cy="39.5" r="4" fill="#EF4444"/>
+
+                    <!-- Blissful Slurping Eyes -->
+                    <path d="M58 51 Q64 45 70 51" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M90 51 Q96 45 102 51" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+
+                    <ellipse cx="80" cy="58" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <circle cx="80" cy="66" r="4.5" fill="#7F1D1D"/>
+                </g>
+
+                <!-- Left Paw Holding Bowl Rim -->
+                <ellipse cx="44" cy="96" rx="8.5" ry="6.5" transform="rotate(-16 44 96)" fill="url(#hamPaw)"/>
+
+                <!-- Glossy 3D Ceramic Ramen Bowl -->
+                <ellipse cx="80" cy="96" rx="42" ry="11" fill="url(#h18Broth)"/>
+                <!-- Narutomaki Fish Cake & Green Onion Garnish -->
+                <circle cx="62" cy="95" r="6" fill="#FFFFFF"/>
+                <path d="M60 95 C60 93, 64 93, 64 95 C64 97, 59 97, 59 94" fill="none" stroke="#F43F5E" stroke-width="1.6" stroke-linecap="round"/>
+                <circle cx="98" cy="96" r="3" fill="#22C55E"/>
+                <circle cx="103" cy="94" r="2.5" fill="#4ADE80"/>
+
+                <!-- Lifting Golden Ramen Noodles -->
+                <g class="anim-h18-noodles">
+                    <path d="M75 66 Q73 82 75 96 M80 66 Q82 82 80 96 M85 66 Q83 82 85 96" fill="none" stroke="#FDE047" stroke-width="3.2" stroke-linecap="round"/>
+                </g>
+
+                <!-- Wooden Chopsticks & Right Paw Lifting Noodles -->
+                <g class="anim-h18-sticks">
+                    <line x1="68" y1="77" x2="126" y2="66" stroke="#92400E" stroke-width="2.8" stroke-linecap="round"/>
+                    <line x1="68" y1="81" x2="126" y2="73" stroke="#B45309" stroke-width="2.8" stroke-linecap="round"/>
+                    <ellipse cx="110" cy="76" rx="9" ry="7" transform="rotate(-14 110 76)" fill="url(#hamPaw)"/>
+                </g>
+
+                <!-- Bowl Exterior Body -->
+                <path d="M38 96 C38 126, 54 139, 80 139 C106 139, 122 126, 122 96 C106 105, 54 105, 38 96 Z" fill="url(#h18CeramicBowl)"/>
+                <path d="M62 138 L98 138 L94 143 L66 143 Z" fill="#7C2D12"/>
+                <path d="M48 112 Q80 120 112 112" fill="none" stroke="#FDE047" stroke-width="2.4" stroke-linecap="round" opacity="0.85"/>
+            </svg>
+        </div>
+
+        <!-- ==================== 19. DJ VINYL TURNTABLE DROP ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse cx="80" cy="147" rx="48" ry="6.5" fill="url(#contactShadow)"/>
+
+                <!-- Bouncing Neon Equalizer Bars -->
+                <rect class="anim-h19-eq1" x="21" y="42" width="4.5" height="18" rx="2.2" fill="#22D3EE"/>
+                <rect class="anim-h19-eq2" x="28" y="38" width="4.5" height="22" rx="2.2" fill="#F472B6"/>
+                <rect class="anim-h19-eq3" x="127" y="40" width="4.5" height="20" rx="2.2" fill="#A855F7"/>
+                <rect class="anim-h19-eq4" x="134" y="44" width="4.5" height="16" rx="2.2" fill="#22D3EE"/>
+
+                <!-- Vibing DJ Hamster -->
+                <g class="anim-h19-body">
+                    <path d="M48 102 C46 82, 60 72, 80 72 C100 72, 114 82, 112 102 Z" fill="url(#h17ClayFur)"/>
+                    <ellipse cx="80" cy="96" rx="22" ry="18" fill="url(#hamCream)"/>
+
+                    <circle cx="54" cy="34" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="54" cy="35" r="7.2" fill="url(#hamEarInner)"/>
+                    <circle cx="106" cy="34" r="12.5" fill="url(#hamEarOuter)"/>
+                    <circle cx="106" cy="35" r="7.2" fill="url(#hamEarInner)"/>
+
+                    <path d="M46 52 C46 31, 61 23, 80 23 C99 23, 114 31, 114 52 C121 57, 121 71, 111 76 C100 81, 60 81, 49 76 C39 71, 39 57, 46 52 Z" fill="url(#h17ClayFur)"/>
+                    <ellipse cx="80" cy="66" rx="24" ry="12" fill="url(#hamCream)"/>
+
+                    <!-- Neon Cyber DJ Visor -->
+                    <rect x="46" y="42" width="68" height="16" rx="8" fill="url(#h19NeonVisor)" stroke="#0F172A" stroke-width="2"/>
+                    <line x1="54" y1="47" x2="72" y2="47" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" opacity="0.85"/>
+
+                    <!-- Studio DJ Headphones -->
+                    <path d="M41 52 C41 20, 119 20, 119 52" fill="none" stroke="#1E293B" stroke-width="5.5" stroke-linecap="round"/>
+                    <rect x="34" y="41" width="12" height="22" rx="6" fill="#F43F5E"/>
+                    <rect x="114" y="41" width="12" height="22" rx="6" fill="#F43F5E"/>
+
+                    <ellipse cx="80" cy="60" rx="4" ry="2.8" fill="url(#hamNose)"/>
+                    <path d="M71 66 Q80 73 89 66" fill="none" stroke="#5C2D16" stroke-width="2.5" stroke-linecap="round"/>
+                </g>
+
+                <!-- 3D DJ Turntable Deck -->
+                <rect x="26" y="104" width="108" height="36" rx="10" fill="url(#h19TurntableDeck)" stroke="#64748B" stroke-width="1.5"/>
+                <!-- Spinning 3D Vinyl Record -->
+                <g class="anim-h19-disc">
+                    <circle cx="80" cy="122" r="24" fill="url(#h19VinylDisc)"/>
+                    <circle cx="80" cy="122" r="17" fill="none" stroke="#475569" stroke-width="0.9" stroke-dasharray="14 8"/>
+                    <circle cx="80" cy="122" r="8" fill="#F43F5E"/>
+                    <circle cx="80" cy="122" r="2.2" fill="#FFFFFF"/>
+                </g>
+                <!-- Tonearm & Volume Sliders -->
+                <line x1="120" y1="110" x2="102" y2="124" stroke="#334155" stroke-width="2.6" stroke-linecap="round"/>
+                <circle cx="120" cy="110" r="3.5" fill="#0F172A"/>
+                <rect x="34" y="112" width="10" height="4" rx="2" fill="#22D3EE"/>
+                <rect x="34" y="122" width="10" height="4" rx="2" fill="#F472B6"/>
+
+                <!-- Left Paw on Deck & Right Scratching Paw -->
+                <ellipse cx="48" cy="104" rx="8.5" ry="6" fill="url(#hamPaw)"/>
+                <g class="anim-h19-scratch">
+                    <ellipse cx="98" cy="112" rx="9" ry="6.5" transform="rotate(-18 98 112)" fill="url(#hamPaw)"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- ==================== 20. ASTRONAUT ZERO-G FLOAT ==================== -->
+        <div class="sticker-vinyl">
+            <svg viewBox="0 0 160 160" class="w-full h-full overflow-visible">
+                <ellipse class="anim-h20-shadow" cx="80" cy="149" rx="34" ry="5.5" fill="url(#contactShadow)"/>
+
+                <!-- Twinkling Zero-G Stars -->
+                <path class="anim-h20-star1" d="M24 24 L26.2 29.8 L32 32 L26.2 34.2 L24 40 L21.8 34.2 L16 32 L21.8 29.8 Z" fill="url(#hamGoldStar)"/>
+                <path class="anim-h20-star2" d="M136 30 L138.2 35.8 L144 38 L138.2 40.2 L136 46 L133.8 40.2 L128 38 L133.8 35.8 Z" fill="#38BDF8"/>
+                <path class="anim-h20-star3" d="M132 112 L133.8 116.2 L138 118 L133.8 119.8 L132 124 L130.2 119.8 L126 118 L130.2 116.2 Z" fill="url(#hamGoldStar)"/>
+
+                <!-- Weightless Floating Astronaut Hamster -->
+                <g class="anim-h20-float">
+                    <!-- Mini Jetpack Thruster & Puffs -->
+                    <rect x="40" y="84" width="14" height="24" rx="5" fill="#64748B"/>
+                    <circle class="anim-h20-puff1" cx="42" cy="108" r="5" fill="#E0F2FE"/>
+                    <circle class="anim-h20-puff2" cx="42" cy="108" r="4" fill="#BAE6FD"/>
+
+                    <!-- 3D White Space Suit Torso & Floating Limbs -->
+                    <path d="M48 106 C46 84, 60 76, 80 76 C100 76, 114 84, 112 106 C110 126, 98 134, 80 134 C62 134, 50 126, 48 106 Z" fill="url(#h20SpaceSuit)"/>
+                    <!-- Chest Control Pack -->
+                    <rect x="69" y="92" width="22" height="16" rx="4" fill="#CBD5E1" stroke="#94A3B8" stroke-width="1"/>
+                    <circle cx="75" cy="100" r="2.5" fill="#EF4444"/>
+                    <circle cx="85" cy="100" r="2.5" fill="#22C55E"/>
+
+                    <!-- Floating Space Boots -->
+                    <ellipse cx="62" cy="135" rx="10" ry="6.5" transform="rotate(-14 62 135)" fill="#64748B"/>
+                    <ellipse cx="98" cy="134" rx="10" ry="6.5" transform="rotate(18 98 134)" fill="#64748B"/>
+
+                    <!-- Floating Space Gloves -->
+                    <ellipse cx="42" cy="92" rx="8" ry="6.5" transform="rotate(-32 42 92)" fill="url(#h20SpaceSuit)"/>
+                    <ellipse cx="118" cy="88" rx="8" ry="6.5" transform="rotate(28 118 88)" fill="url(#h20SpaceSuit)"/>
+
+                    <!-- Hamster Head Inside Helmet -->
+                    <circle cx="57" cy="36" r="11" fill="url(#hamEarOuter)"/>
+                    <circle cx="57" cy="37" r="6.2" fill="url(#hamEarInner)"/>
+                    <circle cx="103" cy="36" r="11" fill="url(#hamEarOuter)"/>
+                    <circle cx="103" cy="37" r="6.2" fill="url(#hamEarInner)"/>
+
+                    <path d="M50 52 C50 34, 63 27, 80 27 C97 27, 110 34, 110 52 C116 56, 116 69, 107 73 C97 78, 63 78, 53 73 C44 69, 44 56, 50 52 Z" fill="url(#h17ClayFur)"/>
+                    <ellipse cx="80" cy="64" rx="21" ry="11" fill="url(#hamCream)"/>
+                    <ellipse cx="55" cy="62" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+                    <ellipse cx="105" cy="62" rx="6.5" ry="3.8" fill="url(#hamBlush)"/>
+
+                    <!-- Wonder-Struck Starry Eyes -->
+                    <circle cx="65" cy="51" r="6.6" fill="url(#hamEye)"/>
+                    <circle cx="62.8" cy="48.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="67.2" cy="53" r="1.1" fill="#FFFFFF"/>
+
+                    <circle cx="95" cy="51" r="6.6" fill="url(#hamEye)"/>
+                    <circle cx="92.8" cy="48.5" r="2.4" fill="#FFFFFF"/>
+                    <circle cx="97.2" cy="53" r="1.1" fill="#FFFFFF"/>
+
+                    <ellipse cx="80" cy="58" rx="3.8" ry="2.6" fill="url(#hamNose)"/>
+                    <ellipse cx="80" cy="65" rx="3.8" ry="4.5" fill="#7F1D1D"/>
+
+                    <!-- Metallic Helmet Collar Ring -->
+                    <ellipse cx="80" cy="79" rx="31" ry="6.5" fill="#94A3B8" stroke="#64748B" stroke-width="1.5"/>
+
+                    <!-- Crystal-Clear Glossy 3D Glass Bubble Space Helmet -->
+                    <circle cx="80" cy="52" r="35" fill="url(#h20GlassDome)" stroke="#BAE6FD" stroke-width="1.8"/>
+                    <!-- Specular Glass Crescent Reflection -->
+                    <path d="M56 32 A28 28 0 0 1 88 24" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" opacity="0.88"/>
+                    <circle cx="52" cy="40" r="2.4" fill="#FFFFFF" opacity="0.85"/>
+                </g>
+            </svg>
+        </div>
+
+    </main>
+
+</body>
+</html>

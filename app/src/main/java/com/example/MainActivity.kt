@@ -335,7 +335,15 @@ fun UChatAppRoot(
         }
     }
 
-    if (appLockEnabled && appLockLocked) {
+    val pendingIntentForCall by pendingIntentFlow.collectAsStateWithLifecycle()
+    val hasIncomingOrOngoingCallIntent = remember(pendingIntentForCall, UChatAppVisibility.activeCallId) {
+        pendingIntentForCall?.hasExtra(NotificationHelper.EXTRA_CALL_ID) == true ||
+            pendingIntentForCall?.hasExtra(NotificationHelper.EXTRA_ACCEPT_CALL_ID) == true ||
+            pendingIntentForCall?.getBooleanExtra(NotificationHelper.EXTRA_REOPEN_CALL, false) == true ||
+            !UChatAppVisibility.activeCallId.isNullOrBlank()
+    }
+
+    if (appLockEnabled && appLockLocked && !hasIncomingOrOngoingCallIntent) {
         UChatTheme {
             AppLockScreen(
                 mode = AppLockMode.UNLOCK,
@@ -706,6 +714,27 @@ private fun AuthenticatedUChatApp(
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         UChatRealtimeService.start(context)
+        com.example.service.UChatCallWatchdogJobService.scheduleWatchdog(context)
+        // Prompt once for battery optimization exemption so incoming calls arrive when app is closed
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val prefs = context.getSharedPreferences("uchat_bg_call_prefs", Context.MODE_PRIVATE)
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                if (pm != null &&
+                    !pm.isIgnoringBatteryOptimizations(context.packageName) &&
+                    !prefs.getBoolean("prompted_battery_opt_v1", false)
+                ) {
+                    prefs.edit().putBoolean("prompted_battery_opt_v1", true).apply()
+                    val optIntent = Intent(
+                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(optIntent)
+                }
+            }
+        }
         viewModel.checkForAppUpdate(silent = true)
     }
 
@@ -908,6 +937,7 @@ private fun AuthenticatedUChatApp(
         accentHex = settings.accentHex,
         fontScale = settings.fontScale.toFloat()
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         when (val pState = myProfileState) {
             is UiState.Loading -> {
                 Box(
@@ -1406,58 +1436,59 @@ private fun AuthenticatedUChatApp(
                                 }
                             )
                         }
-
-                        // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay (stays mounted when minimized!)
-                        if (activeCall != null) {
-                            val candidatesFlow = remember(activeCall.id) {
-                                viewModel.observeCallCandidates(activeCall.id)
-                            }
-                            ActiveCallOverlay(
-                                call = activeCall,
-                                myUid = currentUserId,
-                                peerDisplayName = liveCallPeerName,
-                                peerAvatarBase64 = liveCallPeerAvatar,
-                                customRingtoneUri = settings.ringtoneUri,
-                                soundEnabled = settings.soundEnabled,
-                                candidatesFlow = candidatesFlow,
-                                autoAcceptIncoming = pendingAutoAcceptCallId == activeCall.id,
-                                minimized = isCallMinimized,
-                                onMinimize = { isCallMinimized = true },
-                                onCallStatusSnapshot = { sec, connected, incomingRinging ->
-                                    ongoingCallElapsedSec = sec
-                                    ongoingCallConnected = connected
-                                    ongoingCallIncomingRinging = incomingRinging
-                                },
-                                onPublishOffer = { offerSdp ->
-                                    viewModel.publishSdpOffer(activeCall.id, offerSdp)
-                                },
-                                onAcceptWithAnswer = { answerSdp ->
-                                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                                    viewModel.acceptCall(activeCall, answerSdp)
-                                },
-                                onMarkConnected = {
-                                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                                    viewModel.markCallConnected(activeCall.id)
-                                },
-                                onSendIceCandidate = { sdp, sdpMid, sdpMLineIndex ->
-                                    viewModel.sendIceCandidate(activeCall, sdp, sdpMid, sdpMLineIndex)
-                                },
-                                onReject = {
-                                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                                    NotificationHelper.cancelOngoingCallNotification(context)
-                                    viewModel.finishCall(activeCall.id, "rejected", 0L)
-                                },
-                                onEnd = { dur ->
-                                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                                    NotificationHelper.cancelOngoingCallNotification(context)
-                                    val terminal = if (activeCall.status == "ringing") "cancelled" else "ended"
-                                    viewModel.finishCall(activeCall.id, terminal, dur)
-                                }
-                            )
-                        }
                     }
                 }
             }
+        }
+
+        // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay (renders immediately even on cold start!)
+        if (activeCall != null) {
+            val candidatesFlow = remember(activeCall.id) {
+                viewModel.observeCallCandidates(activeCall.id)
+            }
+            ActiveCallOverlay(
+                call = activeCall,
+                myUid = currentUserId,
+                peerDisplayName = liveCallPeerName,
+                peerAvatarBase64 = liveCallPeerAvatar,
+                customRingtoneUri = settings.ringtoneUri,
+                soundEnabled = settings.soundEnabled,
+                candidatesFlow = candidatesFlow,
+                autoAcceptIncoming = pendingAutoAcceptCallId == activeCall.id,
+                minimized = isCallMinimized,
+                onMinimize = { isCallMinimized = true },
+                onCallStatusSnapshot = { sec, connected, incomingRinging ->
+                    ongoingCallElapsedSec = sec
+                    ongoingCallConnected = connected
+                    ongoingCallIncomingRinging = incomingRinging
+                },
+                onPublishOffer = { offerSdp ->
+                    viewModel.publishSdpOffer(activeCall.id, offerSdp)
+                },
+                onAcceptWithAnswer = { answerSdp ->
+                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    viewModel.acceptCall(activeCall, answerSdp)
+                },
+                onMarkConnected = {
+                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    viewModel.markCallConnected(activeCall.id)
+                },
+                onSendIceCandidate = { sdp, sdpMid, sdpMLineIndex ->
+                    viewModel.sendIceCandidate(activeCall, sdp, sdpMid, sdpMLineIndex)
+                },
+                onReject = {
+                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelOngoingCallNotification(context)
+                    viewModel.finishCall(activeCall.id, "rejected", 0L)
+                },
+                onEnd = { dur ->
+                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelOngoingCallNotification(context)
+                    val terminal = if (activeCall.status == "ringing") "cancelled" else "ended"
+                    viewModel.finishCall(activeCall.id, terminal, dur)
+                }
+            )
+        }
         }
     }
 }

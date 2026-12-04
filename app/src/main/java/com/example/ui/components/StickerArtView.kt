@@ -59,6 +59,13 @@ fun StickerArtwork(
                 modifier = modifier
             )
         }
+        is ChatSticker.AnimatedHamsterSticker -> {
+            AnimatedHamsterStickerView(
+                variant = sticker.variant,
+                label = sticker.label,
+                modifier = modifier
+            )
+        }
     }
 }
 

@@ -193,7 +193,9 @@ fun StickerKeyboardTray(
 
             // Main Grid Content
             if (activeTab == TrayTab.STICKERS) {
-                val gridColumns = if (activeStickerPack.id == UChatStickerPack.PACK_ANIMATED_TURTLE) 3 else 4
+                val isAnimatedPack = activeStickerPack.id == UChatStickerPack.PACK_ANIMATED_TURTLE ||
+                    activeStickerPack.id == UChatStickerPack.PACK_ANIMATED_HAMSTER
+                val gridColumns = if (isAnimatedPack) 3 else 4
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(gridColumns),
                     modifier = Modifier
