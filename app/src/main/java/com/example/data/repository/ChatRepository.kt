@@ -166,10 +166,146 @@ class ChatRepository(
     }
 
     /**
+     * Permanently deletes all conversations, messages, and chat preferences across all accounts
+     * (including @UChat Admin and Service Notification) from both Supabase and local Room / disk cache.
+     */
+    suspend fun purgeAllConversationsEverywhere(userId: String = ""): Int = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        runCatching {
+            messageDao.deleteAllMessages()
+            conversationDao.deleteAllConversations()
+            cache?.clearAllConversationsAndMessagesCache()
+        }
+
+        runCatching {
+            supabase.restRpc("uchat_admin_delete_all_conversations", JSONObject())
+        }
+
+        val convIds = mutableSetOf<String>()
+        runCatching {
+            val allRows = supabase.restGet(
+                table = "conversations",
+                queryParams = listOf("select" to "id", "limit" to "500")
+            )
+            for (i in 0 until allRows.length()) {
+                val cid = allRows.getJSONObject(i).optString("id", "")
+                if (cid.isNotBlank()) convIds.add(cid)
+            }
+        }
+        if (userId.isNotBlank()) {
+            runCatching {
+                val myRows = supabase.restGet(
+                    table = "conversations",
+                    queryParams = listOf(
+                        "select" to "id",
+                        "member_uids" to "cs.{\"$userId\"}",
+                        "limit" to "500"
+                    )
+                )
+                for (i in 0 until myRows.length()) {
+                    val cid = myRows.getJSONObject(i).optString("id", "")
+                    if (cid.isNotBlank()) convIds.add(cid)
+                }
+            }
+        }
+
+        // 1. Delete all messages (bulk + by user/service notification + by conversation ID)
+        runCatching {
+            supabase.restDelete("messages", listOf("conversation_id" to "neq.__none__"))
+        }
+        if (userId.isNotBlank()) {
+            runCatching {
+                supabase.restDelete("messages", listOf("member_uids" to "cs.{\"$userId\"}"))
+            }
+            runCatching {
+                supabase.restDelete("messages", listOf("sender_id" to "eq.$userId"))
+            }
+        }
+        runCatching {
+            supabase.restDelete(
+                "messages",
+                listOf("member_uids" to "cs.{\"${UserProfile.SERVICE_NOTIFICATION_UID}\"}")
+            )
+        }
+        runCatching {
+            supabase.restDelete(
+                "messages",
+                listOf("sender_id" to "eq.${UserProfile.SERVICE_NOTIFICATION_UID}")
+            )
+        }
+        for (cid in convIds) {
+            runCatching {
+                supabase.restDelete("messages", listOf("conversation_id" to "eq.$cid"))
+            }
+        }
+
+        // 2. Delete all chat_prefs
+        runCatching {
+            supabase.restDelete("chat_prefs", listOf("conversation_id" to "neq.__none__"))
+        }
+        if (userId.isNotBlank()) {
+            runCatching {
+                supabase.restDelete("chat_prefs", listOf("owner_id" to "eq.$userId"))
+            }
+        }
+        for (cid in convIds) {
+            runCatching {
+                supabase.restDelete("chat_prefs", listOf("conversation_id" to "eq.$cid"))
+            }
+        }
+
+        // 3. Delete all conversations (bulk + by user/service notification + by ID)
+        runCatching {
+            supabase.restDelete("conversations", listOf("id" to "neq.__none__"))
+        }
+        if (userId.isNotBlank()) {
+            runCatching {
+                supabase.restDelete("conversations", listOf("member_uids" to "cs.{\"$userId\"}"))
+            }
+            runCatching {
+                supabase.restDelete("conversations", listOf("created_by" to "eq.$userId"))
+            }
+        }
+        runCatching {
+            supabase.restDelete(
+                "conversations",
+                listOf("member_uids" to "cs.{\"${UserProfile.SERVICE_NOTIFICATION_UID}\"}")
+            )
+        }
+        for (cid in convIds) {
+            runCatching {
+                supabase.restDelete("conversations", listOf("id" to "eq.$cid"))
+                deletedCount++
+            }
+        }
+
+        runCatching {
+            messageDao.deleteAllMessages()
+            conversationDao.deleteAllConversations()
+            cache?.clearAllConversationsAndMessagesCache()
+        }
+        deletedCount
+    }
+
+    private suspend fun ensureOneTimeGlobalConversationPurge(userId: String) {
+        val prefs = seenTimerPrefs() ?: return
+        val globalKey = "uchat_global_conv_wipe_v3"
+        val userKey = "uchat_global_conv_wipe_v3_$userId"
+        if (!prefs.getBoolean(globalKey, false) || !prefs.getBoolean(userKey, false)) {
+            purgeAllConversationsEverywhere(userId)
+            prefs.edit()
+                .putBoolean(globalKey, true)
+                .putBoolean(userKey, true)
+                .apply()
+        }
+    }
+
+    /**
      * Local-first conversation stream backed by Room SQLite with background Supabase Realtime sync.
      * Works seamlessly offline and instantaneously on startup.
      */
     fun observeConversations(userId: String): Flow<List<Conversation>> = channelFlow {
+        ensureOneTimeGlobalConversationPurge(userId)
         ensureLegacyCacheMigrated(userId)
 
         val localJob = launch(Dispatchers.IO) {
@@ -193,10 +329,25 @@ class ChatRepository(
                     )
                     List(rows.length()) { idx -> parseConversation(rows.getJSONObject(idx)) }
                 }.collect { remoteConversations ->
+                    val remoteIds = remoteConversations.map { it.id }.toSet()
+                    val pendingConvIds = runCatching {
+                        messageDao.getPendingOrFailedMessages(userId).map { it.conversationId }.toSet()
+                    }.getOrDefault(emptySet())
+                    val localExisting = conversationDao.getConversationsSync(userId)
+                    for (localConv in localExisting) {
+                        if (localConv.id !in remoteIds && localConv.id !in pendingConvIds) {
+                            conversationDao.deleteById(userId, localConv.id)
+                            messageDao.deleteByConversation(userId, localConv.id)
+                        }
+                    }
+
                     val merged = remoteConversations.map { remote ->
                         val local = conversationDao.getById(userId, remote.id)
                         val remoteEntity = remote.toEntity(userId)
-                        if (local != null && local.lastMessageAtMs > remoteEntity.lastMessageAtMs) {
+                        if (local != null &&
+                            local.lastMessageAtMs > remoteEntity.lastMessageAtMs &&
+                            local.lastMessageText != "This message was deleted"
+                        ) {
                             remoteEntity.copy(
                                 lastMessageText = local.lastMessageText,
                                 lastMessageType = local.lastMessageType,
@@ -210,6 +361,7 @@ class ChatRepository(
                     if (merged.isNotEmpty()) {
                         conversationDao.upsertAll(merged)
                     }
+                    cache?.putConversations(userId, remoteConversations)
                     flushPendingMessages(userId)
                 }
             } catch (ce: CancellationException) {
@@ -311,7 +463,11 @@ class ChatRepository(
 
         val localJob = launch(Dispatchers.IO) {
             messageDao.observeRecentMessages(userId, conversationId, limit)
-                .map { entities -> entities.map { it.toModel() } }
+                .map { entities ->
+                    entities
+                        .filter { !it.deleted && it.text != "This message was deleted" }
+                        .map { it.toModel() }
+                }
                 .collectLatest { send(it) }
         }
 
@@ -340,6 +496,11 @@ class ChatRepository(
                         val toUpsert = mutableListOf<MessageEntity>()
                         for (rawMsg in remoteMessages) {
                             if (rawMsg.id.isBlank()) continue
+                            if (rawMsg.deleted || rawMsg.text == "This message was deleted") {
+                                messageDao.deleteByIdAllOwners(rawMsg.id)
+                                clearSeenAtMs(rawMsg.id)
+                                continue
+                            }
                             val existing = messageDao.getById(userId, rawMsg.id)
 
                             // Decrypt E2EE text & reply preview transparently before persisting to local Room
@@ -349,6 +510,11 @@ class ChatRepository(
                                     ?: "🔒 Encrypted message"
                             } else {
                                 rawMsg.text
+                            }
+                            if (decryptedText == "This message was deleted") {
+                                messageDao.deleteByIdAllOwners(rawMsg.id)
+                                clearSeenAtMs(rawMsg.id)
+                                continue
                             }
                             val decryptedReply = if (E2eeCryptoManager.isEncryptedText(rawMsg.replyToText)) {
                                 convE2eeKey?.let { E2eeCryptoManager.decryptText(rawMsg.replyToText.orEmpty(), it) }
@@ -755,6 +921,9 @@ class ChatRepository(
         forwarded: Boolean = false
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (conversation.isReadOnlyProtectedPeer(uid)) {
+            return Result.failure(IllegalAccessException("You cannot send messages to this account."))
+        }
         val cleanText = text.trim().take(4000)
         if (AttachmentPolicy.isBlockedVideoType(messageType = messageType, fileName = mediaName)) {
             return Result.failure(IllegalArgumentException(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE))
@@ -1099,9 +1268,11 @@ class ChatRepository(
             val uid = requireUserId()
             val nowMs = System.currentTimeMillis()
             val existing = messageDao.getById(uid, messageId)
-            messageDao.markSoftDeleted(uid, messageId, nowMs)
-            val body = JSONObject().apply {
-                put("text", "This message was deleted")
+            messageDao.deleteByIdAllOwners(messageId)
+            clearSeenAtMs(messageId)
+
+            val patchBody = JSONObject().apply {
+                put("text", "")
                 put("deleted", true)
                 put("media_url", JSONObject.NULL)
                 put("updated_at", nowIso(nowMs))
@@ -1110,11 +1281,58 @@ class ChatRepository(
                 supabase.restPatch(
                     "messages",
                     listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId"),
-                    body
+                    patchBody
+                )
+            }
+            runCatching {
+                supabase.restDelete(
+                    "messages",
+                    listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId")
                 )
             }
             if (existing?.remoteMediaUrl?.startsWith("http") == true) {
                 runCatching { supabase.deleteStorageObjectByPublicUrl(existing.remoteMediaUrl) }
+            }
+
+            // Update conversation preview to the latest remaining message so there is no clue of deletion
+            val prevMsg = messageDao.getMessagesForConversationSync(uid, conversationId)
+                .lastOrNull { !it.deleted && it.id != messageId && it.text != "This message was deleted" }
+            val convEntity = conversationDao.getById(uid, conversationId)
+            val newLastText = when {
+                prevMsg == null -> ""
+                prevMsg.messageType == "image" -> if (prevMsg.text.isNotBlank()) "📷 ${prevMsg.text}" else "📷 Photo"
+                prevMsg.messageType == "voice" -> "🎤 Voice message"
+                prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
+                prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"
+                prevMsg.messageType == "sticker" -> "😊 Sticker"
+                prevMsg.messageType == "location" -> "📍 Location"
+                prevMsg.messageType == "contact" -> "👤 ${prevMsg.contactName ?: "Contact"}"
+                else -> prevMsg.text
+            }
+            val newLastType = prevMsg?.messageType ?: "text"
+            val newLastSenderId = prevMsg?.senderId ?: ""
+            val newLastAtMs = prevMsg?.createdAtMs ?: (convEntity?.createdAtMs ?: nowMs)
+
+            conversationDao.updateLastMessage(
+                ownerUid = uid,
+                conversationId = conversationId,
+                lastText = newLastText,
+                lastType = newLastType,
+                senderId = newLastSenderId,
+                timestampMs = newLastAtMs
+            )
+            runCatching {
+                supabase.restPatch(
+                    "conversations",
+                    listOf("id" to "eq.$conversationId"),
+                    JSONObject().apply {
+                        put("last_message_text", newLastText)
+                        put("last_message_type", newLastType)
+                        put("last_message_sender_id", newLastSenderId)
+                        put("last_message_at", nowIso(newLastAtMs))
+                        put("updated_at", nowIso(nowMs))
+                    }
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

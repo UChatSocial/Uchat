@@ -35,8 +35,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -68,6 +70,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -381,6 +385,7 @@ fun ChannelDetailScreen(
     val canDeletePosts = isOwner || myProfile?.isAdminAccount() == true
 
     var postText by remember { mutableStateOf(TextFieldValue("")) }
+    var pendingChannelPostDraft by remember(channel.id) { mutableStateOf<TextFieldValue?>(null) }
     var attachedImageBase64 by remember { mutableStateOf<String?>(null) }
     var showAdminPhotoSheet by remember(channel.id) { mutableStateOf(false) }
 
@@ -778,9 +783,13 @@ fun ChannelDetailScreen(
                                     .clip(CircleShape)
                                     .clickable {
                                         if (stripRichFormatting(postText.text).isNotBlank() || attachedImageBase64 != null) {
-                                            viewModel.publishChannelPost(channel, postText.text, attachedImageBase64)
-                                            postText = TextFieldValue("")
-                                            attachedImageBase64 = null
+                                            if (myProfile?.hasPrivilegedMessagingPerks() == true && stripRichFormatting(postText.text).isNotBlank()) {
+                                                pendingChannelPostDraft = postText
+                                            } else {
+                                                viewModel.publishChannelPost(channel, postText.text, attachedImageBase64)
+                                                postText = TextFieldValue("")
+                                                attachedImageBase64 = null
+                                            }
                                         }
                                     }
                                     .testTag("channel_publish_button")
@@ -918,6 +927,197 @@ fun ChannelDetailScreen(
                 customEmojiTargetPostId = null
             }
         )
+    }
+
+    // Admin / Affiliate Review & Confirm Channel Broadcast Popup (positioned higher on screen above keyboard)
+    pendingChannelPostDraft?.let { initialDraft ->
+        var reviewDraft by remember(initialDraft) { mutableStateOf(initialDraft) }
+        val previewAnnotated = remember(reviewDraft.text) {
+            parseRichMessageAnnotatedString(raw = reviewDraft.text)
+        }
+        Dialog(
+            onDismissRequest = {
+                postText = reviewDraft
+                pendingChannelPostDraft = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .statusBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(22.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 540.dp)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        .testTag("channel_publish_confirm_popup")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                VerifiedBlueBadge(size = 20.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Review & Confirm Broadcast",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = channel.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    postText = reviewDraft
+                                    pendingChannelPostDraft = null
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel broadcast"
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Message Written (Follower View):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = LocalUChatColors.current.outgoingBubble,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            ) {
+                                Text(
+                                    text = previewAnnotated,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Edit Before Sending (Optional):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            RichTextFormattingToolbar(
+                                value = reviewDraft,
+                                onValueChange = { updated ->
+                                    reviewDraft = updated
+                                    postText = updated
+                                }
+                            )
+                            OutlinedTextField(
+                                value = reviewDraft,
+                                onValueChange = { next ->
+                                    val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 2000)
+                                    reviewDraft = cleaned
+                                    postText = cleaned
+                                },
+                                visualTransformation = RichTextVisualTransformation,
+                                placeholder = { Text("Edit your channel update...") },
+                                minLines = 2,
+                                maxLines = 6,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("channel_publish_confirm_editor")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    postText = reviewDraft
+                                    pendingChannelPostDraft = null
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("channel_publish_cancel_button")
+                            ) {
+                                Text("Cancel", fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    val finalToSend = reviewDraft.text.trim()
+                                    if (stripRichFormatting(finalToSend).isNotBlank() || attachedImageBase64 != null) {
+                                        pendingChannelPostDraft = null
+                                        viewModel.publishChannelPost(channel, finalToSend, attachedImageBase64)
+                                        postText = TextFieldValue("")
+                                        attachedImageBase64 = null
+                                    }
+                                },
+                                enabled = stripRichFormatting(reviewDraft.text).isNotBlank() || attachedImageBase64 != null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("channel_publish_confirm_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Send", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Admin Delete Confirmation Dialog

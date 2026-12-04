@@ -246,6 +246,21 @@ class LocalChatCache(private val appContext: Context) {
         runCatching { userDir(userId).deleteRecursively() }
     }
 
+    fun clearAllConversationsAndMessagesCache() {
+        conversationsMem.clear()
+        chatPrefsMem.clear()
+        messagesMem.clear()
+        runCatching {
+            appContext.filesDir.listFiles()?.forEach { dir ->
+                if (dir.isDirectory && dir.name.startsWith("uchat_cache_")) {
+                    File(dir, "conversations.json").delete()
+                    File(dir, "chat_prefs.json").delete()
+                    File(dir, "messages").deleteRecursively()
+                }
+            }
+        }
+    }
+
     private fun trimMediaForDisk(value: String?, forDisk: Boolean): String? {
         if (value.isNullOrBlank()) return null
         if (!forDisk) return value

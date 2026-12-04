@@ -579,7 +579,12 @@ fun ChatsTabScreen(
     // Create Group Sheet
     if (showNewGroupSheet) {
         CreateGroupBottomSheet(
-            candidates = allProfiles.filter { it.userId != myUid && it.userId !in blockedIds && !it.isServiceNotificationAccount() },
+            candidates = allProfiles.filter {
+                it.userId != myUid &&
+                    it.userId !in blockedIds &&
+                    !it.isServiceNotificationAccount() &&
+                    !it.blocksRepliesFromOthers()
+            },
             onDismiss = { showNewGroupSheet = false },
             onCreate = { title, desc, avatar, selectedMembers ->
                 viewModel.createGroup(title, desc, avatar, selectedMembers) {
@@ -1134,37 +1139,56 @@ fun UserProfilePreviewSheet(
             }
             Spacer(Modifier.height(20.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onStartChat,
+            val peerBlocksDirectMessages = !isSelf && profile.blocksRepliesFromOthers()
+            if (peerBlocksDirectMessages) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f).testTag("preview_message_button")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        .testTag("preview_readonly_notice")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isSelf) "Message Self" else "Chat")
+                    Text(
+                        text = "Official / Affiliate Account • You cannot send messages",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    )
                 }
-                if (!isSelf && !hidePresenceAndCalls) {
-                    OutlinedButton(
-                        onClick = onAudioCall,
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onStartChat,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).testTag("preview_audio_call_button")
+                        modifier = Modifier.weight(1f).testTag("preview_message_button")
                     ) {
-                        Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Audio")
+                        Text(if (isSelf) "Message Self" else "Chat")
                     }
-                    OutlinedButton(
-                        onClick = onVideoCall,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).testTag("preview_video_call_button")
-                    ) {
-                        Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Video")
+                    if (!isSelf && !hidePresenceAndCalls) {
+                        OutlinedButton(
+                            onClick = onAudioCall,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).testTag("preview_audio_call_button")
+                        ) {
+                            Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Audio")
+                        }
+                        OutlinedButton(
+                            onClick = onVideoCall,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).testTag("preview_video_call_button")
+                        ) {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Video")
+                        }
                     }
                 }
             }

@@ -522,16 +522,19 @@ class UChatRealtimeService : Service() {
             val rows = supabase.restGet(
                 table = "profiles",
                 queryParams = listOf(
-                    "select" to "id,is_service_account,is_admin,is_affiliate,no_one_can_reply",
+                    "select" to "id,username,username_lower,is_service_account,is_admin,is_affiliate,no_one_can_reply",
                     "id" to "eq.$peerUid",
                     "limit" to "1"
                 )
             )
             if (rows.length() > 0) {
                 val p = rows.getJSONObject(0)
+                val uname = p.optString("username_lower", p.optString("username", "")).trim().removePrefix("@")
                 p.optBoolean("is_service_account", false) ||
-                    (p.optBoolean("no_one_can_reply", false) &&
-                        (p.optBoolean("is_admin", false) || p.optBoolean("is_affiliate", false)))
+                    p.optBoolean("is_admin", false) ||
+                    p.optBoolean("is_affiliate", false) ||
+                    p.optBoolean("no_one_can_reply", false) ||
+                    uname.equals("uchat", ignoreCase = true)
             } else {
                 false
             }

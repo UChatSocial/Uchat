@@ -96,7 +96,7 @@ data class UserProfile(
         isAdminAccount() || isAffiliate
 
     fun blocksRepliesFromOthers(): Boolean =
-        isServiceNotificationAccount() || (hasPrivilegedMessagingPerks() && noOneCanReply)
+        isServiceNotificationAccount() || isAdminAccount() || isAffiliate || noOneCanReply
 
     fun hidesPresenceAndCalls(): Boolean =
         isAdminAccount() || isAffiliate || isServiceNotificationAccount()
@@ -201,6 +201,16 @@ data class Conversation(
 
     fun isServiceNotificationChat(myUid: String): Boolean =
         kind == "direct" && peerUid(myUid).equals(UserProfile.SERVICE_NOTIFICATION_UID, ignoreCase = true)
+
+    fun isReadOnlyProtectedPeer(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): Boolean {
+        if (kind != "direct" || isSelfChat(myUid)) return false
+        if (isServiceNotificationChat(myUid)) return true
+        val peer = peerUid(myUid) ?: return false
+        val live = liveProfiles[peer]
+        if (live?.blocksRepliesFromOthers() == true) return true
+        val uname = (live?.username ?: memberUsernames[peer]).orEmpty().trim().removePrefix("@")
+        return uname.equals("uchat", ignoreCase = true)
+    }
 
     fun displayTitle(myUid: String, liveProfiles: Map<String, UserProfile> = emptyMap()): String {
         if (kind == "group") return title.ifBlank { "Group Chat" }

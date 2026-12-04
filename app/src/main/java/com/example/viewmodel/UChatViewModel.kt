@@ -850,6 +850,18 @@ class UChatViewModel(
 
     fun startDirectChat(peer: UserProfile) {
         val me = (myProfileState.value as? UiState.Success)?.data ?: return
+        if (peer.userId != me.userId && peer.blocksRepliesFromOthers()) {
+            val existingConv = (conversationsState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.kind == "direct" && it.peerUid(currentUserId) == peer.userId }
+            if (existingConv != null) {
+                applyOptimisticChatPref(existingConv.id, hidden = false)
+                _selectedTab.value = MainTab.CHATS
+                _activeConversationId.value = existingConv.id
+            } else {
+                showStatus("You cannot send messages to ${peer.displayName.ifBlank { "@${peer.username}" }}")
+            }
+            return
+        }
         viewModelScope.launch {
             chatRepo.getOrCreateDirectConversation(me, peer)
                 .onSuccess { convId ->
@@ -881,6 +893,18 @@ class UChatViewModel(
             }
             if (peer.userId == me.userId) {
                 openSelfChat()
+                return@launch
+            }
+            if (peer.blocksRepliesFromOthers()) {
+                val existingConv = (conversationsState.value as? UiState.Success)?.data
+                    ?.firstOrNull { it.kind == "direct" && it.peerUid(currentUserId) == peer.userId }
+                if (existingConv != null) {
+                    applyOptimisticChatPref(existingConv.id, hidden = false, archived = false)
+                    _selectedTab.value = MainTab.CHATS
+                    _activeConversationId.value = existingConv.id
+                } else {
+                    showStatus("You cannot send messages to @$clean")
+                }
                 return@launch
             }
             chatRepo.getOrCreateDirectConversation(me, peer)
@@ -965,13 +989,9 @@ class UChatViewModel(
             showStatus("Your account has been restricted by an administrator. You cannot send messages.")
             return
         }
-        if (conversation.kind == "direct" && !conversation.isSelfChat(currentUserId)) {
-            val peerUid = conversation.peerUid(currentUserId)
-            val peerProfile = peerUid?.let { presenceByUidState.value[it] }
-            if (conversation.isServiceNotificationChat(currentUserId) || peerProfile?.blocksRepliesFromOthers() == true) {
-                showStatus("You cannot reply")
-                return
-            }
+        if (conversation.isReadOnlyProtectedPeer(currentUserId, presenceByUidState.value)) {
+            showStatus("You cannot reply")
+            return
         }
         val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
         val cleanText = text.trim().take(4000)
@@ -1032,11 +1052,15 @@ class UChatViewModel(
         }
         val senderName = me.displayName.ifBlank { me.username }
         viewModelScope.launch {
+            val liveMap = presenceByUidState.value
             val resolvedTargets = mutableListOf<Conversation>()
-            resolvedTargets.addAll(selectedConversations)
+            resolvedTargets.addAll(
+                selectedConversations.filter { !it.isReadOnlyProtectedPeer(currentUserId, liveMap) }
+            )
 
             val existingConvs = (conversationsState.value as? UiState.Success)?.data ?: emptyList()
             for (peer in selectedUsers) {
+                if (peer.blocksRepliesFromOthers()) continue
                 val convIdRes = chatRepo.getOrCreateDirectConversation(me, peer)
                 val convId = convIdRes.getOrNull() ?: continue
                 val existing = existingConvs.firstOrNull { it.id == convId }
@@ -1058,7 +1082,7 @@ class UChatViewModel(
             }
 
             if (resolvedTargets.isEmpty()) {
-                showStatus("Could not resolve recipient chat.")
+                showStatus("You cannot share media or messages to official or affiliate accounts.")
                 onComplete()
                 return@launch
             }
@@ -1692,6 +1716,24 @@ class UChatViewModel(
                     refreshAdminData()
                 }
                 .onFailure { showStatus(it.message ?: "Failed to clean up inactive accounts") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminDeleteAllConversations() {
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            runCatching {
+                chatRepo.purgeAllConversationsEverywhere(currentUserId)
+            }.onSuccess {
+                _activeConversationId.value = null
+                _optimisticChatPrefs.value = emptyMap()
+                showStatus("Deleted all conversations across all accounts (including Admin & Service Notification)")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to delete all conversations")
+            }
             _adminActionBusy.value = false
         }
     }

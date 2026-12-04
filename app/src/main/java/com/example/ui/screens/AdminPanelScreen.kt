@@ -320,7 +320,8 @@ fun AdminPanelScreen(
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
                     onPurgeInactiveAccounts = { viewModel.adminPurgeInactiveAccounts(7) },
-                    onPurgeNonAdminChannels = { viewModel.adminPurgeNonAdminChannels() }
+                    onPurgeNonAdminChannels = { viewModel.adminPurgeNonAdminChannels() },
+                    onDeleteAllConversations = { viewModel.adminDeleteAllConversations() }
                 )
                 AdminTab.SERVICE_CHANNELS -> AdminServiceChannelsPage(
                     channelsState = channelsState,
@@ -501,7 +502,8 @@ private fun AdminDashboardPage(
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
     onPurgeInactiveAccounts: () -> Unit,
-    onPurgeNonAdminChannels: () -> Unit
+    onPurgeNonAdminChannels: () -> Unit,
+    onDeleteAllConversations: () -> Unit
 ) {
     when (statsState) {
         is UiState.Loading -> {
@@ -836,6 +838,29 @@ private fun AdminDashboardPage(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "Purge 7-Day Inactive Accounts (${s.inactiveOver7Days})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onDeleteAllConversations,
+                                enabled = !busy,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_delete_all_conversations_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.DeleteForever,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Delete All Conversations (All Accounts)",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.error

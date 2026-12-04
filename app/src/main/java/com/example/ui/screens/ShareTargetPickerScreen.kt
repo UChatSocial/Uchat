@@ -104,7 +104,9 @@ fun ShareTargetPickerScreen(
 
     val filteredConversations = remember(conversations, searchQuery, myUid, profileByUid) {
         val q = searchQuery.trim().lowercase()
-        val sorted = conversations.sortedByDescending { it.lastMessageAt?.epochMillis ?: 0L }
+        val sorted = conversations
+            .filter { conv -> !conv.isReadOnlyProtectedPeer(myUid, profileByUid) }
+            .sortedByDescending { it.lastMessageAt?.epochMillis ?: 0L }
         if (q.isBlank()) sorted
         else sorted.filter { conv ->
             conv.displayTitle(myUid, profileByUid).lowercase().contains(q) ||
@@ -115,7 +117,11 @@ fun ShareTargetPickerScreen(
     val filteredPeople = remember(allProfiles, existingDirectPeerIds, searchQuery, myUid) {
         val q = searchQuery.trim().lowercase()
         allProfiles
-            .filter { it.userId != myUid && it.userId !in existingDirectPeerIds }
+            .filter { p ->
+                p.userId != myUid &&
+                    p.userId !in existingDirectPeerIds &&
+                    !p.blocksRepliesFromOthers()
+            }
             .filter { p ->
                 q.isBlank() ||
                     p.displayName.lowercase().contains(q) ||

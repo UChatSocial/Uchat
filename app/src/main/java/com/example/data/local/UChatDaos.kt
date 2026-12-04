@@ -51,6 +51,15 @@ interface ConversationDao {
         senderId: String,
         timestampMs: Long
     )
+
+    @Query("DELETE FROM conversations WHERE ownerUid = :ownerUid AND id = :conversationId")
+    suspend fun deleteById(ownerUid: String, conversationId: String)
+
+    @Query("DELETE FROM conversations WHERE ownerUid = :ownerUid")
+    suspend fun deleteAllForOwner(ownerUid: String)
+
+    @Query("DELETE FROM conversations")
+    suspend fun deleteAllConversations()
 }
 
 @Dao
@@ -59,7 +68,7 @@ interface MessageDao {
         """
         SELECT * FROM (
             SELECT * FROM messages
-            WHERE ownerUid = :ownerUid AND conversationId = :conversationId
+            WHERE ownerUid = :ownerUid AND conversationId = :conversationId AND deleted = 0
             ORDER BY createdAtMs DESC
             LIMIT :limit
         ) ORDER BY createdAtMs ASC
@@ -67,13 +76,13 @@ interface MessageDao {
     )
     fun observeRecentMessages(ownerUid: String, conversationId: String, limit: Int): Flow<List<MessageEntity>>
 
-    @Query("SELECT COUNT(*) FROM messages WHERE ownerUid = :ownerUid AND conversationId = :conversationId")
+    @Query("SELECT COUNT(*) FROM messages WHERE ownerUid = :ownerUid AND conversationId = :conversationId AND deleted = 0")
     fun observeMessageCount(ownerUid: String, conversationId: String): Flow<Int>
 
     @Query("SELECT * FROM messages WHERE ownerUid = :ownerUid AND id = :messageId LIMIT 1")
     suspend fun getById(ownerUid: String, messageId: String): MessageEntity?
 
-    @Query("SELECT * FROM messages WHERE ownerUid = :ownerUid AND conversationId = :conversationId ORDER BY createdAtMs ASC")
+    @Query("SELECT * FROM messages WHERE ownerUid = :ownerUid AND conversationId = :conversationId AND deleted = 0 ORDER BY createdAtMs ASC")
     suspend fun getMessagesForConversationSync(ownerUid: String, conversationId: String): List<MessageEntity>
 
     @Query(
@@ -193,7 +202,7 @@ interface MessageDao {
         """
         UPDATE messages
         SET deleted = 1,
-            text = 'This message was deleted',
+            text = '',
             remoteMediaUrl = NULL,
             localMediaPath = NULL,
             updatedAtMs = :updatedAtMs
@@ -201,6 +210,21 @@ interface MessageDao {
         """
     )
     suspend fun markSoftDeleted(ownerUid: String, messageId: String, updatedAtMs: Long)
+
+    @Query("DELETE FROM messages WHERE ownerUid = :ownerUid AND id = :messageId")
+    suspend fun deleteById(ownerUid: String, messageId: String)
+
+    @Query("DELETE FROM messages WHERE id = :messageId")
+    suspend fun deleteByIdAllOwners(messageId: String)
+
+    @Query("DELETE FROM messages WHERE ownerUid = :ownerUid AND conversationId = :conversationId")
+    suspend fun deleteByConversation(ownerUid: String, conversationId: String)
+
+    @Query("DELETE FROM messages WHERE ownerUid = :ownerUid")
+    suspend fun deleteAllForOwner(ownerUid: String)
+
+    @Query("DELETE FROM messages")
+    suspend fun deleteAllMessages()
 
     @Query(
         """

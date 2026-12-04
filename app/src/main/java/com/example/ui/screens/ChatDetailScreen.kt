@@ -39,8 +39,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
@@ -83,12 +85,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -220,9 +225,10 @@ fun ChatDetailScreen(
         (peerProfile?.isAffiliate == true || peerProfile?.isAdminAccount() == true)
     val hidePeerPresenceAndCalls = isServiceChat || isAffiliatePeer
     val peerBlocksReplies = !isSelfChat && conversation.kind == "direct" &&
-        (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true)
+        (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true || conversation.isReadOnlyProtectedPeer(myUid, profileByUid))
     val disallowEmojiReactions = isServiceChat || peerBlocksReplies
-    val canFormatRichText = myProfile?.hasPrivilegedMessagingPerks() == true && !peerBlocksReplies
+    val requiresPrivilegedSendConfirm = myProfile?.hasPrivilegedMessagingPerks() == true
+    val canFormatRichText = requiresPrivilegedSendConfirm && !peerBlocksReplies
     val liveChatTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
     val allConversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
@@ -241,6 +247,7 @@ fun ChatDetailScreen(
     }
 
     var composerText by remember { mutableStateOf(TextFieldValue("")) }
+    var pendingPrivilegedSendDraft by remember(conversation.id) { mutableStateOf<TextFieldValue?>(null) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -276,8 +283,11 @@ fun ChatDetailScreen(
         }
     }
 
-    // Mark messages delivered & read whenever snapshot updates
-    val messagesList = (messagesState as? UiState.Success)?.data ?: emptyList()
+    // Mark messages delivered & read whenever snapshot updates (filtering out any deleted messages completely)
+    val messagesList = remember(messagesState) {
+        ((messagesState as? UiState.Success)?.data ?: emptyList())
+            .filter { !it.deleted && it.text != "This message was deleted" }
+    }
     LaunchedEffect(messagesList.size, conversation.id) {
         if (messagesList.isNotEmpty()) {
             viewModel.markConversationRead(conversation.id, messagesList)
@@ -1175,11 +1185,15 @@ fun ChatDetailScreen(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clickable {
-                                            val textToSend = composerText.text
-                                            composerText = TextFieldValue("")
                                             showStickerTray = false
-                                            viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
-                                            replyTarget = null
+                                            if (requiresPrivilegedSendConfirm) {
+                                                pendingPrivilegedSendDraft = composerText
+                                            } else {
+                                                val textToSend = composerText.text
+                                                composerText = TextFieldValue("")
+                                                viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
+                                                replyTarget = null
+                                            }
                                         }
                                         .testTag("composer_send_button")
                                 ) {
@@ -1498,28 +1512,247 @@ fun ChatDetailScreen(
         }
     }
 
+    // Admin & Affiliate Review / Edit / Confirm Send Popup (positioned higher on screen above keyboard)
+    pendingPrivilegedSendDraft?.let { initialDraft ->
+        var reviewDraft by remember(initialDraft) { mutableStateOf(initialDraft) }
+        val previewAnnotated = remember(reviewDraft.text) {
+            parseRichMessageAnnotatedString(raw = reviewDraft.text)
+        }
+        val senderRoleBadge = if (myProfile?.isAdminAccount() == true) {
+            "Official @UChat Admin"
+        } else {
+            "UChat Affiliate (@${myProfile?.username.orEmpty()})"
+        }
+        Dialog(
+            onDismissRequest = {
+                composerText = reviewDraft
+                pendingPrivilegedSendDraft = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .statusBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(22.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 540.dp)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        .testTag("privileged_send_confirm_popup")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                VerifiedBlueBadge(size = 20.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Review & Confirm Message",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "$senderRoleBadge → $liveChatTitle",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    composerText = reviewDraft
+                                    pendingPrivilegedSendDraft = null
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel send"
+                                )
+                            }
+                        }
+
+                        // Higher preview box showing the written message above the editor
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Message Written (Recipient View):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = LocalUChatColors.current.outgoingBubble,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .testTag("privileged_send_confirm_preview")
+                            ) {
+                                Text(
+                                    text = previewAnnotated,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+
+                        // Editable box with rich text formatting right inside the confirmation popup
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Edit Before Sending (Optional):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            RichTextFormattingToolbar(
+                                value = reviewDraft,
+                                onValueChange = { updated ->
+                                    reviewDraft = updated
+                                    composerText = updated
+                                }
+                            )
+                            OutlinedTextField(
+                                value = reviewDraft,
+                                onValueChange = { next ->
+                                    val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 4000)
+                                    reviewDraft = cleaned
+                                    composerText = cleaned
+                                },
+                                visualTransformation = RichTextVisualTransformation,
+                                placeholder = { Text("Edit your message...") },
+                                minLines = 2,
+                                maxLines = 6,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("privileged_send_confirm_editor")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    composerText = reviewDraft
+                                    pendingPrivilegedSendDraft = null
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("privileged_send_cancel_button")
+                            ) {
+                                Text("Cancel", fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    val finalToSend = reviewDraft.text.trim()
+                                    if (stripRichFormatting(finalToSend).isNotBlank()) {
+                                        pendingPrivilegedSendDraft = null
+                                        composerText = TextFieldValue("")
+                                        viewModel.sendMessage(
+                                            conversation = conversation,
+                                            messageType = "text",
+                                            text = finalToSend,
+                                            replyTo = replyTarget
+                                        )
+                                        replyTarget = null
+                                    }
+                                },
+                                enabled = stripRichFormatting(reviewDraft.text).isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("privileged_send_confirm_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Send", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Edit Message Dialog
     editingMessage?.let { msg ->
-        var editedText by remember(msg.id) { mutableStateOf(msg.text) }
+        var editedValue by remember(msg.id) { mutableStateOf(TextFieldValue(msg.text)) }
         AlertDialog(
             onDismissRequest = { editingMessage = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             title = { Text("Edit Message") },
             text = {
-                OutlinedTextField(
-                    value = editedText,
-                    onValueChange = { editedText = it.take(4000) },
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (canFormatRichText) {
+                        RichTextFormattingToolbar(
+                            value = editedValue,
+                            onValueChange = { editedValue = it }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = editedValue,
+                        onValueChange = { next ->
+                            editedValue = if (canFormatRichText) {
+                                cleanupEmptyRichTagsOnDelete(editedValue, next, maxLength = 4000)
+                            } else {
+                                if (next.text.length <= 4000) next else editedValue
+                            }
+                        },
+                        visualTransformation = if (canFormatRichText) RichTextVisualTransformation else VisualTransformation.None,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.editMessage(conversation.id, msg.id, editedText)
+                        viewModel.editMessage(conversation.id, msg.id, editedValue.text)
                         editingMessage = null
                     },
-                    enabled = editedText.isNotBlank()
+                    enabled = stripRichFormatting(editedValue.text).isNotBlank()
                 ) { Text("Save") }
             },
             dismissButton = {
@@ -1528,66 +1761,79 @@ fun ChatDetailScreen(
         )
     }
 
-    // Forward Message Dialog
+    // Forward Message Dialog (excludes Service Notification, Admin, and Affiliate read-only accounts)
     forwardMessage?.let { msg ->
+        val forwardableConversations = remember(allConversations, myUid, profileByUid) {
+            allConversations.filter { targetConv ->
+                !targetConv.isReadOnlyProtectedPeer(myUid, profileByUid)
+            }
+        }
         AlertDialog(
             onDismissRequest = { forwardMessage = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             title = { Text("Forward to...") },
             text = {
-                LazyColumn(modifier = Modifier.height(240.dp)) {
-                    items(allConversations.size) { idx ->
-                        val targetConv = allConversations[idx]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
-                                        viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                if (forwardableConversations.isEmpty()) {
+                    Text(
+                        text = "No eligible conversations available for forwarding.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.height(240.dp)) {
+                        items(forwardableConversations.size) { idx ->
+                            val targetConv = forwardableConversations[idx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
+                                            viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                                            forwardMessage = null
+                                            return@clickable
+                                        }
+                                        viewModel.sendMessage(
+                                            conversation = targetConv,
+                                            messageType = msg.messageType,
+                                            text = msg.text,
+                                            mediaBase64 = msg.mediaBase64,
+                                            mediaName = msg.mediaName,
+                                            mediaDurationSec = msg.mediaDurationSec?.toInt(),
+                                            waveform = msg.waveform?.map { it.toInt() },
+                                            latitude = msg.latitude,
+                                            longitude = msg.longitude,
+                                            contactName = msg.contactName,
+                                            contactUsername = msg.contactUsername,
+                                            forwarded = true
+                                        )
+                                        val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
+                                        viewModel.showStatus("Forwarded to $targetLiveTitle")
                                         forwardMessage = null
-                                        return@clickable
                                     }
-                                    viewModel.sendMessage(
-                                        conversation = targetConv,
-                                        messageType = msg.messageType,
-                                        text = msg.text,
-                                        mediaBase64 = msg.mediaBase64,
-                                        mediaName = msg.mediaName,
-                                        mediaDurationSec = msg.mediaDurationSec?.toInt(),
-                                        waveform = msg.waveform?.map { it.toInt() },
-                                        latitude = msg.latitude,
-                                        longitude = msg.longitude,
-                                        contactName = msg.contactName,
-                                        contactUsername = msg.contactUsername,
-                                        forwarded = true
-                                    )
-                                    val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
-                                    viewModel.showStatus("Forwarded to $targetLiveTitle")
-                                    forwardMessage = null
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
+                                val targetIsService = targetConv.isServiceNotificationChat(myUid)
+                                val targetPeer = targetConv.peerUid(myUid)?.let { profileByUid[it] }
+                                val targetAvatar = when {
+                                    targetConv.kind == "group" -> targetConv.avatarBase64
+                                    targetIsService -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
+                                    targetConv.isSelfChat(myUid) -> myProfile?.avatarBase64
+                                    targetPeer?.showProfilePhoto == false -> null
+                                    else -> targetPeer?.avatarBase64
                                 }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val targetLiveTitle = targetConv.displayTitle(myUid, profileByUid)
-                            val targetIsService = targetConv.isServiceNotificationChat(myUid)
-                            val targetPeer = targetConv.peerUid(myUid)?.let { profileByUid[it] }
-                            val targetAvatar = when {
-                                targetConv.kind == "group" -> targetConv.avatarBase64
-                                targetIsService -> UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
-                                targetConv.isSelfChat(myUid) -> myProfile?.avatarBase64
-                                targetPeer?.showProfilePhoto == false -> null
-                                else -> targetPeer?.avatarBase64
+                                UserAvatar(
+                                    name = targetLiveTitle,
+                                    avatarBase64 = targetAvatar,
+                                    size = 38.dp,
+                                    isGroup = targetConv.kind == "group",
+                                    isSelfChat = targetConv.isSelfChat(myUid),
+                                    isServiceNotification = targetIsService
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(targetLiveTitle, style = MaterialTheme.typography.titleSmall)
                             }
-                            UserAvatar(
-                                name = targetLiveTitle,
-                                avatarBase64 = targetAvatar,
-                                size = 38.dp,
-                                isGroup = targetConv.kind == "group",
-                                isSelfChat = targetConv.isSelfChat(myUid),
-                                isServiceNotification = targetIsService
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(targetLiveTitle, style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
