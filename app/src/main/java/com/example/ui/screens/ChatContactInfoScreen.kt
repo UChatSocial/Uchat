@@ -102,11 +102,14 @@ import com.example.media.MediaUtils
 import com.example.media.VoicePlaybackManager
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.GlassAmbientBackdrop
+import com.example.ui.components.GlassCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.stripRichFormatting
+import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import java.io.File
 import java.text.SimpleDateFormat
@@ -246,22 +249,17 @@ fun ChatContactInfoScreen(
         mutableLongStateOf(viewModel.getDisappearingTimerSeconds(conversation.id))
     }
 
-    val heroGradient = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFF42B5B2),
-            Color(0xFF399FC4),
-            Color(0xFF3282CF),
-            Color(0xFF2B6EC2)
-        )
-    )
-    val pageBackground = Color(0xFF000000)
-    val cardBackground = Color(0xFF14161A)
-    val cardBorder = Color.White.copy(alpha = 0.06f)
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+    val topButtonBg = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.80f)
+    val topButtonBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f)
+    val avatarRingBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.90f)
+    val hasRealPhoto = !visibleAvatar.isNullOrBlank() &&
+        visibleAvatar != UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
 
-    Box(
+    GlassAmbientBackdrop(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBackground)
             .testTag("chat_contact_info_screen")
     ) {
         LazyColumn(
@@ -270,409 +268,363 @@ fun ChatContactInfoScreen(
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            // 1. Full-bleed Telegram-inspired Hero Section
+            // 1. Contact Header Section (matches Settings page ambient glass background, photo strictly in circle)
             item(key = "contact_hero") {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(heroGradient)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    // If user has a real profile photo, render a subtle atmospheric full-bleed backdrop + clear hero avatar
-                    val hasRealPhoto = !visibleAvatar.isNullOrBlank() &&
-                        visibleAvatar != UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
-                    val decodedHeroBitmap = remember(visibleAvatar, hasRealPhoto) {
-                        if (hasRealPhoto && !visibleAvatar!!.startsWith("http")) {
-                            MediaUtils.decodeBase64ToImageBitmap(visibleAvatar)
-                        } else null
+                    // Top Back + 3-Dot Overflow Controls (same frosted glass circles as Settings)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = topButtonBg,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .border(1.dp, topButtonBorder, CircleShape)
+                        ) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("contact_info_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to chat",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                        }
+
+                        Box {
+                            Surface(
+                                shape = CircleShape,
+                                color = topButtonBg,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .border(1.dp, topButtonBorder, CircleShape)
+                            ) {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    modifier = Modifier.testTag("contact_info_more_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "More contact options",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Disappearing messages")
+                                            if (disappearingSeconds > 0L) {
+                                                Text(
+                                                    text = formatDisappearingLabel(disappearingSeconds),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Timer, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDisappearingDialog = true
+                                    },
+                                    modifier = Modifier.testTag("contact_menu_disappearing")
+                                )
+                                if (!isSelfChat && !isServiceChat) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share contact") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Share, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showShareContactDialog = true
+                                        },
+                                        modifier = Modifier.testTag("contact_menu_share")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isBlocked) "Unblock user" else "Block user",
+                                                color = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Block,
+                                                contentDescription = null,
+                                                tint = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showBlockConfirmDialog = true
+                                        },
+                                        modifier = Modifier.testTag("contact_menu_block")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Delete contact",
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.PersonRemove,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showDeleteContactDialog = true
+                                        },
+                                        modifier = Modifier.testTag("contact_menu_delete")
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Encryption key") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Key, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showEncryptionKeyDialog = true
+                                    },
+                                    modifier = Modifier.testTag("contact_menu_encryption")
+                                )
+                            }
+                        }
                     }
 
-                    if (hasRealPhoto) {
+                    // Centered Circular Profile Picture (never full-screen; tap to preview full photo)
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Box(
                             modifier = Modifier
-                                .matchParentSize()
-                                .clickable {
+                                .clip(CircleShape)
+                                .border(2.dp, avatarRingBorder, CircleShape)
+                                .clickable(enabled = hasRealPhoto) {
                                     fullScreenPayload = FullScreenImagePayload(
                                         title = displayTitle,
                                         subtitle = if (cleanUsername.isNotBlank()) "@$cleanUsername" else "",
                                         mediaValue = visibleAvatar
                                     )
                                 }
+                                .testTag("contact_info_avatar_circle")
                         ) {
-                            if (visibleAvatar!!.startsWith("http")) {
-                                AsyncImage(
-                                    model = visibleAvatar,
-                                    contentDescription = "$displayTitle profile photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else if (decodedHeroBitmap != null) {
-                                Image(
-                                    bitmap = decodedHeroBitmap,
-                                    contentDescription = "$displayTitle profile photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            // Gradient scrim for guaranteed white-text legibility at top & bottom
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.Black.copy(alpha = 0.30f),
-                                                Color.Transparent,
-                                                Color.Black.copy(alpha = 0.58f),
-                                                Color(0xFF1A4E8A).copy(alpha = 0.88f)
-                                            )
-                                        )
-                                    )
+                            UserAvatar(
+                                name = displayTitle,
+                                avatarBase64 = visibleAvatar,
+                                size = 148.dp,
+                                isSelfChat = isSelfChat,
+                                isServiceNotification = isServiceChat
                             )
                         }
                     }
+                    Spacer(Modifier.height(22.dp))
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    // Contact Name + Verified Badge
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        // Top Back + 3-Dot Overflow Controls
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.28f))
-                                    .testTag("contact_info_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back to chat",
-                                    tint = Color.White
-                                )
-                            }
-
-                            Box {
-                                IconButton(
-                                    onClick = { showOverflowMenu = true },
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.28f))
-                                        .testTag("contact_info_more_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = "More contact options",
-                                        tint = Color.White
-                                    )
-                                }
-
-                                DropdownMenu(
-                                    expanded = showOverflowMenu,
-                                    onDismissRequest = { showOverflowMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text("Disappearing messages")
-                                                if (disappearingSeconds > 0L) {
-                                                    Text(
-                                                        text = formatDisappearingLabel(disappearingSeconds),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Timer, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showDisappearingDialog = true
-                                        },
-                                        modifier = Modifier.testTag("contact_menu_disappearing")
-                                    )
-                                    if (!isSelfChat && !isServiceChat) {
-                                        DropdownMenuItem(
-                                            text = { Text("Share contact") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Share, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showShareContactDialog = true
-                                            },
-                                            modifier = Modifier.testTag("contact_menu_share")
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = if (isBlocked) "Unblock user" else "Block user",
-                                                    color = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Filled.Block,
-                                                    contentDescription = null,
-                                                    tint = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showBlockConfirmDialog = true
-                                            },
-                                            modifier = Modifier.testTag("contact_menu_block")
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Delete contact",
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Filled.PersonRemove,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showDeleteContactDialog = true
-                                            },
-                                            modifier = Modifier.testTag("contact_menu_delete")
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text("Encryption key") },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Key, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showEncryptionKeyDialog = true
-                                        },
-                                        modifier = Modifier.testTag("contact_menu_encryption")
-                                    )
-                                }
-                            }
+                        Text(
+                            text = displayTitle,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (peerHasVerifiedBadge) {
+                            Spacer(Modifier.width(6.dp))
+                            VerifiedBlueBadge(size = 20.dp)
                         }
-
-                        // Large Centered Avatar Area
-                        Spacer(Modifier.height(if (hasRealPhoto) 150.dp else 14.dp))
-                        if (!hasRealPhoto) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                UserAvatar(
-                                    name = displayTitle,
-                                    avatarBase64 = visibleAvatar,
-                                    size = 148.dp,
-                                    isSelfChat = isSelfChat,
-                                    isServiceNotification = isServiceChat
-                                )
-                            }
-                            Spacer(Modifier.height(22.dp))
-                        }
-
-                        // Contact Name + Verified Badge
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = displayTitle,
-                                color = Color.White,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (peerHasVerifiedBadge) {
-                                Spacer(Modifier.width(6.dp))
-                                VerifiedBlueBadge(size = 20.dp)
-                            }
-                        }
-
-                        if (lastSeenLabel.isNotBlank()) {
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = lastSeenLabel,
-                                color = Color.White.copy(alpha = 0.84f),
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-
-                        // 4 Quick Action Glass Tiles: Message, Mute, Call, Video
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            HeroActionTile(
-                                icon = Icons.Filled.ChatBubble,
-                                label = "Message",
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("contact_action_message")
-                            )
-                            HeroActionTile(
-                                icon = if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
-                                label = if (isMuted) "Unmute" else "Mute",
-                                onClick = { viewModel.toggleMute(conversation.id, isMuted) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("contact_action_mute")
-                            )
-                            if (canCallPeer) {
-                                HeroActionTile(
-                                    icon = Icons.Filled.Call,
-                                    label = "Call",
-                                    onClick = {
-                                        viewModel.initiateCall(peerProfile, "audio")
-                                        onDismiss()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("contact_action_call")
-                                )
-                                HeroActionTile(
-                                    icon = Icons.Filled.Videocam,
-                                    label = "Video",
-                                    onClick = {
-                                        viewModel.initiateCall(peerProfile, "video")
-                                        onDismiss()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("contact_action_video")
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
                     }
+
+                    if (lastSeenLabel.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = lastSeenLabel,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // 4 Quick Action Glass Tiles: Message, Mute, Call, Video
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HeroActionTile(
+                            icon = Icons.Filled.ChatBubble,
+                            label = "Message",
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("contact_action_message")
+                        )
+                        HeroActionTile(
+                            icon = if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
+                            label = if (isMuted) "Unmute" else "Mute",
+                            onClick = { viewModel.toggleMute(conversation.id, isMuted) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("contact_action_mute")
+                        )
+                        if (canCallPeer) {
+                            HeroActionTile(
+                                icon = Icons.Filled.Call,
+                                label = "Call",
+                                onClick = {
+                                    viewModel.initiateCall(peerProfile, "audio")
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("contact_action_call")
+                            )
+                            HeroActionTile(
+                                icon = Icons.Filled.Videocam,
+                                label = "Video",
+                                onClick = {
+                                    viewModel.initiateCall(peerProfile, "video")
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("contact_action_video")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
             }
 
-            // 2. Username & Info Card (replaces mobile number with @username)
+            // 2. Username & Info Glass Card (replaces mobile number with @username)
             item(key = "username_card") {
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = cardBackground,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+                Spacer(Modifier.height(6.dp))
+                GlassCard(
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.padding(horizontal = 14.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        val shownHandle = when {
-                            isServiceChat -> "@uchat_service"
-                            cleanUsername.isNotBlank() -> "@$cleanUsername"
-                            else -> "No username"
+                    val shownHandle = when {
+                        isServiceChat -> "@uchat_service"
+                        cleanUsername.isNotBlank() -> "@$cleanUsername"
+                        else -> "No username"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = cleanUsername.isNotBlank() || isServiceChat) {
+                                copyToClipboard(context, "Username", shownHandle)
+                                viewModel.showStatus("Copied $shownHandle")
+                            }
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .testTag("contact_username_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = shownHandle,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Username",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp
+                            )
                         }
+                        if (cleanUsername.isNotBlank() || isServiceChat) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = "Copy username",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (!isSelfChat && peerProfile.showAbout && peerProfile.about.isNotBlank()) {
+                        HorizontalDivider(
+                            color = dividerColor,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = peerProfile.about,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Bio",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+
+                    if (disappearingSeconds > 0L) {
+                        HorizontalDivider(
+                            color = dividerColor,
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = cleanUsername.isNotBlank() || isServiceChat) {
-                                    copyToClipboard(context, "Username", shownHandle)
-                                    viewModel.showStatus("Copied $shownHandle")
-                                }
-                                .padding(horizontal = 18.dp, vertical = 14.dp)
-                                .testTag("contact_username_row"),
+                                .clickable { showDisappearingDialog = true }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = shownHandle,
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "Username",
-                                    color = Color(0xFF8A919C),
-                                    fontSize = 13.sp
-                                )
-                            }
-                            if (cleanUsername.isNotBlank() || isServiceChat) {
-                                Icon(
-                                    imageVector = Icons.Filled.ContentCopy,
-                                    contentDescription = "Copy username",
-                                    tint = Color(0xFF7B8594),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        if (!isSelfChat && peerProfile.showAbout && peerProfile.about.isNotBlank()) {
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.06f),
-                                modifier = Modifier.padding(horizontal = 18.dp)
+                            Icon(
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = peerProfile.about,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    lineHeight = 21.sp
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "Bio",
-                                    color = Color(0xFF8A919C),
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-
-                        if (disappearingSeconds > 0L) {
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.06f),
-                                modifier = Modifier.padding(horizontal = 18.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Disappearing messages: ${formatDisappearingLabel(disappearingSeconds)}",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showDisappearingDialog = true }
-                                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Timer,
-                                    contentDescription = null,
-                                    tint = Color(0xFF5EB5F7),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "Disappearing messages: ${formatDisappearingLabel(disappearingSeconds)}",
-                                    color = Color(0xFF5EB5F7),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
                         }
                     }
                 }
@@ -1126,25 +1078,59 @@ private fun HeroActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val shape = RoundedCornerShape(16.dp)
+    val fillBrush = if (isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF1A1F2B).copy(alpha = 0.78f),
+                Color(0xFF12161F).copy(alpha = 0.70f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.88f),
+                Color(0xFFF6F8FC).copy(alpha = 0.76f)
+            )
+        )
+    }
+    val borderBrush = if (isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.18f),
+                Color.White.copy(alpha = 0.06f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.96f),
+                Color(0xFFCBD5E1).copy(alpha = 0.55f)
+            )
+        )
+    }
+
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF133966).copy(alpha = 0.52f))
+            .clip(shape)
+            .background(fillBrush)
+            .border(1.dp, borderBrush, shape)
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp, horizontal = 4.dp),
+            .padding(vertical = 12.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = Color.White,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(22.dp)
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = label,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -1160,21 +1146,35 @@ private fun SectionPillTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val primary = MaterialTheme.colorScheme.primary
+    val containerColor = when {
+        selected && isDark -> primary.copy(alpha = 0.22f)
+        selected -> primary.copy(alpha = 0.14f)
+        isDark -> Color(0xFF1A1F2B).copy(alpha = 0.68f)
+        else -> Color.White.copy(alpha = 0.78f)
+    }
+    val borderColor = when {
+        selected -> primary.copy(alpha = 0.58f)
+        isDark -> Color.White.copy(alpha = 0.12f)
+        else -> Color(0xFFCBD5E1).copy(alpha = 0.70f)
+    }
+
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (selected) Color(0xFF1A222E) else Color(0xFF101216),
+        color = containerColor,
         modifier = modifier
             .clip(RoundedCornerShape(50))
             .border(
                 width = 1.dp,
-                color = if (selected) Color(0xFF4BA6E8).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
+                color = borderColor,
                 shape = RoundedCornerShape(50)
             )
             .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF63B8FF) else Color(0xFF8A919C),
+            color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp)
@@ -1188,21 +1188,31 @@ private fun MediaFilterChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val primary = MaterialTheme.colorScheme.primary
+    val containerColor = when {
+        selected && isDark -> primary.copy(alpha = 0.20f)
+        selected -> primary.copy(alpha = 0.14f)
+        isDark -> Color(0xFF1A1F2B).copy(alpha = 0.62f)
+        else -> Color.White.copy(alpha = 0.76f)
+    }
+    val borderColor = when {
+        selected -> primary.copy(alpha = 0.55f)
+        isDark -> Color.White.copy(alpha = 0.10f)
+        else -> Color(0xFFCBD5E1).copy(alpha = 0.65f)
+    }
+
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (selected) Color(0xFF1E2D3D) else Color(0xFF14161A),
+        color = containerColor,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .border(
-                1.dp,
-                if (selected) Color(0xFF4BA6E8).copy(alpha = 0.5f) else Color.White.copy(alpha = 0.06f),
-                RoundedCornerShape(50)
-            )
+            .border(1.dp, borderColor, RoundedCornerShape(50))
             .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF74C2FF) else Color(0xFF9BA3B0),
+            color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -1214,7 +1224,7 @@ private fun MediaFilterChip(
 private fun SectionSubHeader(title: String) {
     Text(
         text = title,
-        color = Color(0xFF8E96A4),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
@@ -1227,6 +1237,7 @@ private fun SharedPhotoTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val isDark = LocalUChatColors.current.isDarkTheme
     val localFile = remember(msg.localMediaPath) {
         msg.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
     }
@@ -1243,7 +1254,7 @@ private fun SharedPhotoTile(
         modifier = modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1A1E24))
+            .background(if (isDark) Color(0xFF1A1F2B) else Color(0xFFE2E8F0))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1269,7 +1280,7 @@ private fun SharedPhotoTile(
             else -> Icon(
                 imageVector = Icons.Filled.PermMedia,
                 contentDescription = "Photo",
-                tint = Color(0xFF647082),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp)
             )
         }
@@ -1282,14 +1293,10 @@ private fun SharedAudioCard(
     isPlaying: Boolean,
     onTogglePlay: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF14161A),
+    GlassCard(
+        cornerRadius = 16.dp,
         modifier = Modifier
-            .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onTogglePlay)
     ) {
         Row(
@@ -1302,13 +1309,13 @@ private fun SharedAudioCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF2188E5)),
+                    .background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (isPlaying) "Pause audio" else "Play audio",
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -1317,7 +1324,7 @@ private fun SharedAudioCard(
                 Text(
                     text = msg.mediaName?.ifBlank { null }
                         ?: if (msg.messageType == "voice") "Voice message" else "Audio track",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -1328,7 +1335,7 @@ private fun SharedAudioCard(
                 val dateText = formatContactLastSeen(msg.createdAt)
                 Text(
                     text = listOfNotNull(durText, dateText.takeIf { it.isNotBlank() }).joinToString(" • "),
-                    color = Color(0xFF8A919C),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1337,7 +1344,7 @@ private fun SharedAudioCard(
             Icon(
                 imageVector = if (msg.messageType == "voice") Icons.Filled.GraphicEq else Icons.Filled.AudioFile,
                 contentDescription = null,
-                tint = Color(0xFF5EB5F7),
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1349,14 +1356,10 @@ private fun SharedFileCard(
     msg: ChatMessage,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF14161A),
+    GlassCard(
+        cornerRadius = 16.dp,
         modifier = Modifier
-            .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1369,13 +1372,13 @@ private fun SharedFileCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1E324A)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Description,
                     contentDescription = "Document",
-                    tint = Color(0xFF63B8FF),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1383,7 +1386,7 @@ private fun SharedFileCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = msg.mediaName?.ifBlank { null } ?: msg.text.ifBlank { "Document" },
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -1394,7 +1397,7 @@ private fun SharedFileCard(
                 val dateLabel = formatContactLastSeen(msg.createdAt)
                 Text(
                     text = listOfNotNull(sizeLabel, dateLabel.takeIf { it.isNotBlank() }).joinToString(" • "),
-                    color = Color(0xFF8A919C),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1409,14 +1412,10 @@ private fun SharedLinkCard(
     item: SharedLinkItem,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF14161A),
+    GlassCard(
+        cornerRadius = 18.dp,
         modifier = Modifier
-            .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 5.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1429,12 +1428,12 @@ private fun SharedLinkCard(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1E2A3A)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = item.host.take(1).uppercase(Locale.US).ifBlank { "L" },
-                    color = Color(0xFF63B8FF),
+                    color = MaterialTheme.colorScheme.primary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1443,7 +1442,7 @@ private fun SharedLinkCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.host.uppercase(Locale.US),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1453,7 +1452,7 @@ private fun SharedLinkCard(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = item.snippet,
-                        color = Color(0xFFD0D5DD),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                         fontSize = 14.sp,
                         lineHeight = 19.sp,
                         maxLines = 3,
@@ -1463,7 +1462,7 @@ private fun SharedLinkCard(
                 Spacer(Modifier.height(5.dp))
                 Text(
                     text = item.url,
-                    color = Color(0xFF5EB5F7),
+                    color = MaterialTheme.colorScheme.primary,
                     fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1479,13 +1478,9 @@ private fun ContactInfoEmptyCard(
     title: String,
     subtitle: String
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF14161A),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
+    GlassCard(
+        cornerRadius = 18.dp,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1496,20 +1491,20 @@ private fun ContactInfoEmptyCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color(0xFF5B6575),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 modifier = Modifier.size(34.dp)
             )
             Spacer(Modifier.height(10.dp))
             Text(
                 text = title,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = subtitle,
-                color = Color(0xFF8A919C),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 lineHeight = 18.sp
