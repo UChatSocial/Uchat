@@ -588,13 +588,15 @@ fun ChatDetailScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
+                                    keyboardController?.hide()
                                     if (conversation.kind == "group") {
                                         showGroupInfoSheet = true
                                     } else {
                                         showProfilePopup = true
                                     }
                                 }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("chat_header_profile_button"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val isOnline = !isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct" && peerProfile?.isCurrentlyOnline(presenceNowMs) == true
@@ -1270,6 +1272,40 @@ fun ChatDetailScreen(
             }
         }
         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+
+        // Full-Screen Contact Profile Page on direct / self chat header tap
+        if (showProfilePopup && conversation.kind == "direct") {
+            val infoProfile = if (isSelfChat) {
+                myProfile ?: UserProfile(
+                    id = myUid,
+                    userId = myUid,
+                    displayName = "Me (You)",
+                    username = ""
+                )
+            } else {
+                peerProfile ?: UserProfile(
+                    id = peerUid.orEmpty(),
+                    userId = peerUid.orEmpty(),
+                    username = livePeerHandle.removePrefix("@"),
+                    displayName = liveChatTitle
+                )
+            }
+            ChatContactInfoScreen(
+                conversation = conversation,
+                peerProfile = infoProfile,
+                displayTitle = if (isSelfChat) "Me (You)" else liveChatTitle,
+                isSelfChat = isSelfChat,
+                isServiceChat = isServiceChat,
+                hidePeerPresenceAndCalls = hidePeerPresenceAndCalls,
+                messages = messagesList,
+                allConversations = allConversations,
+                profileByUid = profileByUid,
+                presenceNowMs = presenceNowMs,
+                voicePlayer = voicePlayer,
+                viewModel = viewModel,
+                onDismiss = { showProfilePopup = false }
+            )
+        }
     }
 
     // Attachment Picker Sheet
@@ -1859,32 +1895,7 @@ fun ChatDetailScreen(
         )
     }
 
-    // WhatsApp-style Profile Photo Popup on direct / self chat header tap
-    if (showProfilePopup && conversation.kind == "direct") {
-        val popupProfile = if (isSelfChat) {
-            myProfile ?: UserProfile(
-                id = myUid,
-                userId = myUid,
-                displayName = "Me (You)",
-                username = ""
-            )
-        } else {
-            peerProfile ?: UserProfile(
-                id = peerUid.orEmpty(),
-                userId = peerUid.orEmpty(),
-                username = livePeerHandle.removePrefix("@"),
-                displayName = liveChatTitle
-            )
-        }
-        ProfilePhotoPopupDialog(
-            profile = popupProfile,
-            displayTitle = if (isSelfChat) "Me (You)" else liveChatTitle,
-            isSelf = isSelfChat,
-            presenceNowMs = presenceNowMs,
-            onDismiss = { showProfilePopup = false },
-            onOpenChat = { showProfilePopup = false }
-        )
-    }
+    // Contact Profile Page is rendered full-screen inside the root Box above when showProfilePopup is true.
 
     // Custom Emoji Keyboard Input Dialog for Chat Reactions
     val customEmojiMsg = remember(customEmojiTargetMessageId, messagesList) {

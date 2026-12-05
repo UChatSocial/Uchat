@@ -819,6 +819,69 @@ class UChatViewModel(
         }
     }
 
+    fun deleteContact(contactUid: String, displayName: String = "") {
+        if (contactUid.isBlank()) return
+        viewModelScope.launch {
+            profileRepo.deleteContact(contactUid)
+                .onSuccess {
+                    val label = displayName.ifBlank { "Contact" }
+                    showStatus("Deleted $label from contacts")
+                }
+                .onFailure { showStatus(it.message ?: "Could not delete contact") }
+        }
+    }
+
+    fun getDisappearingTimerSeconds(conversationId: String): Long =
+        chatRepo.getDisappearingTimerSeconds(conversationId)
+
+    fun setDisappearingTimerSeconds(conversationId: String, seconds: Long) {
+        chatRepo.setDisappearingTimerSeconds(conversationId, seconds)
+        val label = when (seconds) {
+            86_400L -> "24 hours"
+            604_800L -> "7 days"
+            7_776_000L -> "90 days"
+            else -> "Off"
+        }
+        showStatus(
+            if (seconds > 0L) "Disappearing messages set to $label"
+            else "Disappearing messages turned off"
+        )
+        if (seconds > 0L && currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                chatRepo.enforceDisappearingMessages(currentUserId, conversationId)
+            }
+        }
+    }
+
+    suspend fun loadConversationEncryptionFingerprint(
+        conversationId: String,
+        peerUid: String?
+    ): com.example.data.security.E2eeCryptoManager.SecurityFingerprint {
+        val uid = currentUserId
+        val targetUid = peerUid.orEmpty()
+        val livePeerKey = if (targetUid.isNotBlank()) {
+            presenceByUidState.value[targetUid]?.e2eePublicKey?.takeIf { it.isNotBlank() }
+                ?: chatRepo.getPeerPublicKey(targetUid)
+        } else null
+        return com.example.data.security.E2eeCryptoManager.computeSecurityFingerprint(
+            myUid = uid,
+            peerUid = targetUid,
+            conversationId = conversationId,
+            peerPublicKeyBase64 = livePeerKey
+        )
+    }
+
+    fun shareContactToConversation(targetConversation: Conversation, profile: UserProfile) {
+        sendMessage(
+            conversation = targetConversation,
+            messageType = "contact",
+            text = "${profile.displayName} (@${profile.username})",
+            contactName = profile.displayName,
+            contactUsername = profile.username
+        )
+        showStatus("Shared @${profile.username} to ${targetConversation.displayTitle(currentUserId)}")
+    }
+
     fun blockUser(profile: UserProfile) {
         viewModelScope.launch {
             profileRepo.blockUser(profile)

@@ -96,6 +96,53 @@ class ChatRepository(
         seenTimerPrefs()?.edit()?.remove("seen_$messageId")?.apply()
     }
 
+    suspend fun getPeerPublicKey(peerUid: String): String? = fetchPeerPublicKey(peerUid)
+
+    fun getDisappearingTimerSeconds(conversationId: String): Long {
+        if (conversationId.isBlank()) return 0L
+        return seenTimerPrefs()?.getLong("disappear_$conversationId", 0L)?.coerceAtLeast(0L) ?: 0L
+    }
+
+    fun setDisappearingTimerSeconds(conversationId: String, seconds: Long) {
+        if (conversationId.isBlank()) return
+        val clean = seconds.coerceAtLeast(0L)
+        seenTimerPrefs()?.edit()?.apply {
+            if (clean == 0L) remove("disappear_$conversationId")
+            else putLong("disappear_$conversationId", clean)
+        }?.apply()
+    }
+
+    suspend fun enforceDisappearingMessages(userId: String, conversationId: String) = withContext(Dispatchers.IO) {
+        val timerSec = getDisappearingTimerSeconds(conversationId)
+        if (timerSec <= 0L) return@withContext
+        val cutoffMs = System.currentTimeMillis() - (timerSec * 1000L)
+        runCatching {
+            val allMsgs = messageDao.getMessagesForConversationSync(userId, conversationId)
+            val expired = allMsgs.filter { it.createdAtMs in 1L until cutoffMs }
+            if (expired.isNotEmpty()) {
+                for (m in expired) {
+                    messageDao.deleteByIdAllOwners(m.id)
+                    mediaStore.deleteMediaForMessageEverywhere(m.id)
+                    clearSeenAtMs(m.id)
+                    if (m.senderId == userId) {
+                        runCatching {
+                            supabase.restRpc(
+                                "uchat_delete_message_traceless",
+                                JSONObject().apply {
+                                    put("p_conversation_id", conversationId)
+                                    put("p_message_id", m.id)
+                                }
+                            )
+                        }
+                        if (m.remoteMediaUrl?.startsWith("http") == true) {
+                            runCatching { supabase.deleteStorageObjectByPublicUrl(m.remoteMediaUrl) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun fetchPeerPublicKey(peerUid: String): String? {
         if (peerUid.isBlank()) return null
         val cached = peerPublicKeyCache[peerUid]
@@ -166,19 +213,45 @@ class ChatRepository(
     }
 
     /**
-     * Permanently deletes all conversations, messages, and chat preferences across all accounts
-     * (including @UChat Admin and Service Notification) from both Supabase and local Room / disk cache.
+     * Permanently deletes all conversations, text messages, images, voice notes, audio, documents,
+     * and chat preferences across all accounts (including @UChat Admin and Service Notification)
+     * from Supabase tables, Supabase Storage (uchat-media), local Room SQLite, and local disk media cache.
      */
     suspend fun purgeAllConversationsEverywhere(userId: String = ""): Int = withContext(Dispatchers.IO) {
         var deletedCount = 0
         runCatching {
             messageDao.deleteAllMessages()
             conversationDao.deleteAllConversations()
+            mediaStore.purgeAllMediaEverywhere()
             cache?.clearAllConversationsAndMessagesCache()
         }
 
         runCatching {
-            supabase.restRpc("uchat_admin_delete_all_conversations", JSONObject())
+            val res = supabase.restRpc("uchat_admin_delete_all_conversations", JSONObject())
+            res.trim().toIntOrNull()?.let { count ->
+                deletedCount = maxOf(deletedCount, count)
+            }
+        }
+
+        // Collect all media URLs from messages before deleting rows so Storage objects are removed too
+        val mediaUrlsToDelete = mutableSetOf<String>()
+        runCatching {
+            val mediaRows = supabase.restGet(
+                table = "messages",
+                queryParams = listOf("select" to "media_url", "limit" to "1000")
+            )
+            for (i in 0 until mediaRows.length()) {
+                val url = optNullableString(mediaRows.getJSONObject(i), "media_url")
+                if (!url.isNullOrBlank() && url.startsWith("http")) {
+                    mediaUrlsToDelete.add(url)
+                }
+            }
+        }
+        for (url in mediaUrlsToDelete) {
+            runCatching { supabase.deleteStorageObjectByPublicUrl(url) }
+        }
+        runCatching {
+            supabase.purgeAllChatMediaFromStorage()
         }
 
         val convIds = mutableSetOf<String>()
@@ -209,7 +282,7 @@ class ChatRepository(
             }
         }
 
-        // 1. Delete all messages (bulk + by user/service notification + by conversation ID)
+        // 1. Delete all messages (text, images, voice, documents, audio, stickers)
         runCatching {
             supabase.restDelete("messages", listOf("conversation_id" to "neq.__none__"))
         }
@@ -239,13 +312,19 @@ class ChatRepository(
             }
         }
 
-        // 2. Delete all chat_prefs
+        // 2. Delete all chat_prefs and web history sync batches
         runCatching {
             supabase.restDelete("chat_prefs", listOf("conversation_id" to "neq.__none__"))
+        }
+        runCatching {
+            supabase.restDelete("history_sync_batches", listOf("user_id" to "neq.__none__"))
         }
         if (userId.isNotBlank()) {
             runCatching {
                 supabase.restDelete("chat_prefs", listOf("owner_id" to "eq.$userId"))
+            }
+            runCatching {
+                supabase.restDelete("history_sync_batches", listOf("user_id" to "eq.$userId"))
             }
         }
         for (cid in convIds) {
@@ -282,6 +361,7 @@ class ChatRepository(
         runCatching {
             messageDao.deleteAllMessages()
             conversationDao.deleteAllConversations()
+            mediaStore.purgeAllMediaEverywhere()
             cache?.clearAllConversationsAndMessagesCache()
         }
         deletedCount
@@ -289,8 +369,8 @@ class ChatRepository(
 
     private suspend fun ensureOneTimeGlobalConversationPurge(userId: String) {
         val prefs = seenTimerPrefs() ?: return
-        val globalKey = "uchat_global_conv_wipe_v3"
-        val userKey = "uchat_global_conv_wipe_v3_$userId"
+        val globalKey = "uchat_global_conv_media_wipe_v5"
+        val userKey = "uchat_global_conv_media_wipe_v5_$userId"
         if (!prefs.getBoolean(globalKey, false) || !prefs.getBoolean(userKey, false)) {
             purgeAllConversationsEverywhere(userId)
             prefs.edit()
@@ -498,6 +578,7 @@ class ChatRepository(
                             if (rawMsg.id.isBlank()) continue
                             if (rawMsg.deleted || rawMsg.text == "This message was deleted") {
                                 messageDao.deleteByIdAllOwners(rawMsg.id)
+                                mediaStore.deleteMediaForMessageEverywhere(rawMsg.id)
                                 clearSeenAtMs(rawMsg.id)
                                 continue
                             }
@@ -513,6 +594,7 @@ class ChatRepository(
                             }
                             if (decryptedText == "This message was deleted") {
                                 messageDao.deleteByIdAllOwners(rawMsg.id)
+                                mediaStore.deleteMediaForMessageEverywhere(rawMsg.id)
                                 clearSeenAtMs(rawMsg.id)
                                 continue
                             }
@@ -589,6 +671,7 @@ class ChatRepository(
                         // Prune server copies strictly AFTER delivered + seen + expiry (3h photos / 12h text & voice)
                         launch(Dispatchers.IO) {
                             pruneDeliveredServerCopiesIfEligible(userId, conversationId)
+                            enforceDisappearingMessages(userId, conversationId)
                         }
                     }
                     flushPendingMessages(userId)
@@ -1269,12 +1352,24 @@ class ChatRepository(
             val nowMs = System.currentTimeMillis()
             val existing = messageDao.getById(uid, messageId)
             messageDao.deleteByIdAllOwners(messageId)
+            mediaStore.deleteMediaForMessageEverywhere(messageId)
             clearSeenAtMs(messageId)
+
+            runCatching {
+                supabase.restRpc(
+                    "uchat_delete_message_traceless",
+                    JSONObject().apply {
+                        put("p_conversation_id", conversationId)
+                        put("p_message_id", messageId)
+                    }
+                )
+            }
 
             val patchBody = JSONObject().apply {
                 put("text", "")
                 put("deleted", true)
                 put("media_url", JSONObject.NULL)
+                put("media_name", JSONObject.NULL)
                 put("updated_at", nowIso(nowMs))
             }
             runCatching {
@@ -1282,12 +1377,6 @@ class ChatRepository(
                     "messages",
                     listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId"),
                     patchBody
-                )
-            }
-            runCatching {
-                supabase.restDelete(
-                    "messages",
-                    listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId")
                 )
             }
             if (existing?.remoteMediaUrl?.startsWith("http") == true) {

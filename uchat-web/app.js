@@ -278,6 +278,59 @@
     } catch (_) {}
   }
 
+  async function cacheClearAll() {
+    try {
+      const db = await openLocalDb();
+      if (!db) return;
+      await new Promise((resolve) => {
+        const tx = db.transaction(["conversations", "messages"], "readwrite");
+        tx.objectStore("conversations").clear();
+        tx.objectStore("messages").clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (_) {}
+  }
+
+  async function cachePruneStaleConversations(validIdsSet) {
+    try {
+      const db = await openLocalDb();
+      if (!db) return;
+      await new Promise((resolve) => {
+        const tx = db.transaction(["conversations", "messages"], "readwrite");
+        const convStore = tx.objectStore("conversations");
+        const msgStore = tx.objectStore("messages");
+        const convReq = convStore.getAllKeys();
+        convReq.onsuccess = () => {
+          const keys = convReq.result || [];
+          keys.forEach((cid) => {
+            if (!validIdsSet.has(cid)) {
+              convStore.delete(cid);
+              const idx = msgStore.index("by_conv");
+              const mReq = idx.getAllKeys(IDBKeyRange.only(cid));
+              mReq.onsuccess = () => {
+                (mReq.result || []).forEach((mid) => msgStore.delete(mid));
+              };
+            }
+          });
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (_) {}
+  }
+
+  async function cacheDeleteMessagesByIds(ids) {
+    if (!ids.length) return;
+    try {
+      const db = await openLocalDb();
+      if (!db) return;
+      const tx = db.transaction("messages", "readwrite");
+      const store = tx.objectStore("messages");
+      ids.forEach((id) => store.delete(id));
+    } catch (_) {}
+  }
+
   async function cacheLoadConversations() {
     try {
       const db = await openLocalDb();
@@ -302,7 +355,9 @@
         const idx = tx.objectStore("messages").index("by_conv");
         const req = idx.getAll(IDBKeyRange.only(convId));
         req.onsuccess = () => {
-          const rows = req.result || [];
+          const rows = (req.result || []).filter(
+            (m) => !m.deleted && m.text !== "This message was deleted"
+          );
           rows.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
           resolve(rows);
         };
@@ -311,6 +366,79 @@
     } catch (_) {
       return [];
     }
+  }
+
+  async function purgeAllChatMediaViaStorageApi() {
+    if (!config.url || !config.anonKey) return;
+    const paths = new Set();
+    try {
+      const listed = await rpc("uchat_list_chat_media_paths", {}, true);
+      if (Array.isArray(listed)) {
+        listed.forEach((p) => {
+          const clean = String(p || "").trim().replace(/^\/+/, "");
+          const low = clean.toLowerCase();
+          if (
+            clean &&
+            !low.includes("/avatars/") &&
+            !low.startsWith("avatars/") &&
+            !low.includes("/channels/") &&
+            !low.includes("/channel_posts/")
+          ) {
+            paths.add(clean);
+          }
+        });
+      }
+    } catch (_) {}
+
+    const allPaths = Array.from(paths);
+    if (!allPaths.length) return;
+    const headers = {
+      apikey: config.anonKey,
+      Authorization: `Bearer ${config.anonKey}`,
+      "Content-Type": "application/json"
+    };
+    if (activeSession?.session_token) {
+      headers["x-uchat-token"] = activeSession.session_token;
+    }
+    for (let i = 0; i < allPaths.length; i += 100) {
+      const chunk = allPaths.slice(i, i + 100);
+      try {
+        await fetch(`${config.url}/storage/v1/object/uchat-media`, {
+          method: "DELETE",
+          headers,
+          body: JSON.stringify({ prefixes: chunk })
+        });
+      } catch (_) {}
+    }
+  }
+
+  async function ensureWebGlobalPurge() {
+    const flagKey = "uchat_web_global_purge_v5";
+    let alreadyPurged = false;
+    try {
+      alreadyPurged = window.localStorage.getItem(flagKey) === "1";
+    } catch (_) {}
+    if (alreadyPurged) return;
+
+    conversations = [];
+    activeConversationId = null;
+    messagesByConv.clear();
+    chatPrefsByConv.clear();
+    unreadCountsByConv.clear();
+    await cacheClearAll();
+    try {
+      await purgeAllChatMediaViaStorageApi();
+    } catch (_) {}
+    try {
+      await rpc("uchat_admin_delete_all_conversations", {}, true);
+    } catch (_) {}
+    await cacheClearAll();
+    emptyChatEl.classList.remove("hidden");
+    activeChatEl.classList.add("hidden");
+    renderConversations();
+    try {
+      window.localStorage.setItem(flagKey, "1");
+    } catch (_) {}
   }
 
   async function rpc(fnName, body = {}, useSession = false) {
@@ -1059,7 +1187,9 @@
   }
 
   function renderMessages(convId) {
-    const list = messagesByConv.get(convId) || [];
+    const list = (messagesByConv.get(convId) || []).filter(
+      (msg) => !msg.deleted && msg.text !== "This message was deleted"
+    );
     messageListEl.textContent = "";
     const uid = activeSession?.user_id;
 
@@ -1091,9 +1221,7 @@
 
       const bodyText = document.createElement("div");
       bodyText.style.whiteSpace = "pre-wrap";
-      bodyText.textContent = msg.deleted
-        ? "This message was deleted"
-        : (msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : ""));
+      bodyText.textContent = msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : "");
       bubble.appendChild(bodyText);
 
       const timeEl = document.createElement("div");
@@ -1115,8 +1243,20 @@
       `conversations?member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&order=last_message_at.desc`
     );
     if (Array.isArray(rows)) {
+      const validIds = new Set(rows.map((c) => c.id));
       conversations = rows;
-      cachePutAll("conversations", rows);
+      Array.from(messagesByConv.keys()).forEach((cid) => {
+        if (!validIds.has(cid)) messagesByConv.delete(cid);
+      });
+      await cachePruneStaleConversations(validIds);
+      if (rows.length) {
+        await cachePutAll("conversations", rows);
+      }
+      if (activeConversationId && !validIds.has(activeConversationId)) {
+        activeConversationId = null;
+        activeChatEl.classList.add("hidden");
+        emptyChatEl.classList.remove("hidden");
+      }
       renderConversations();
       updateActiveChatHeader();
       refreshProfilesForConversations();
@@ -1132,15 +1272,30 @@
     );
     if (Array.isArray(rows)) {
       const ordered = rows.reverse();
-      const existing = messagesByConv.get(convId) || [];
+      const deletedIds = ordered
+        .filter((m) => m.deleted || m.text === "This message was deleted")
+        .map((m) => m.id)
+        .filter(Boolean);
+      const visibleRemote = ordered.filter(
+        (m) => !m.deleted && m.text !== "This message was deleted"
+      );
+      if (deletedIds.length) {
+        await cacheDeleteMessagesByIds(deletedIds);
+      }
+      const deletedSet = new Set(deletedIds);
+      const existing = (messagesByConv.get(convId) || []).filter(
+        (m) => !m.deleted && m.text !== "This message was deleted" && !deletedSet.has(m.id)
+      );
       const mergedMap = new Map();
       existing.forEach((m) => mergedMap.set(m.id, m));
-      ordered.forEach((m) => mergedMap.set(m.id, m));
+      visibleRemote.forEach((m) => mergedMap.set(m.id, m));
       const merged = Array.from(mergedMap.values()).sort(
         (a, b) => new Date(a.created_at) - new Date(b.created_at)
       );
       messagesByConv.set(convId, merged);
-      cachePutAll("messages", ordered);
+      if (visibleRemote.length) {
+        await cachePutAll("messages", visibleRemote);
+      }
       if (activeConversationId === convId) {
         renderMessages(convId);
         markConversationReadOnWeb(convId);
@@ -1232,6 +1387,7 @@
     showScreen("workspace");
     updateMeHeader();
 
+    await ensureWebGlobalPurge();
     const cachedConvs = await cacheLoadConversations();
     if (cachedConvs.length) {
       conversations = cachedConvs.sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at));

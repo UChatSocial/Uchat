@@ -458,6 +458,55 @@ class LocalMediaStore(
     }
 
     /**
+     * Permanently deletes local media files and Room media index rows for a specific deleted message
+     * across all logged-in accounts on this device.
+     */
+    suspend fun deleteMediaForMessageEverywhere(messageId: String) = withContext(Dispatchers.IO) {
+        if (messageId.isBlank()) return@withContext
+        runCatching {
+            val rows = mediaDao.getByMessageIdAllOwners(messageId)
+            mediaDao.deleteByMessageIdAllOwners(messageId)
+            rows.forEach { rec ->
+                if (rec.localPath.isNotBlank()) {
+                    runCatching { File(rec.localPath).delete() }
+                }
+            }
+            val playCache = File(appContext.cacheDir, "uchat_play_${messageId.hashCode()}.m4a")
+            if (playCache.exists()) {
+                runCatching { playCache.delete() }
+            }
+        }
+    }
+
+    /**
+     * Completely wipes ALL local chat images, voice messages, audio, videos, documents,
+     * and temporary voice/share cache files across all accounts on this device.
+     */
+    suspend fun purgeAllMediaEverywhere() = withContext(Dispatchers.IO) {
+        runCatching {
+            mediaDao.deleteAllMediaEverywhere()
+        }
+        runCatching {
+            val mediaRoot = File(appContext.filesDir, "uchat_media")
+            if (mediaRoot.exists()) {
+                mediaRoot.deleteRecursively()
+            }
+        }
+        runCatching {
+            appContext.cacheDir?.listFiles()?.forEach { child ->
+                val name = child.name
+                if (name.startsWith("uchat_voice_") ||
+                    name.startsWith("uchat_play_") ||
+                    name == "shared_imports" ||
+                    name == "image_cache"
+                ) {
+                    child.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    /**
      * Reads and validates a picked document/audio URI into bytes up to 8 MB,
      * rejecting any MP4 or video file by MIME type, extension, or magic bytes.
      */

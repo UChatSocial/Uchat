@@ -674,6 +674,141 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Lists all chat media files (images, voice messages, audio, videos, documents, files)
+     * in uchat-media via RPC + Storage List API and deletes them via the official Supabase Storage REST API,
+     * preserving profile avatars and channel avatars.
+     */
+    suspend fun purgeAllChatMediaFromStorage(): Int = withContext(Dispatchers.IO) {
+        if (!SupabaseConfig.isConfigured) return@withContext 0
+        val token = auth.currentSessionToken().orEmpty()
+        val objectPathsToDelete = linkedSetOf<String>()
+
+        // 1. Fetch complete exact list of chat media paths via SQL SELECT RPC (fast & complete)
+        runCatching {
+            val raw = restRpc("uchat_list_chat_media_paths", JSONObject()).trim()
+            if (raw.startsWith("[")) {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val path = arr.optString(i, "").trim().trimStart('/')
+                    val lowerPath = path.lowercase()
+                    if (path.isNotBlank() &&
+                        !lowerPath.contains("/avatars/") &&
+                        !lowerPath.startsWith("avatars/") &&
+                        !lowerPath.contains("/channels/") &&
+                        !lowerPath.contains("/channel_posts/")
+                    ) {
+                        objectPathsToDelete.add(path)
+                    }
+                }
+            }
+        }
+
+        // 2. Also walk Storage List API as fallback in case RPC is not yet deployed
+        var apiCalls = 0
+        val maxApiCalls = 120
+        fun walkPrefix(prefix: String, depth: Int) {
+            if (depth > 3 || apiCalls >= maxApiCalls) return
+            apiCalls++
+            val listUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/list/$MEDIA_BUCKET"
+            val body = JSONObject().apply {
+                put("prefix", prefix)
+                put("limit", 1000)
+                put("offset", 0)
+            }
+            val reqBuilder = Request.Builder()
+                .url(listUrl)
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON_TYPE))
+            if (token.isNotBlank()) {
+                reqBuilder.addHeader("x-uchat-token", token)
+            }
+            runCatching {
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return
+                    val raw = resp.body?.string().orEmpty()
+                    if (raw.isBlank()) return
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim()
+                        if (name.isBlank() || name == ".emptyFolderPlaceholder") continue
+                        val idVal = optNullableString(obj, "id")
+                        val meta = obj.optJSONObject("metadata")
+                        val fullPath = if (prefix.isBlank()) name else "$prefix/$name"
+                        if (idVal == null && meta == null) {
+                            val lowerSeg = name.lowercase()
+                            if (lowerSeg != "avatars" && lowerSeg != "channels" && lowerSeg != "channel_posts") {
+                                walkPrefix(fullPath, depth + 1)
+                            }
+                        } else {
+                            val lowerPath = fullPath.lowercase()
+                            if (!lowerPath.contains("/avatars/") &&
+                                !lowerPath.startsWith("avatars/") &&
+                                !lowerPath.contains("/channels/") &&
+                                !lowerPath.contains("/channel_posts/")
+                            ) {
+                                objectPathsToDelete.add(fullPath)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (objectPathsToDelete.isEmpty()) {
+            walkPrefix("", 0)
+        }
+
+        if (objectPathsToDelete.isEmpty()) return@withContext 0
+
+        // 3. Delete via official Supabase Storage batch DELETE API (chunks of 100) with per-object fallback
+        var deleted = 0
+        val chunks = objectPathsToDelete.toList().chunked(100)
+        for (chunk in chunks) {
+            val batchSuccess = runCatching {
+                val batchUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET"
+                val prefixesArr = JSONArray().apply { chunk.forEach { put(it) } }
+                val payload = JSONObject().put("prefixes", prefixesArr)
+                val reqBuilder = Request.Builder()
+                    .url(batchUrl)
+                    .addHeader("apikey", SupabaseConfig.anonKey)
+                    .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                    .addHeader("Content-Type", "application/json")
+                    .delete(payload.toString().toRequestBody(JSON_TYPE))
+                if (token.isNotBlank()) {
+                    reqBuilder.addHeader("x-uchat-token", token)
+                }
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    resp.isSuccessful
+                }
+            }.getOrDefault(false)
+
+            if (batchSuccess) {
+                deleted += chunk.size
+            } else {
+                for (path in chunk) {
+                    runCatching {
+                        val deleteUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET/$path"
+                        val reqBuilder = Request.Builder()
+                            .url(deleteUrl)
+                            .addHeader("apikey", SupabaseConfig.anonKey)
+                            .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                            .delete()
+                        if (token.isNotBlank()) {
+                            reqBuilder.addHeader("x-uchat-token", token)
+                        }
+                        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.isSuccessful || resp.code == 404) deleted++
+                        }
+                    }
+                }
+            }
+        }
+        deleted
+    }
+
     private fun buildRestUrl(table: String, queryParams: List<Pair<String, String>>): String {
         val base = "${SupabaseConfig.baseUrl}/rest/v1/$table"
         if (queryParams.isEmpty()) return base

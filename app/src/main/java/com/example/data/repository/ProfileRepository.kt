@@ -552,6 +552,22 @@ class ProfileRepository(
         }
     }
 
+    suspend fun deleteContact(contactUid: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (contactUid.isBlank()) return Result.success(Unit)
+        return try {
+            supabase.restDelete(
+                table = "contacts",
+                queryParams = listOf("owner_id" to "eq.$uid", "contact_uid" to "eq.$contactUid")
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun observeBlockedUsers(userId: String): Flow<List<BlockedUser>> =
         supabase.observeTable(setOf("blocked_users"), fallbackPollMs = 15_000L) {
             val rows = supabase.restGet(

@@ -1924,12 +1924,8 @@ begin
       )
     limit 200
   loop
-    if v_msg.media_url is not null and position(v_marker in v_msg.media_url) > 0 then
-      v_obj_path := substring(v_msg.media_url from position(v_marker in v_msg.media_url) + length(v_marker));
-      if v_obj_path <> '' then
-        delete from storage.objects where bucket_id = 'uchat-media' and name = v_obj_path;
-      end if;
-    end if;
+    -- Note: Supabase forbids direct SQL DELETE on storage.objects;
+    -- attached media files are deleted via the Supabase Storage API from clients.
     delete from public.messages where id = v_msg.id;
     v_deleted := v_deleted + 1;
   end loop;
@@ -4331,6 +4327,222 @@ $$;
 grant execute on function public.uchat_web_create_qr(text, text, text, text) to anon, authenticated;
 grant execute on function public.uchat_approve_qr_link(text, text, text, text, text, text) to anon, authenticated;
 
+-- ============================================================================
+-- UChat v7: Complete Global Purge (All Conversations, Images, Text, Voice & Media),
+-- Traceless Message Deletion, Storage API Media Listing, and Strict Read-Only Guard
+-- ============================================================================
+
+-- 1. Ensure Storage bucket policies allow the app & UChat Web to delete chat media via Storage API
+--    (Supabase blocks direct SQL DELETE on storage.objects via storage.protect_delete())
+drop policy if exists "uchat_media_public_read" on storage.objects;
+create policy "uchat_media_public_read" on storage.objects
+  for select to public using (bucket_id = 'uchat-media');
+drop policy if exists "uchat_media_auth_delete" on storage.objects;
+create policy "uchat_media_auth_delete" on storage.objects
+  for delete to anon, authenticated using (bucket_id = 'uchat-media');
+
+-- 2. Immediately delete ALL messages (text, images, voice, documents, stickers),
+--    chat preferences, web history sync batches, and conversations across ALL accounts
+--    (including @UChat Admin, Service Notification, Affiliates, and regular users)
+delete from public.messages;
+delete from public.chat_prefs;
+delete from public.history_sync_batches;
+delete from public.conversations;
+
+-- 3. Ensure RLS allows members & admins to delete conversations and messages cleanly
+drop policy if exists "conversations_delete_member" on public.conversations;
+create policy "conversations_delete_member" on public.conversations
+  for delete to anon, authenticated
+  using (public.uchat_uid() = any(member_uids) or public.uchat_is_admin(public.uchat_uid()));
+
+drop policy if exists "messages_delete_sender" on public.messages;
+create policy "messages_delete_sender" on public.messages
+  for delete to anon, authenticated
+  using (
+    public.uchat_uid() = sender_id
+    or public.uchat_uid() = any(member_uids)
+    or public.uchat_is_admin(public.uchat_uid())
+  );
+
+-- 4. RPC: List all chat media object paths in uchat-media (excluding avatars & channels)
+--    so Android App and UChat Web can delete them cleanly via Supabase Storage REST API
+create or replace function public.uchat_list_chat_media_paths()
+returns text[]
+language sql
+stable
+security definer
+set search_path = public, storage, extensions
+as $$
+  select coalesce(array_agg(o.name), '{}'::text[])
+  from storage.objects o
+  where o.bucket_id = 'uchat-media'
+    and coalesce(o.name, '') <> ''
+    and o.name !~* '(^|/)(avatars|channels|channel_posts)/';
+$$;
+
+grant execute on function public.uchat_list_chat_media_paths() to anon, authenticated;
+
+-- 5. RPC: Permanently delete all conversations, messages, chat preferences, and sync batches
+create or replace function public.uchat_admin_delete_all_conversations()
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_conv_count int := 0;
+  v_msg_count int := 0;
+begin
+  delete from public.messages;
+  get diagnostics v_msg_count = row_count;
+
+  delete from public.chat_prefs;
+  delete from public.history_sync_batches;
+
+  delete from public.conversations;
+  get diagnostics v_conv_count = row_count;
+
+  return v_conv_count + v_msg_count;
+end;
+$$;
+
+grant execute on function public.uchat_admin_delete_all_conversations() to anon, authenticated;
+
+-- 6. RPC: Traceless message deletion (clears message content & restores conversation preview
+--    to previous remaining message with zero "This message was deleted" container;
+--    attached Storage media is removed by the client via Supabase Storage API)
+create or replace function public.uchat_delete_message_traceless(
+  p_conversation_id text,
+  p_message_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_msg record;
+  v_prev record;
+  v_preview text := '';
+  v_type text := 'text';
+  v_sender text := '';
+  v_at timestamptz := now();
+begin
+  select id, conversation_id, sender_id, media_url
+  into v_msg
+  from public.messages
+  where id = p_message_id and conversation_id = p_conversation_id
+  limit 1;
+
+  if v_msg is null then
+    return false;
+  end if;
+
+  if v_uid is not null and v_msg.sender_id <> v_uid and not public.uchat_is_admin(v_uid) then
+    return false;
+  end if;
+
+  update public.messages
+  set deleted = true,
+      text = '',
+      media_url = null,
+      media_name = null,
+      waveform = null,
+      updated_at = now()
+  where id = p_message_id and conversation_id = p_conversation_id;
+
+  select id, sender_id, message_type, text, media_name, contact_name, created_at
+  into v_prev
+  from public.messages
+  where conversation_id = p_conversation_id
+    and id <> p_message_id
+    and coalesce(deleted, false) = false
+    and coalesce(text, '') <> 'This message was deleted'
+  order by created_at desc
+  limit 1;
+
+  if v_prev is not null then
+    v_type := coalesce(v_prev.message_type, 'text');
+    v_sender := coalesce(v_prev.sender_id, '');
+    v_at := coalesce(v_prev.created_at, now());
+    v_preview := case v_type
+      when 'image' then case when coalesce(v_prev.text, '') <> '' then '📷 ' || v_prev.text else '📷 Photo' end
+      when 'voice' then '🎤 Voice message'
+      when 'audio' then '🎵 ' || coalesce(nullif(v_prev.media_name, ''), 'Audio')
+      when 'document' then '📄 ' || coalesce(nullif(v_prev.media_name, ''), 'Document')
+      when 'sticker' then '😊 Sticker'
+      when 'location' then '📍 Location'
+      when 'contact' then '👤 ' || coalesce(nullif(v_prev.contact_name, ''), 'Contact')
+      else left(regexp_replace(coalesce(v_prev.text, ''), '\[/?(b|i|u|s)\]|\[color=#[0-9A-Fa-f]{6}\]|\[/color\]', '', 'gi'), 140)
+    end;
+  end if;
+
+  update public.conversations
+  set last_message_text = v_preview,
+      last_message_type = v_type,
+      last_message_sender_id = v_sender,
+      last_message_at = v_at,
+      updated_at = now()
+  where id = p_conversation_id;
+
+  return true;
+end;
+$$;
+
+grant execute on function public.uchat_delete_message_traceless(text, uuid) to anon, authenticated;
+
+-- 7. Strict Server-Side Guard: No one can send messages or media to
+--    UChat Service Notification, @UChat Admin, or any UChat Affiliate account
+create or replace function public.uchat_enforce_message_no_reply_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_peer_uid text;
+  v_peer record;
+begin
+  if current_setting('uchat.bypass_no_reply_guard', true) = '1' then
+    return new;
+  end if;
+
+  if new.conversation_id like 'direct_%' then
+    foreach v_peer_uid in array coalesce(new.member_uids, '{}'::text[]) loop
+      if v_peer_uid <> new.sender_id then
+        select id, is_admin, is_affiliate, is_service_account, no_one_can_reply, username_lower
+        into v_peer
+        from public.profiles
+        where id = v_peer_uid
+        limit 1;
+
+        if v_peer is not null then
+          if coalesce(v_peer.is_service_account, false)
+             or v_peer.id = 'uchat_service_notification'
+             or coalesce(v_peer.is_admin, false)
+             or coalesce(v_peer.is_affiliate, false)
+             or lower(coalesce(v_peer.username_lower, '')) = 'uchat'
+             or coalesce(v_peer.no_one_can_reply, false) then
+            raise exception 'You cannot send messages to this official or affiliate account';
+          end if;
+        elsif v_peer_uid = 'uchat_service_notification' or v_peer_uid = 'usr_uchat_admin' then
+          raise exception 'You cannot send messages to this official or affiliate account';
+        end if;
+      end if;
+    end loop;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_messages_enforce_no_reply on public.messages;
+create trigger trg_messages_enforce_no_reply
+before insert on public.messages
+for each row execute function public.uchat_enforce_message_no_reply_guard();
+
 notify pgrst, 'reload schema';
+
 
 

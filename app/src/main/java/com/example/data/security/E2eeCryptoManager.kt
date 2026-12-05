@@ -291,6 +291,94 @@ object E2eeCryptoManager {
         }
     }
 
+    data class SecurityFingerprint(
+        val isActive: Boolean,
+        val safetyNumberGroups: List<String>,
+        val hexFingerprint: String,
+        val gridBytes: ByteArray,
+        val algorithmLabel: String,
+        val statusNote: String
+    ) {
+        val formattedSafetyNumber: String
+            get() = safetyNumberGroups.chunked(3).joinToString("\n") { it.joinToString("  ") }
+    }
+
+    /**
+     * Computes a deterministic End-to-End Encryption verification fingerprint shared identically
+     * by both participants from their ECDH P-256 public keys + derived conversation key.
+     */
+    fun computeSecurityFingerprint(
+        myUid: String,
+        peerUid: String,
+        conversationId: String,
+        peerPublicKeyBase64: String?
+    ): SecurityFingerprint {
+        val myPub = getOrCreatePublicKeyBase64(myUid)
+        if (myPub.isNullOrBlank() || peerPublicKeyBase64.isNullOrBlank() || peerUid.isBlank()) {
+            return SecurityFingerprint(
+                isActive = false,
+                safetyNumberGroups = emptyList(),
+                hexFingerprint = "",
+                gridBytes = ByteArray(32),
+                algorithmLabel = "ECDH P-256 + AES-256-GCM",
+                statusNote = "Waiting for both accounts to finish E2EE key exchange on an updated device."
+            )
+        }
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            // Sort (uid, pubKey) deterministically so both sender and receiver get the exact same key visualization
+            val ordered = listOf(myUid to myPub.trim(), peerUid to peerPublicKeyBase64.trim()).sortedBy { it.first }
+            md.update("uchat-e2ee-verify-v1|".toByteArray(Charsets.UTF_8))
+            md.update(conversationId.toByteArray(Charsets.UTF_8))
+            ordered.forEach { (uid, pub) ->
+                md.update("|".toByteArray(Charsets.UTF_8))
+                md.update(uid.toByteArray(Charsets.UTF_8))
+                md.update(":".toByteArray(Charsets.UTF_8))
+                md.update(pub.toByteArray(Charsets.UTF_8))
+            }
+            val sharedSecret = deriveConversationKey(myUid, conversationId, peerPublicKeyBase64)?.encoded
+            if (sharedSecret != null) {
+                md.update("|secret:".toByteArray(Charsets.UTF_8))
+                md.update(sharedSecret)
+            }
+            val digest = md.digest() // 32 bytes
+            val digest2 = java.security.MessageDigest.getInstance("SHA-256").digest(digest + "v2".toByteArray(Charsets.UTF_8))
+            val combined = digest + digest2 // 64 bytes
+
+            // Build 12 groups of 5 decimal digits (60-digit safety number)
+            val groups = (0 until 12).map { idx ->
+                val o = idx * 4
+                val v = ((combined[o].toInt() and 0xFF).toLong() shl 24) or
+                    ((combined[o + 1].toInt() and 0xFF).toLong() shl 16) or
+                    ((combined[o + 2].toInt() and 0xFF).toLong() shl 8) or
+                    (combined[o + 3].toInt() and 0xFF).toLong()
+                String.format(java.util.Locale.US, "%05d", v % 100_000L)
+            }
+            val hex = digest.joinToString("") { "%02X".format(it) }
+                .chunked(4)
+                .joinToString(" ")
+
+            SecurityFingerprint(
+                isActive = sharedSecret != null,
+                safetyNumberGroups = groups,
+                hexFingerprint = hex,
+                gridBytes = digest,
+                algorithmLabel = "ECDH P-256 + HKDF-SHA256 + AES-256-GCM",
+                statusNote = "Messages, photos, voice notes, and files in this chat are end-to-end encrypted. Compare this image and code with your contact to verify."
+            )
+        } catch (e: Exception) {
+            Log.w(E2EE_TAG, "Failed computing security fingerprint: ${e.message}")
+            SecurityFingerprint(
+                isActive = false,
+                safetyNumberGroups = emptyList(),
+                hexFingerprint = "",
+                gridBytes = ByteArray(32),
+                algorithmLabel = "ECDH P-256 + AES-256-GCM",
+                statusNote = "Unable to compute encryption fingerprint on this device."
+            )
+        }
+    }
+
     fun clearUserKeys(userId: String) {
         if (userId.isBlank()) return
         privateKeyCache.remove(userId)
