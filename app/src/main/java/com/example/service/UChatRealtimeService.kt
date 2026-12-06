@@ -21,11 +21,13 @@ import androidx.core.content.ContextCompat
 import com.example.data.cache.LocalChatCache
 import com.example.data.model.AppTimestamp
 import com.example.data.model.UserProfile
+import com.example.data.security.E2eeCryptoManager
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseConfig
 import com.example.data.supabase.UChatAuthManager
 import com.example.media.CallAudioController
 import com.example.media.NotificationHelper
+import com.example.ui.components.stripRichFormatting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,6 +85,7 @@ class UChatRealtimeService : Service() {
     private val convMetaCache = ConcurrentHashMap<String, ConvMeta>()
     private val mutedConvIds = ConcurrentHashMap.newKeySet<String>()
     private val profileReadOnlyCache = ConcurrentHashMap<String, Boolean>()
+    private val peerPublicKeyCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var baselineInitialized = false
@@ -543,6 +546,52 @@ class UChatRealtimeService : Service() {
         return readOnly
     }
 
+    private suspend fun resolveNotificationE2eeKey(
+        myUid: String,
+        conversationId: String,
+        peerUid: String?,
+        isGroup: Boolean,
+        isService: Boolean
+    ): E2eeCryptoManager.DerivedConversationKey? {
+        if (isGroup || isService) return null
+        if (!conversationId.startsWith("direct_")) return null
+        val targetPeer = peerUid?.takeIf { it.isNotBlank() && it != myUid } ?: return null
+        if (targetPeer == UserProfile.SERVICE_NOTIFICATION_UID) return null
+
+        // Make sure local identity key is ready even when woken in background
+        E2eeCryptoManager.init(applicationContext)
+
+        val cachedPub = peerPublicKeyCache[targetPeer]?.takeIf { it.isNotBlank() }
+        val peerPub = cachedPub ?: runCatching {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf(
+                    "select" to "e2ee_public_key",
+                    "id" to "eq.$targetPeer",
+                    "limit" to "1"
+                )
+            )
+            if (rows.length() > 0) {
+                val raw = rows.getJSONObject(0).optString("e2ee_public_key", "").trim()
+                if (raw.isNotBlank() && raw != "null") {
+                    peerPublicKeyCache[targetPeer] = raw
+                    raw
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        return E2eeCryptoManager.deriveDirectKeyBundle(
+            myUid = myUid,
+            peerUid = targetPeer,
+            conversationId = conversationId,
+            peerPublicKeyBase64 = peerPub
+        )
+    }
+
     private suspend fun pollIncomingMessages(myUid: String) {
         val settings = localCache.getSettings(myUid)
         if (settings?.msgNotif == false && settings.groupNotif == false) return
@@ -652,13 +701,47 @@ class UChatRealtimeService : Service() {
             }
             val msgType = obj.optString("message_type", "text")
             val rawText = obj.optString("text", "").trim()
+            val peerUidForCrypto = meta?.peerUid?.takeIf { it.isNotBlank() && it != myUid }
+                ?: senderId.takeIf { it.isNotBlank() && it != myUid }
+            val decryptedRaw = if (E2eeCryptoManager.isEncryptedText(rawText)) {
+                val keyBundle = resolveNotificationE2eeKey(
+                    myUid = myUid,
+                    conversationId = convId,
+                    peerUid = peerUidForCrypto,
+                    isGroup = isGroup,
+                    isService = isServiceSender
+                )
+                val firstTry = keyBundle?.let { E2eeCryptoManager.decryptText(rawText, it) }
+                if (firstTry != null) {
+                    firstTry
+                } else if (!peerUidForCrypto.isNullOrBlank()) {
+                    // Peer may have rotated/published key recently — refresh once
+                    peerPublicKeyCache.remove(peerUidForCrypto)
+                    val refreshedBundle = resolveNotificationE2eeKey(
+                        myUid = myUid,
+                        conversationId = convId,
+                        peerUid = peerUidForCrypto,
+                        isGroup = isGroup,
+                        isService = isServiceSender
+                    )
+                    refreshedBundle?.let { E2eeCryptoManager.decryptText(rawText, it) } ?: ""
+                } else {
+                    ""
+                }
+            } else {
+                rawText
+            }
+            val cleanText = stripRichFormatting(decryptedRaw).trim()
             val preview = when {
-                rawText.isNotBlank() -> rawText
-                msgType == "image" -> "Photo"
-                msgType == "voice" -> "Voice message"
-                msgType == "audio" -> "Audio"
-                msgType == "video" -> "Video"
-                msgType == "document" -> "Document"
+                cleanText.isNotBlank() && !E2eeCryptoManager.isEncryptedText(cleanText) -> cleanText
+                msgType == "image" -> "📷 Photo"
+                msgType == "voice" -> "🎤 Voice message"
+                msgType == "audio" -> "🎵 Audio"
+                msgType == "video" -> "🎬 Video"
+                msgType == "document" -> "📄 Document"
+                msgType == "sticker" -> "🎨 Sticker"
+                msgType == "location" -> "📍 Shared location"
+                msgType == "contact" -> "👤 Shared contact"
                 else -> "New message"
             }
             if (isGroup && settings?.groupNotif == false) continue
@@ -771,6 +854,27 @@ class UChatRealtimeService : Service() {
                     }
                 }
 
+                val isGroupConv = meta?.kind == "group" || !conversationId.startsWith("direct_")
+                val peerUidForReply = meta?.peerUid?.takeIf { it.isNotBlank() && it != myUid }
+                    ?: members.firstOrNull { it != myUid }
+                val replyKey = resolveNotificationE2eeKey(
+                    myUid = myUid,
+                    conversationId = conversationId,
+                    peerUid = peerUidForReply,
+                    isGroup = isGroupConv,
+                    isService = meta?.isService == true
+                )
+                val outgoingText = if (replyKey != null) {
+                    E2eeCryptoManager.encryptText(cleanText, replyKey)
+                } else {
+                    cleanText
+                }
+                val outgoingPreview = if (replyKey != null) {
+                    E2eeCryptoManager.encryptText(cleanText.take(140), replyKey)
+                } else {
+                    cleanText.take(140)
+                }
+
                 val now = nowIso(System.currentTimeMillis())
                 val msgPayload = JSONObject().apply {
                     put("conversation_id", conversationId)
@@ -778,7 +882,7 @@ class UChatRealtimeService : Service() {
                     put("sender_name", senderName)
                     put("member_uids", listToJsonArray(members))
                     put("message_type", "text")
-                    put("text", cleanText)
+                    put("text", outgoingText)
                     put("delivered_to", listToJsonArray(listOf(myUid)))
                     put("read_by", listToJsonArray(listOf(myUid)))
                     put("created_at", now)
@@ -787,7 +891,7 @@ class UChatRealtimeService : Service() {
                 supabase.restPost("messages", msgPayload)
 
                 val convPatch = JSONObject().apply {
-                    put("last_message_text", cleanText.take(140))
+                    put("last_message_text", outgoingPreview)
                     put("last_message_type", "text")
                     put("last_message_sender_id", myUid)
                     put("last_message_at", now)

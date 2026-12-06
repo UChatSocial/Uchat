@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.example.data.cache.LocalChatCache
+import com.example.data.local.ConversationEntity
 import com.example.data.local.LocalMappers.toEntity
 import com.example.data.local.LocalMappers.toModel
 import com.example.data.local.LocalMediaStore
@@ -436,8 +437,12 @@ class ChatRepository(
                     val merged = remoteConversations.map { remote ->
                         val local = conversationDao.getById(userId, remote.id)
                         val remoteEntity = remote.toEntity(userId)
+
+                        // Only preserve local preview when this conversation has an unsent pending message;
+                        // otherwise trust remote (so deleted messages immediately clear/revert on chat list!)
                         if (local != null &&
-                            local.lastMessageAtMs > remoteEntity.lastMessageAtMs &&
+                            remote.id in pendingConvIds &&
+                            local.lastMessageAtMs >= remoteEntity.lastMessageAtMs &&
                             local.lastMessageText != "This message was deleted"
                         ) {
                             remoteEntity.copy(
@@ -447,13 +452,18 @@ class ChatRepository(
                                 lastMessageAtMs = local.lastMessageAtMs
                             )
                         } else {
-                            remoteEntity
+                            val resolvedPreview = resolveConversationListPreview(
+                                userId = userId,
+                                remote = remote,
+                                localConv = local
+                            )
+                            remoteEntity.copy(lastMessageText = resolvedPreview)
                         }
                     }
                     if (merged.isNotEmpty()) {
                         conversationDao.upsertAll(merged)
                     }
-                    cache?.putConversations(userId, remoteConversations)
+                    cache?.putConversations(userId, merged.map { it.toModel() })
                     flushPendingMessages(userId)
                 }
             } catch (ce: CancellationException) {
@@ -466,6 +476,146 @@ class ChatRepository(
 
         localJob.join()
         remoteJob.cancel()
+    }
+
+    /**
+     * Resolves the human-readable last message preview for the Chat List:
+     *  - Transparently decrypts E2EE `e2ee:v1:` / `e2ee:v2:` previews stored on Supabase.
+     *  - Replaces any legacy `"🔒 Encrypted message"` placeholder by decrypting the latest
+     *    non-deleted message in that conversation (from Room or remote `messages`).
+     *  - Never shows `"This message was deleted"`.
+     */
+    private suspend fun resolveConversationListPreview(
+        userId: String,
+        remote: Conversation,
+        localConv: ConversationEntity?
+    ): String {
+        val raw = remote.lastMessageText.trim()
+        if (raw.isBlank() || raw == "This message was deleted") return ""
+
+        // Case 1: Encrypted ciphertext in last_message_text (e.g., e2ee:v1:... or e2ee:v2:...)
+        if (E2eeCryptoManager.isEncryptedText(raw)) {
+            val key = resolveDirectE2eeKey(userId, remote.id, remote.memberUids)
+            val decrypted = key?.let { E2eeCryptoManager.decryptText(raw, it) }
+            if (!decrypted.isNullOrBlank()) {
+                return if (decrypted == "This message was deleted") "" else decrypted
+            }
+            // Retry with force-refreshed peer key once
+            val peerUid = remote.memberUids.firstOrNull { it != userId }
+            if (!peerUid.isNullOrBlank()) {
+                peerPublicKeyCache.remove(peerUid)
+                peerKeyLastFetchMs.remove(peerUid)
+                val refreshedKey = resolveDirectE2eeKey(userId, remote.id, remote.memberUids)
+                val secondTry = refreshedKey?.let { E2eeCryptoManager.decryptText(raw, it) }
+                if (!secondTry.isNullOrBlank()) {
+                    return if (secondTry == "This message was deleted") "" else secondTry
+                }
+            }
+            // Fallback to latest decrypted Room message if timestamps match
+            val latestLocal = runCatching {
+                messageDao.getMessagesForConversationSync(userId, remote.id)
+                    .lastOrNull { !it.deleted && it.text != "This message was deleted" }
+            }.getOrNull()
+            if (latestLocal != null) {
+                return buildConversationPreview(
+                    latestLocal.messageType,
+                    latestLocal.text,
+                    latestLocal.mediaName,
+                    latestLocal.mediaDurationSec?.toInt(),
+                    latestLocal.contactName
+                )
+            }
+            return when (remote.lastMessageType) {
+                "image" -> "📷 Photo"
+                "voice" -> "🎤 Voice message"
+                "audio" -> "🎵 Audio"
+                "document" -> "📄 Document"
+                "sticker" -> "🎨 Sticker"
+                "location" -> "📍 Shared location"
+                "contact" -> "👤 Shared contact"
+                else -> ""
+            }
+        }
+
+        // Case 2: Legacy static placeholder ("🔒 Encrypted message", "🔒 Photo", etc.)
+        val isLegacyPlaceholder = raw == "🔒 Encrypted message" ||
+            raw == "🔒 Photo" ||
+            raw == "🔒 Voice message" ||
+            raw == "🔒 Document" ||
+            raw == "🔒 Audio" ||
+            raw == "🔒 Sticker"
+        if (isLegacyPlaceholder) {
+            val remoteTsMs = remote.lastMessageAt?.epochMillis ?: 0L
+            // Check local Room first if we already have the matching latest decrypted message
+            val latestLocal = runCatching {
+                messageDao.getMessagesForConversationSync(userId, remote.id)
+                    .lastOrNull { !it.deleted && it.text != "This message was deleted" }
+            }.getOrNull()
+            if (latestLocal != null && kotlin.math.abs(latestLocal.createdAtMs - remoteTsMs) <= 60_000L) {
+                return buildConversationPreview(
+                    latestLocal.messageType,
+                    latestLocal.text,
+                    latestLocal.mediaName,
+                    latestLocal.mediaDurationSec?.toInt(),
+                    latestLocal.contactName
+                )
+            }
+            // Otherwise fetch latest 1 non-deleted message from Supabase and decrypt it
+            val fetchedPreview = runCatching {
+                val rows = supabase.restGet(
+                    table = "messages",
+                    queryParams = listOf(
+                        "conversation_id" to "eq.${remote.id}",
+                        "member_uids" to "cs.{\"$userId\"}",
+                        "deleted" to "eq.false",
+                        "order" to "created_at.desc",
+                        "limit" to "1"
+                    )
+                )
+                if (rows.length() == 0) {
+                    // All messages were deleted on server -> clear stale preview!
+                    return@runCatching ""
+                }
+                val latestMsg = parseMessage(rows.getJSONObject(0))
+                if (latestMsg.deleted || latestMsg.text == "This message was deleted") {
+                    return@runCatching ""
+                }
+                val key = resolveDirectE2eeKey(userId, remote.id, remote.memberUids)
+                val decText = if (E2eeCryptoManager.isEncryptedText(latestMsg.text)) {
+                    key?.let { E2eeCryptoManager.decryptText(latestMsg.text, it) } ?: ""
+                } else {
+                    latestMsg.text
+                }
+                buildConversationPreview(
+                    latestMsg.messageType,
+                    decText,
+                    latestMsg.mediaName,
+                    latestMsg.mediaDurationSec?.toInt(),
+                    latestMsg.contactName
+                )
+            }.getOrNull()
+            if (fetchedPreview != null) return fetchedPreview
+
+            if (localConv != null &&
+                localConv.lastMessageText.isNotBlank() &&
+                !localConv.lastMessageText.startsWith("🔒") &&
+                !E2eeCryptoManager.isEncryptedText(localConv.lastMessageText) &&
+                localConv.lastMessageText != "This message was deleted" &&
+                kotlin.math.abs(localConv.lastMessageAtMs - remoteTsMs) <= 60_000L
+            ) {
+                return localConv.lastMessageText
+            }
+            return when (remote.lastMessageType) {
+                "image" -> "📷 Photo"
+                "voice" -> "🎤 Voice message"
+                "audio" -> "🎵 Audio"
+                "document" -> "📄 Document"
+                "sticker" -> "🎨 Sticker"
+                else -> ""
+            }
+        }
+
+        return raw
     }
 
     fun observeChatPrefs(userId: String): Flow<Map<String, ChatPref>> =
@@ -592,22 +742,47 @@ class ChatRepository(
                     val nowSyncMs = System.currentTimeMillis()
 
                     // Reconcile remote hard-deletions so messages deleted on server vanish locally too
+                    var reconciledAnyDeletion = false
                     runCatching {
                         val localMsgs = messageDao.getMessagesForConversationSync(userId, conversationId)
                         val oldestRemoteMs = remoteMessages.minOfOrNull { it.createdAt?.epochMillis ?: Long.MAX_VALUE }
                             ?: Long.MAX_VALUE
-                        val recentHardDeleteWindowMs = nowSyncMs - (2L * 60L * 60L * 1000L)
                         for (local in localMsgs) {
                             if (local.id in remoteIds) continue
                             if (local.syncStatus == "pending" || local.syncStatus == "failed") continue
                             if (local.serverPruned) continue
                             val inFetchedRange = remoteMessages.isNotEmpty() && local.createdAtMs >= oldestRemoteMs
-                            val isRecentEmpty = remoteMessages.isEmpty() && local.createdAtMs >= recentHardDeleteWindowMs
-                            if (inFetchedRange || isRecentEmpty) {
+                            val allDeletedOnServer = remoteMessages.isEmpty()
+                            if (inFetchedRange || allDeletedOnServer) {
                                 messageDao.deleteByIdAllOwners(local.id)
                                 mediaStore.deleteMediaForMessageEverywhere(local.id)
                                 clearSeenAtMs(local.id)
+                                reconciledAnyDeletion = true
                             }
+                        }
+                        if (reconciledAnyDeletion) {
+                            val remaining = messageDao.getMessagesForConversationSync(userId, conversationId)
+                                .lastOrNull { !it.deleted && it.text != "This message was deleted" }
+                            val convEntity = conversationDao.getById(userId, conversationId)
+                            val updatedText = if (remaining != null) {
+                                buildConversationPreview(
+                                    remaining.messageType,
+                                    remaining.text,
+                                    remaining.mediaName,
+                                    remaining.mediaDurationSec?.toInt(),
+                                    remaining.contactName
+                                )
+                            } else {
+                                ""
+                            }
+                            conversationDao.updateLastMessage(
+                                ownerUid = userId,
+                                conversationId = conversationId,
+                                lastText = updatedText,
+                                lastType = remaining?.messageType ?: "text",
+                                senderId = remaining?.senderId ?: "",
+                                timestampMs = remaining?.createdAtMs ?: (convEntity?.createdAtMs ?: nowSyncMs)
+                            )
                         }
                     }
 
@@ -1280,23 +1455,19 @@ class ChatRepository(
                 updatedAtMs = nowMs
             )
 
-            val remotePreview = if (convE2eeKey != null) {
-                when (entity.messageType) {
-                    "image" -> "🔒 Photo"
-                    "voice" -> "🔒 Voice message"
-                    "document" -> "🔒 Document"
-                    "audio" -> "🔒 Audio"
-                    "sticker" -> "🔒 Sticker"
-                    else -> "🔒 Encrypted message"
-                }
+            val plainPreview = buildConversationPreview(
+                entity.messageType,
+                entity.text,
+                entity.mediaName,
+                entity.mediaDurationSec?.toInt(),
+                entity.contactName
+            )
+            // Keep server-side conversation preview E2EE encrypted for direct chats;
+            // observeConversations transparently decrypts it so Chat List shows the real last message.
+            val remotePreview = if (convE2eeKey != null && plainPreview.isNotBlank()) {
+                E2eeCryptoManager.encryptText(plainPreview, convE2eeKey)
             } else {
-                buildConversationPreview(
-                    entity.messageType,
-                    entity.text,
-                    entity.mediaName,
-                    entity.mediaDurationSec?.toInt(),
-                    entity.contactName
-                )
+                plainPreview
             }
             val convUpdate = JSONObject().apply {
                 put("last_message_text", remotePreview)
@@ -1467,12 +1638,21 @@ class ChatRepository(
             senderId = newLastSenderId,
             timestampMs = newLastAtMs
         )
+        val memberUids = convEntity?.memberUidsJson?.let {
+            runCatching { jsonArrayToStringList(JSONArray(it)) }.getOrDefault(emptyList())
+        }.orEmpty()
+        val convKey = resolveDirectE2eeKey(uid, conversationId, memberUids)
+        val remoteLastText = if (newLastText.isNotBlank() && convKey != null) {
+            E2eeCryptoManager.encryptText(newLastText, convKey)
+        } else {
+            newLastText
+        }
         runCatching {
             supabase.restPatch(
                 "conversations",
                 listOf("id" to "eq.$conversationId"),
                 JSONObject().apply {
-                    put("last_message_text", newLastText)
+                    put("last_message_text", remoteLastText)
                     put("last_message_type", newLastType)
                     put("last_message_sender_id", newLastSenderId)
                     put("last_message_at", nowIso(newLastAtMs))

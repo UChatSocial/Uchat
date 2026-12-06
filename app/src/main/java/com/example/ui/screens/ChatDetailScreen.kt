@@ -646,15 +646,6 @@ fun ChatDetailScreen(
                                         Spacer(Modifier.width(5.dp))
                                         VerifiedBlueBadge(size = 16.dp)
                                     }
-                                    if (!isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct") {
-                                        Spacer(Modifier.width(5.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = "End-to-end encrypted",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
                                 }
                                 val subtitle = when {
                                     isServiceChat -> "Official UChat notification"

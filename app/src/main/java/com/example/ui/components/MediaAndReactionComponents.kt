@@ -21,16 +21,24 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -82,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.example.data.model.AppTimestamp
@@ -449,17 +459,42 @@ fun FullScreenImageViewer(
     ) {
         val view = LocalView.current
         DisposableEffect(view) {
-            val window = view.context.findActivityWindow()
-            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-            val prevLightStatus = controller?.isAppearanceLightStatusBars
-            val prevLightNav = controller?.isAppearanceLightNavigationBars
-            controller?.isAppearanceLightStatusBars = false
-            controller?.isAppearanceLightNavigationBars = false
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            val activityWindow = view.context.findActivityWindow()
+
+            @Suppress("DEPRECATION")
+            val prevActStatus = activityWindow?.statusBarColor
+            @Suppress("DEPRECATION")
+            val prevActNav = activityWindow?.navigationBarColor
+            val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
+            val prevLightStatus = actController?.isAppearanceLightStatusBars
+            val prevLightNav = actController?.isAppearanceLightNavigationBars
+
+            listOfNotNull(dialogWindow, activityWindow).forEach { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                @Suppress("DEPRECATION")
+                w.statusBarColor = android.graphics.Color.BLACK
+                @Suppress("DEPRECATION")
+                w.navigationBarColor = android.graphics.Color.BLACK
+                val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+                ctrl.isAppearanceLightStatusBars = false
+                ctrl.isAppearanceLightNavigationBars = false
+            }
+            dialogWindow?.setDimAmount(0f)
+
             onDispose {
-                if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
-                if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+                if (activityWindow != null) {
+                    @Suppress("DEPRECATION")
+                    if (prevActStatus != null) activityWindow.statusBarColor = prevActStatus
+                    @Suppress("DEPRECATION")
+                    if (prevActNav != null) activityWindow.navigationBarColor = prevActNav
+                }
+                if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
+                if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
             }
         }
+
+        val safeBottomInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
 
         Box(
             modifier = Modifier
@@ -467,11 +502,15 @@ fun FullScreenImageViewer(
                 .background(Color.Black)
                 .testTag("fullscreen_image_viewer")
         ) {
-            // Zoomable & pannable full-screen photo canvas
+            // Zoomable & pannable photo canvas strictly clipped inside status & navigation bar insets
+            // so zoomed photos NEVER bleed behind a transparent/blurred status bar
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .clipToBounds()
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = {
@@ -544,29 +583,53 @@ fun FullScreenImageViewer(
                 }
             }
 
-            // Top Chrome Bar (WhatsApp style)
+            // Guaranteed solid pure black status bar backing (always opaque even on OEM ROMs)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(Color.Black)
+            )
+
+            // Guaranteed solid pure black navigation bar backing
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                    .background(Color.Black)
+            )
+
+            // Top Chrome Bar (solid black status bar top, clean dark gradient below)
             AnimatedVisibility(
                 visible = showChrome,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.35f), Color.Transparent)
-                            )
-                        )
-                        .statusBarsPadding()
-                ) {
-                    Row(
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                            .background(Color.Black)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Black.copy(alpha = 0.92f), Color.Black.copy(alpha = 0.50f), Color.Transparent)
+                                )
+                            )
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier.testTag("fullscreen_viewer_back_button")
@@ -623,11 +686,12 @@ fun FullScreenImageViewer(
                                 )
                             }
                         }
+                        }
                     }
                 }
             }
 
-            // Bottom Caption & Reaction Overlay (WhatsApp style)
+            // Bottom Caption & Reaction Overlay (safely padded above 3-button & gesture navigation bars on all devices)
             AnimatedVisibility(
                 visible = showChrome && (payload.caption.isNotBlank() || (payload.canReact && payload.onReact != null)),
                 enter = fadeIn(),
@@ -639,11 +703,11 @@ fun FullScreenImageViewer(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.92f))
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
                             )
                         )
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .windowInsetsPadding(safeBottomInsets)
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (payload.caption.isNotBlank()) {

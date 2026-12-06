@@ -5,13 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,9 +34,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -81,14 +84,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -99,9 +101,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -282,25 +286,33 @@ fun ChatContactInfoScreen(
     val hasRealPhoto = !visibleAvatar.isNullOrBlank() &&
         visibleAvatar != UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
 
+    val listState = rememberLazyListState()
+    val collapseRangePx = with(LocalDensity.current) { 185.dp.toPx() }
+    val collapseProgress by remember(collapseRangePx) {
+        derivedStateOf {
+            when {
+                listState.firstVisibleItemIndex > 0 -> 1f
+                else -> (listState.firstVisibleItemScrollOffset / collapseRangePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val collapsedHeaderAlpha = ((collapseProgress - 0.35f) / 0.55f).coerceIn(0f, 1f)
+    val heroAvatarScale = (1f - 0.48f * collapseProgress).coerceIn(0.52f, 1f)
+    val heroAvatarAlpha = (1f - collapseProgress * 1.35f).coerceIn(0f, 1f)
+
     GlassAmbientBackdrop(
         modifier = Modifier
             .fillMaxSize()
             .testTag("chat_contact_info_screen")
     ) {
-        val contentBlurModifier = if (showOverflowMenu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier.blur(12.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-        } else {
-            Modifier
-        }
-
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .then(contentBlurModifier)
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            // 1. Contact Header Section (matches Settings page ambient glass background, photo strictly in circle)
+            // 1. Contact Header Section (matches Settings page ambient glass background, photo shrinks smoothly on scroll)
             item(key = "contact_hero") {
                 Column(
                     modifier = Modifier
@@ -308,62 +320,27 @@ fun ChatContactInfoScreen(
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    // Top Back + 3-Dot Overflow Controls (same frosted glass circles as Settings)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = topButtonBg,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .border(1.dp, topButtonBorder, CircleShape)
-                        ) {
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.testTag("contact_info_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back to chat",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        }
+                    // Reserve space for the pinned top navigation bar
+                    Spacer(Modifier.height(54.dp))
 
-                        Surface(
-                            shape = CircleShape,
-                            color = topButtonBg,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .border(1.dp, topButtonBorder, CircleShape)
-                        ) {
-                            IconButton(
-                                onClick = { showOverflowMenu = !showOverflowMenu },
-                                modifier = Modifier.testTag("contact_info_more_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "More contact options",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        }
-                    }
-
-                    // Centered Circular Profile Picture (never full-screen; tap to preview full photo)
-                    Spacer(Modifier.height(14.dp))
+                    // Centered Circular Profile Picture with scroll-linked shrink transition animation
+                    Spacer(Modifier.height(6.dp))
                     Box(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = heroAvatarScale
+                                scaleY = heroAvatarScale
+                                alpha = heroAvatarAlpha
+                                translationY = -28.dp.toPx() * collapseProgress
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .border(2.dp, avatarRingBorder, CircleShape)
-                                .clickable(enabled = hasRealPhoto) {
+                                .clickable(enabled = hasRealPhoto && heroAvatarAlpha > 0.2f) {
                                     fullScreenPayload = FullScreenImagePayload(
                                         title = displayTitle,
                                         subtitle = if (cleanUsername.isNotBlank()) "@$cleanUsername" else "",
@@ -790,7 +767,133 @@ fun ChatContactInfoScreen(
             }
         }
 
-        // Liquid Glass Floating Option Menu (exact translation of .glass-card CSS)
+        // Sticky Pinned Top Navigation Bar with smooth collapsing circular avatar + name on scroll
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = (0.90f * collapsedHeaderAlpha).coerceIn(0f, 0.90f))
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = topButtonBg,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, topButtonBorder, CircleShape)
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("contact_info_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to chat",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+
+                // Shrunk mini profile picture + name sliding smoothly into top bar on scroll
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp)
+                        .graphicsLayer {
+                            alpha = collapsedHeaderAlpha
+                            val miniScale = 0.78f + 0.22f * collapsedHeaderAlpha
+                            scaleX = miniScale
+                            scaleY = miniScale
+                            translationY = 10.dp.toPx() * (1f - collapsedHeaderAlpha)
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (collapsedHeaderAlpha > 0.02f) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .border(1.dp, avatarRingBorder, CircleShape)
+                                .clickable(enabled = hasRealPhoto && collapsedHeaderAlpha > 0.5f) {
+                                    fullScreenPayload = FullScreenImagePayload(
+                                        title = displayTitle,
+                                        subtitle = if (cleanUsername.isNotBlank()) "@$cleanUsername" else "",
+                                        mediaValue = visibleAvatar
+                                    )
+                                }
+                        ) {
+                            UserAvatar(
+                                name = displayTitle,
+                                avatarBase64 = visibleAvatar,
+                                size = 38.dp,
+                                isSelfChat = isSelfChat,
+                                isServiceNotification = isServiceChat
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = displayTitle,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (peerHasVerifiedBadge) {
+                                    Spacer(Modifier.width(4.dp))
+                                    VerifiedBlueBadge(size = 15.dp)
+                                }
+                            }
+                            if (lastSeenLabel.isNotBlank()) {
+                                Text(
+                                    text = lastSeenLabel,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = topButtonBg,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, topButtonBorder, CircleShape)
+                ) {
+                    IconButton(
+                        onClick = { showOverflowMenu = !showOverflowMenu },
+                        modifier = Modifier.testTag("contact_info_more_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More contact options",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+            if (collapsedHeaderAlpha > 0.05f) {
+                HorizontalDivider(
+                    color = dividerColor.copy(alpha = dividerColor.alpha * collapsedHeaderAlpha)
+                )
+            }
+        }
+
+        // Telegram-style Floating Dark Glass Option Menu (compact height, unblurred crisp background)
         AnimatedVisibility(
             visible = showOverflowMenu,
             enter = fadeIn(),
@@ -800,7 +903,7 @@ fun ChatContactInfoScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDark) 0.24f else 0.12f))
+                    .background(Color.Black.copy(alpha = if (isDark) 0.16f else 0.08f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -810,7 +913,7 @@ fun ChatContactInfoScreen(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 60.dp, end = 16.dp)
+                        .padding(top = 8.dp, end = 12.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -819,11 +922,11 @@ fun ChatContactInfoScreen(
                     AnimatedVisibility(
                         visible = showOverflowMenu,
                         enter = fadeIn() + scaleIn(
-                            initialScale = 0.90f,
+                            initialScale = 0.88f,
                             transformOrigin = TransformOrigin(1f, 0f)
                         ),
                         exit = fadeOut() + scaleOut(
-                            targetScale = 0.92f,
+                            targetScale = 0.90f,
                             transformOrigin = TransformOrigin(1f, 0f)
                         )
                     ) {
@@ -859,6 +962,24 @@ fun ChatContactInfoScreen(
                     }
                 }
             }
+        }
+
+        // 6. Full-Screen End-to-End Encryption Key Verification Screen (replaces popup dialog)
+        AnimatedVisibility(
+            visible = showEncryptionKeyDialog,
+            enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            EncryptionKeyFullScreen(
+                conversationId = conversation.id,
+                peerUid = peerProfile.userId,
+                peerDisplayName = displayTitle,
+                peerUsername = cleanUsername,
+                isServiceOrSelf = isServiceChat || isSelfChat,
+                viewModel = viewModel,
+                onBack = { showEncryptionKeyDialog = false }
+            )
         }
     }
 
@@ -1125,27 +1246,13 @@ fun ChatContactInfoScreen(
             }
         )
     }
-
-    // 6. End-to-End Encryption Key Verification Dialog
-    if (showEncryptionKeyDialog) {
-        EncryptionKeyVerificationDialog(
-            conversationId = conversation.id,
-            peerUid = peerProfile.userId,
-            peerDisplayName = displayTitle,
-            isServiceOrSelf = isServiceChat || isSelfChat,
-            viewModel = viewModel,
-            onDismiss = { showEncryptionKeyDialog = false }
-        )
-    }
 }
 
 /**
- * Liquid Glass option menu implementing the exact .glass-card specification:
- *  - background: rgba(255, 255, 255, 0.20) frosted over blurred backdrop
- *  - border-radius: 20dp, border: 1dp rgba(255, 255, 255, 0.30)
- *  - soft elevation shadow + inset top (0.5), bottom (0.1), and inner halo (0.2)
- *  - ::before top 1px horizontal specular highlight (transparent -> 0.8 white -> transparent)
- *  - ::after left 1px vertical specular highlight (0.8 white -> transparent -> 0.3 white)
+ * Telegram-style compact frosted dark glass popup menu:
+ *  - Wraps content height cleanly (never full-screen)
+ *  - Crisp glass rim + subtle top/left specular highlights drawn in drawWithContent
+ *  - Subtle section separator between primary options and destructive actions
  */
 @Composable
 private fun LiquidGlassOptionMenuCard(
@@ -1161,164 +1268,168 @@ private fun LiquidGlassOptionMenuCard(
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
     val shape = RoundedCornerShape(20.dp)
-    val contentTextColor = if (isDark) Color.White else Color(0xFF0F172A)
-    val dangerColor = if (isDark) Color(0xFFFF6B6B) else Color(0xFFDC2626)
-    val reportColor = if (isDark) Color(0xFFFFB74D) else Color(0xFFD97706)
-    val glassBase = if (isDark) {
-        Color.White.copy(alpha = 0.20f)
+    val contentTextColor = if (isDark) Color(0xFFF3F6FA) else Color(0xFF0F172A)
+    val iconColor = if (isDark) Color(0xFFDCE3EC) else Color(0xFF334155)
+    val dangerColor = if (isDark) Color(0xFFE5534B) else Color(0xFFDC2626)
+    val reportColor = if (isDark) Color(0xFFF5A623) else Color(0xFFD97706)
+    val glassSurface = if (isDark) {
+        Color(0xEB1A1D22)
     } else {
-        Color.White.copy(alpha = 0.72f)
+        Color(0xF5FFFFFF)
     }
-    val glassMistGradient = if (isDark) {
-        Brush.linearGradient(
+    val glassSheen = if (isDark) {
+        Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.24f),
-                Color(0xFF141B26).copy(alpha = 0.42f),
-                Color.White.copy(alpha = 0.14f)
+                Color.White.copy(alpha = 0.08f),
+                Color.Transparent,
+                Color.White.copy(alpha = 0.03f)
             )
         )
     } else {
-        Brush.linearGradient(
+        Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.82f),
-                Color(0xFFF1F5F9).copy(alpha = 0.68f),
-                Color.White.copy(alpha = 0.76f)
+                Color.White.copy(alpha = 0.50f),
+                Color.Transparent,
+                Color(0xFFE2E8F0).copy(alpha = 0.25f)
             )
         )
     }
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    val sectionBandColor = if (isDark) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.06f)
 
     Box(
         modifier = Modifier
             .width(248.dp)
+            .wrapContentHeight()
             .shadow(
-                elevation = 16.dp,
+                elevation = 18.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.14f),
-                spotColor = Color.Black.copy(alpha = 0.18f)
+                ambientColor = Color.Black.copy(alpha = 0.40f),
+                spotColor = Color.Black.copy(alpha = 0.48f)
             )
             .clip(shape)
-            .background(glassBase)
-            .background(glassMistGradient)
-            .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
+            .background(glassSurface)
+            .background(glassSheen)
+            .border(1.dp, borderColor, shape)
             .drawWithContent {
                 drawContent()
                 val radiusPx = 20.dp.toPx()
-                // Soft inner glow halo (inset 0 0 4px 2px rgba(255,255,255,0.2))
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.20f),
-                    topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                    size = Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = 2.dp.toPx())
-                )
-                // Inset bottom hairline (inset 0 -1px 0 rgba(255,255,255,0.1))
+                // Subtle top specular hairline
                 drawLine(
-                    color = Color.White.copy(alpha = 0.10f),
-                    start = Offset(radiusPx * 0.5f, size.height - 1.dp.toPx()),
-                    end = Offset(size.width - radiusPx * 0.5f, size.height - 1.dp.toPx()),
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (isDark) 0.34f else 0.75f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(radiusPx * 0.4f, 0.75.dp.toPx()),
+                    end = Offset(size.width - radiusPx * 0.4f, 0.75.dp.toPx()),
                     strokeWidth = 1.dp.toPx()
                 )
-                // Inset top hairline (inset 0 1px 0 rgba(255,255,255,0.5))
+                // Subtle left specular hairline
                 drawLine(
-                    color = Color.White.copy(alpha = 0.50f),
-                    start = Offset(radiusPx * 0.4f, 1.dp.toPx()),
-                    end = Offset(size.width - radiusPx * 0.4f, 1.dp.toPx()),
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isDark) 0.24f else 0.65f),
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (isDark) 0.08f else 0.25f)
+                        )
+                    ),
+                    start = Offset(0.75.dp.toPx(), radiusPx * 0.5f),
+                    end = Offset(0.75.dp.toPx(), size.height - radiusPx * 0.5f),
                     strokeWidth = 1.dp.toPx()
                 )
             }
             .testTag("contact_liquid_glass_menu")
     ) {
-        // ::before — top 1px horizontal specular light reflection
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.80f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
-        // ::after — left 1px vertical specular light reflection
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.80f),
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.30f)
-                        )
-                    )
-                )
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp)
+                .padding(vertical = 6.dp)
         ) {
             LiquidGlassMenuItem(
                 icon = Icons.Filled.Timer,
                 label = "Disappearing messages",
                 subtitle = if (disappearingSeconds > 0L) formatDisappearingLabel(disappearingSeconds) else null,
                 tint = contentTextColor,
+                iconTint = iconColor,
                 subtitleColor = MaterialTheme.colorScheme.primary,
+                showChevron = true,
                 onClick = onDisappearing,
                 testTag = "contact_menu_disappearing"
             )
 
             if (!isSelfOrService) {
-                LiquidGlassMenuDivider()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .background(sectionBandColor)
+                )
                 LiquidGlassMenuItem(
                     icon = Icons.Filled.Share,
                     label = "Share contact",
                     tint = contentTextColor,
+                    iconTint = iconColor,
                     onClick = onShareContact,
                     testTag = "contact_menu_share"
                 )
-                LiquidGlassMenuDivider()
                 LiquidGlassMenuItem(
-                    icon = Icons.Filled.Block,
-                    label = if (isBlocked) "Unblock user" else "Block user",
-                    tint = if (isBlocked) MaterialTheme.colorScheme.primary else dangerColor,
-                    onClick = onToggleBlock,
-                    testTag = "contact_menu_block"
+                    icon = Icons.Filled.Key,
+                    label = "Encryption key",
+                    tint = contentTextColor,
+                    iconTint = iconColor,
+                    onClick = onEncryptionKey,
+                    testTag = "contact_menu_encryption"
                 )
-                LiquidGlassMenuDivider()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .background(sectionBandColor)
+                )
                 LiquidGlassMenuItem(
                     icon = Icons.Filled.Flag,
                     label = "Report user",
                     tint = reportColor,
+                    iconTint = reportColor,
                     onClick = onReportUser,
                     testTag = "contact_menu_report"
                 )
-                LiquidGlassMenuDivider()
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.Block,
+                    label = if (isBlocked) "Unblock user" else "Block user",
+                    tint = if (isBlocked) MaterialTheme.colorScheme.primary else dangerColor,
+                    iconTint = if (isBlocked) MaterialTheme.colorScheme.primary else dangerColor,
+                    onClick = onToggleBlock,
+                    testTag = "contact_menu_block"
+                )
                 LiquidGlassMenuItem(
                     icon = Icons.Filled.PersonRemove,
                     label = "Delete contact",
                     tint = dangerColor,
+                    iconTint = dangerColor,
                     onClick = onDeleteContact,
                     testTag = "contact_menu_delete"
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .background(sectionBandColor)
+                )
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.Key,
+                    label = "Encryption key",
+                    tint = contentTextColor,
+                    iconTint = iconColor,
+                    onClick = onEncryptionKey,
+                    testTag = "contact_menu_encryption"
+                )
             }
-
-            LiquidGlassMenuDivider()
-            LiquidGlassMenuItem(
-                icon = Icons.Filled.Key,
-                label = "Encryption key",
-                tint = contentTextColor,
-                onClick = onEncryptionKey,
-                testTag = "contact_menu_encryption"
-            )
         }
     }
 }
@@ -1328,8 +1439,10 @@ private fun LiquidGlassMenuItem(
     icon: ImageVector,
     label: String,
     tint: Color,
+    iconTint: Color = tint,
     subtitle: String? = null,
     subtitleColor: Color = MaterialTheme.colorScheme.primary,
+    showChevron: Boolean = false,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -1337,17 +1450,17 @@ private fun LiquidGlassMenuItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 18.dp, vertical = 13.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tint,
+            tint = iconTint,
             modifier = Modifier.size(21.dp)
         )
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(15.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
@@ -1368,16 +1481,15 @@ private fun LiquidGlassMenuItem(
                 )
             }
         }
+        if (showChevron) {
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = tint.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
-}
-
-@Composable
-private fun LiquidGlassMenuDivider() {
-    HorizontalDivider(
-        color = Color.White.copy(alpha = 0.14f),
-        thickness = 0.7.dp,
-        modifier = Modifier.padding(horizontal = 14.dp)
-    )
 }
 
 @Composable
@@ -1963,15 +2075,22 @@ private fun ContactInfoEmptyCard(
 }
 
 @Composable
-private fun EncryptionKeyVerificationDialog(
+private fun EncryptionKeyFullScreen(
     conversationId: String,
     peerUid: String,
     peerDisplayName: String,
+    peerUsername: String,
     isServiceOrSelf: Boolean,
     viewModel: UChatViewModel,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     val context = LocalContext.current
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val topButtonBg = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.80f)
+    val topButtonBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f)
+
     var fingerprint by remember(conversationId, peerUid) {
         mutableStateOf<E2eeCryptoManager.SecurityFingerprint?>(null)
     }
@@ -1982,121 +2101,268 @@ private fun EncryptionKeyVerificationDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.Lock,
-                contentDescription = "Encryption key",
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = { Text("Encryption Key") },
-        text = {
+    GlassAmbientBackdrop(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("encryption_key_full_screen")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top App Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = topButtonBg,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, topButtonBorder, CircleShape)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("encryption_key_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Encryption Key",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = if (peerUsername.isNotBlank()) "$peerDisplayName (@$peerUsername)" else peerDisplayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 if (isServiceOrSelf) {
-                    Text(
-                        text = "Official system chats and Saved Messages use TLS transport encryption and do not use a 2-party ECDH safety key.",
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(Modifier.height(24.dp))
+                    GlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = "Cloud Transport Encryption",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "Official UChat notifications and Saved Messages use TLS transport encryption and do not use a 2-party ECDH safety key.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 } else if (fingerprint == null) {
+                    Spacer(Modifier.height(48.dp))
                     Text(
                         text = "Loading cryptographic key fingerprint...",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     val fp = fingerprint!!
                     if (fp.isActive) {
-                        // Visual 8x8 Cryptographic Identicon Grid (Telegram-style key visualization)
-                        EncryptionIdenticonGrid(
-                            bytes = fp.gridBytes,
-                            modifier = Modifier
-                                .size(136.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = Color(0xFF25D366),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "End-to-End Encryption Active",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF25D366)
-                            )
+                        // Large Telegram-style 8x8 Cryptographic Identicon Grid
+                        GlassCard(cornerRadius = 24.dp) {
+                            Box(
+                                modifier = Modifier.padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EncryptionIdenticonGrid(
+                                    bytes = fp.gridBytes,
+                                    modifier = Modifier
+                                        .size(216.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                )
+                            }
                         }
+
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            modifier = Modifier.fillMaxWidth()
+                            color = Color(0xFF25D366).copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.border(
+                                1.dp,
+                                Color(0xFF25D366).copy(alpha = 0.35f),
+                                RoundedCornerShape(50)
+                            )
                         ) {
-                            Text(
-                                text = fp.formattedSafetyNumber,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
-                                textAlign = TextAlign.Center,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF25D366),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "End-to-End Encryption Active",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF25D366)
+                                )
+                            }
+                        }
+
+                        // 60-Digit Safety Number Card
+                        GlassCard(cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 10.dp, horizontal = 8.dp)
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "60-DIGIT SAFETY KEY",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    letterSpacing = 1.2.sp
+                                )
+                                Text(
+                                    text = fp.formattedSafetyNumber,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 15.sp,
+                                    lineHeight = 26.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (fp.hexFingerprint.isNotBlank()) {
+                                    HorizontalDivider(
+                                        color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                                    )
+                                    Text(
+                                        text = fp.hexFingerprint,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        lineHeight = 17.sp,
+                                        textAlign = TextAlign.Center,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+
+                        // Verification Explanation Card
+                        GlassCard(cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "How to verify",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "This image and 60-digit key were derived from the encryption key for your chat with $peerDisplayName.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 19.sp
+                                )
+                                Text(
+                                    text = "If they look the same on $peerDisplayName's device, your messages, voice notes, photos, and files are 100% end-to-end encrypted (${fp.algorithmLabel}).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 19.sp
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                copyToClipboard(context, "UChat Encryption Key", fp.formattedSafetyNumber)
+                                viewModel.showStatus("Encryption key copied")
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("encryption_key_copy_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Copy Encryption Key",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
                             )
                         }
-                        Text(
-                            text = "If this visual grid and 60-digit key match $peerDisplayName's device, your chat is 100% end-to-end encrypted (${fp.algorithmLabel}).",
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Spacer(Modifier.height(12.dp))
                     } else {
-                        Text(
-                            text = fp.statusNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        GlassCard(cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = fp.statusNote,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(24.dp)
+                            )
+                        }
                     }
-                }
-            }
-        },
-        confirmButton = {
-            val activeFp = fingerprint?.takeIf { it.isActive }
-            if (activeFp != null) {
-                TextButton(
-                    onClick = {
-                        copyToClipboard(context, "UChat Encryption Key", activeFp.formattedSafetyNumber)
-                        viewModel.showStatus("Encryption key copied")
-                    }
-                ) {
-                    Text("Copy Key")
-                }
-            } else {
-                TextButton(onClick = onDismiss) {
-                    Text("Done")
-                }
-            }
-        },
-        dismissButton = {
-            if (fingerprint?.isActive == true) {
-                TextButton(onClick = onDismiss) {
-                    Text("Close")
                 }
             }
         }
-    )
+    }
 }
 
 @Composable
