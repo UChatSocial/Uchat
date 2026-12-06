@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
@@ -367,6 +370,7 @@ fun AdminPanelScreen(
                 )
                 AdminTab.REPORTS -> AdminReportsPage(
                     reportsState = reportsState,
+                    allMembers = allMembersList,
                     busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
                     onOpenReportDetail = { report ->
@@ -416,6 +420,14 @@ fun AdminPanelScreen(
         val reporterMember = remember(activeDetailReport.reporterId, allMembersList) {
             allMembersList.firstOrNull { it.userId == activeDetailReport.reporterId }
         }
+        val targetMember = remember(activeDetailReport.targetUid, activeDetailReport.targetUsername, allMembersList) {
+            val tUid = activeDetailReport.targetUid?.trim().orEmpty()
+            val tUser = activeDetailReport.targetUsername?.trim()?.removePrefix("@").orEmpty()
+            allMembersList.firstOrNull { m ->
+                (tUid.isNotBlank() && m.userId == tUid) ||
+                    (tUser.isNotBlank() && m.username.equals(tUser, ignoreCase = true))
+            }
+        }
         val adminProfile = (myProfileState as? UiState.Success)?.data
         val affiliateMembers = remember(allMembersList) {
             allMembersList.filter { it.isAffiliate && !it.isServiceAccount }
@@ -423,12 +435,31 @@ fun AdminPanelScreen(
         AdminReportFullScreen(
             report = activeDetailReport,
             reporterMember = reporterMember,
+            targetMember = targetMember,
             adminProfile = adminProfile,
             affiliateMembers = affiliateMembers,
             busy = busy,
             onBack = { selectedReportDetailId = null },
             onOpenReporterMemberDetail = { member ->
                 selectedMemberDetailId = member.userId
+            },
+            onOpenTargetMemberDetail = { member ->
+                selectedMemberDetailId = member.userId
+            },
+            onToggleTargetBlocked = { member, blocked ->
+                viewModel.adminSetUserBlocked(member, blocked)
+            },
+            onDeleteTargetUser = { member ->
+                viewModel.adminDeleteUser(member)
+            },
+            onSendWarningToTarget = { senderUid, senderLabel, text, markResolved ->
+                viewModel.adminSendWarningToReportedUser(
+                    report = activeDetailReport,
+                    senderUserId = senderUid,
+                    senderLabel = senderLabel,
+                    warningText = text,
+                    markResolved = markResolved
+                )
             },
             onToggleResolved = {
                 viewModel.adminToggleReportResolved(activeDetailReport)
@@ -1646,10 +1677,12 @@ private fun CreateServiceChannelSheet(
 }
 
 private enum class ReportFilter { ALL, OPEN, RESOLVED }
+private enum class ReportCategoryFilter { ALL, USER_REPORTS, BUGS }
 
 @Composable
 private fun AdminReportsPage(
     reportsState: UiState<List<AdminReportRecord>>,
+    allMembers: List<AdminMemberRecord>,
     busy: Boolean,
     onRetry: () -> Unit,
     onOpenReportDetail: (AdminReportRecord) -> Unit,
@@ -1657,14 +1690,29 @@ private fun AdminReportsPage(
     onDeleteReport: (AdminReportRecord) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var categoryFilter by remember { mutableStateOf(ReportCategoryFilter.ALL) }
     var filter by remember { mutableStateOf(ReportFilter.ALL) }
     var pendingDelete by remember { mutableStateOf<AdminReportRecord?>(null) }
+
+    val allReportsList = (reportsState as? UiState.Success)?.data ?: emptyList()
+    val userReportsCount = remember(allReportsList) {
+        allReportsList.count { it.category.equals("user_report", ignoreCase = true) || !it.targetUid.isNullOrBlank() }
+    }
+    val openUserReportsCount = remember(allReportsList) {
+        allReportsList.count {
+            (it.category.equals("user_report", ignoreCase = true) || !it.targetUid.isNullOrBlank()) && !it.isResolved
+        }
+    }
+    val bugReportsCount = remember(allReportsList, userReportsCount) {
+        (allReportsList.size - userReportsCount).coerceAtLeast(0)
+    }
+    val memberByUid = remember(allMembers) { allMembers.associateBy { it.userId } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search reports by @username or issue") },
+            placeholder = { Text("Search by reporter, reported @username, or reason") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotBlank()) {
@@ -1687,6 +1735,54 @@ private fun AdminReportsPage(
                 .testTag("admin_reports_search_input")
         )
 
+        // Category selector: All / User Reports / Bugs & Issues
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = categoryFilter == ReportCategoryFilter.ALL,
+                onClick = { categoryFilter = ReportCategoryFilter.ALL },
+                label = { Text("All (${allReportsList.size})") },
+                modifier = Modifier.testTag("admin_reports_cat_all")
+            )
+            FilterChip(
+                selected = categoryFilter == ReportCategoryFilter.USER_REPORTS,
+                onClick = { categoryFilter = ReportCategoryFilter.USER_REPORTS },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Flag,
+                        contentDescription = null,
+                        tint = if (openUserReportsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        if (openUserReportsCount > 0) "User Reports ($userReportsCount • $openUserReportsCount open)"
+                        else "User Reports ($userReportsCount)"
+                    )
+                },
+                modifier = Modifier.testTag("admin_reports_cat_user_reports")
+            )
+            FilterChip(
+                selected = categoryFilter == ReportCategoryFilter.BUGS,
+                onClick = { categoryFilter = ReportCategoryFilter.BUGS },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.BugReport,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("Bugs ($bugReportsCount)") },
+                modifier = Modifier.testTag("admin_reports_cat_bugs")
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1696,7 +1792,7 @@ private fun AdminReportsPage(
             FilterChip(
                 selected = filter == ReportFilter.ALL,
                 onClick = { filter = ReportFilter.ALL },
-                label = { Text("All") }
+                label = { Text("All Status") }
             )
             FilterChip(
                 selected = filter == ReportFilter.OPEN,
@@ -1730,29 +1826,37 @@ private fun AdminReportsPage(
             }
             is UiState.Success -> {
                 val q = searchQuery.trim().lowercase().removePrefix("@")
-                val filtered = remember(reportsState.data, q, filter) {
+                val filtered = remember(reportsState.data, q, filter, categoryFilter, memberByUid) {
                     reportsState.data.filter { r ->
+                        val isUserReport = r.category.equals("user_report", ignoreCase = true) || !r.targetUid.isNullOrBlank()
+                        val matchesCategory = when (categoryFilter) {
+                            ReportCategoryFilter.ALL -> true
+                            ReportCategoryFilter.USER_REPORTS -> isUserReport
+                            ReportCategoryFilter.BUGS -> !isUserReport
+                        }
+                        val targetMember = r.targetUid?.let { memberByUid[it] }
                         val matchesQuery = q.isBlank() ||
                             r.details.lowercase().contains(q) ||
                             r.category.lowercase().contains(q) ||
                             r.reporterUsername.lowercase().contains(q) ||
                             r.reporterDisplayName.lowercase().contains(q) ||
-                            (r.targetUsername?.lowercase()?.contains(q) == true)
+                            (r.targetUsername?.lowercase()?.contains(q) == true) ||
+                            (targetMember?.displayName?.lowercase()?.contains(q) == true)
                         val matchesFilter = when (filter) {
                             ReportFilter.ALL -> true
                             ReportFilter.OPEN -> !r.isResolved
                             ReportFilter.RESOLVED -> r.isResolved
                         }
-                        matchesQuery && matchesFilter
+                        matchesCategory && matchesQuery && matchesFilter
                     }
                 }
 
                 if (filtered.isEmpty()) {
                     EmptyStateCard(
-                        icon = Icons.Filled.BugReport,
+                        icon = if (categoryFilter == ReportCategoryFilter.USER_REPORTS) Icons.Filled.Flag else Icons.Filled.BugReport,
                         title = if (reportsState.data.isEmpty()) "No submitted reports yet" else "No matching reports",
                         body = if (reportsState.data.isEmpty()) {
-                            "Issues submitted from Settings → Report a Problem or user reports will appear here automatically."
+                            "Bug reports and user abuse reports submitted by members will appear here instantly."
                         } else {
                             "Try clearing your search or switching filters."
                         }
@@ -1765,15 +1869,17 @@ private fun AdminReportsPage(
                     ) {
                         item {
                             Text(
-                                text = "${filtered.size} report(s) • Tap any report to open full screen & reply",
+                                text = "${filtered.size} report(s) • Tap any report to inspect & take admin action",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp)
                             )
                         }
                         items(filtered, key = { it.id }) { report ->
+                            val targetMember = report.targetUid?.let { memberByUid[it] }
                             AdminReportCard(
                                 report = report,
+                                targetMember = targetMember,
                                 busy = busy,
                                 onClick = { onOpenReportDetail(report) },
                                 onToggleResolved = { onToggleResolved(report) },
@@ -1832,24 +1938,32 @@ private fun AdminReportsPage(
 @Composable
 private fun AdminReportCard(
     report: AdminReportRecord,
+    targetMember: AdminMemberRecord?,
     busy: Boolean,
     onClick: () -> Unit,
     onToggleResolved: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
+    val isUserReport = report.category.equals("user_report", ignoreCase = true) || !report.targetUid.isNullOrBlank()
     val categoryLabel = when (report.category.lowercase()) {
-        "app_feedback" -> "Issue / Feedback"
+        "app_feedback" -> "Bug / Feedback"
         "user_report" -> "User Report"
         else -> report.category.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
     val statusColor = if (report.isResolved) Color(0xFF25D366) else Color(0xFFFF7043)
+    val badgeColor = if (isUserReport) MaterialTheme.colorScheme.error else OfficialVerifiedBlue
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .border(
+                1.dp,
+                if (isUserReport && !report.isResolved) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(18.dp)
+            )
             .clickable(onClick = onClick)
             .testTag("admin_report_card_${report.id}")
     ) {
@@ -1879,6 +1993,7 @@ private fun AdminReportCard(
                     }
                     Text(
                         text = buildString {
+                            append("Reported by ")
                             if (report.reporterUsername.isNotBlank()) append("@${report.reporterUsername} • ")
                             append(formatTimestampShort(report.createdAt).ifBlank { "Just now" })
                         },
@@ -1909,33 +2024,45 @@ private fun AdminReportCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = OfficialVerifiedBlue.copy(alpha = 0.14f),
+                    color = badgeColor.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
                         text = categoryLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = OfficialVerifiedBlue,
+                        color = badgeColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-                if (!report.targetUsername.isNullOrBlank()) {
+                if (isUserReport) {
+                    val againstText = buildString {
+                        append("Against: ")
+                        val dn = targetMember?.displayName?.takeIf { it.isNotBlank() }
+                        val un = targetMember?.username?.takeIf { it.isNotBlank() } ?: report.targetUsername?.takeIf { it.isNotBlank() }
+                        if (dn != null && un != null) append("$dn (@$un)")
+                        else if (un != null) append("@$un")
+                        else append(report.targetUid?.take(10) ?: "Unknown")
+                        if (targetMember?.isBlocked == true) append(" • Blocked")
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "Target: @${report.targetUsername}",
+                            text = againstText,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "Tap to open & reply →",
+                    text = if (isUserReport) "Take action →" else "Inspect & reply →",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = OfficialVerifiedBlue

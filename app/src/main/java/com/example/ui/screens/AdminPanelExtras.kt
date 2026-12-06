@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LockOpen
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -576,11 +578,16 @@ private data class ReplySenderChoice(
 fun AdminReportFullScreen(
     report: AdminReportRecord,
     reporterMember: AdminMemberRecord?,
+    targetMember: AdminMemberRecord? = null,
     adminProfile: UserProfile?,
     affiliateMembers: List<AdminMemberRecord>,
     busy: Boolean,
     onBack: () -> Unit,
     onOpenReporterMemberDetail: (AdminMemberRecord) -> Unit,
+    onOpenTargetMemberDetail: (AdminMemberRecord) -> Unit = {},
+    onToggleTargetBlocked: (AdminMemberRecord, Boolean) -> Unit = { _, _ -> },
+    onDeleteTargetUser: (AdminMemberRecord) -> Unit = {},
+    onSendWarningToTarget: (senderUserId: String, senderLabel: String, text: String, markResolved: Boolean) -> Unit = { _, _, _, _ -> },
     onToggleResolved: () -> Unit,
     onDelete: () -> Unit,
     onSendReply: (senderUserId: String, senderLabel: String, text: String, markResolved: Boolean) -> Unit
@@ -620,6 +627,13 @@ fun AdminReportFullScreen(
     }
     var replyFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var markResolvedOnSend by remember { mutableStateOf(true) }
+    var warningText by remember(report.id) { mutableStateOf("") }
+    var markResolvedOnWarning by remember { mutableStateOf(true) }
+    var confirmDeleteTarget by remember { mutableStateOf(false) }
+
+    val isUserReport = report.category.equals("user_report", ignoreCase = true) ||
+        !report.targetUid.isNullOrBlank() ||
+        !report.targetUsername.isNullOrBlank()
 
     val categoryLabel = when (report.category.lowercase()) {
         "app_feedback" -> "Bug Report / App Feedback"
@@ -665,7 +679,7 @@ fun AdminReportFullScreen(
                         Spacer(Modifier.width(4.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Bug Report & User Details",
+                                text = if (isUserReport) "User Report & Admin Actions" else "Bug Report & User Details",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -797,6 +811,262 @@ fun AdminReportFullScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("Delete", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+
+                // Reported User & Direct Admin Actions Card (shown for user reports)
+                if (isUserReport) {
+                    val targetName = targetMember?.displayName?.ifBlank { null }
+                        ?: report.targetUsername?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                        ?: "Reported Account"
+                    val targetUsername = targetMember?.username?.ifBlank { null }
+                        ?: report.targetUsername?.ifBlank { null }
+                        ?: ""
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                            .testTag("admin_reported_user_actions_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Flag,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Reported User & Actions",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (targetMember != null) {
+                                    TextButton(
+                                        onClick = { onOpenTargetMemberDetail(targetMember) },
+                                        modifier = Modifier.testTag("admin_reported_target_profile_button")
+                                    ) {
+                                        Text("Open Profile")
+                                    }
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                UserAvatar(
+                                    name = targetName,
+                                    avatarBase64 = targetMember?.avatarUrl,
+                                    size = 52.dp,
+                                    online = targetMember?.online == true && targetMember.isBlocked != true,
+                                    showOfflineDot = targetMember != null
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = targetName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (targetMember?.isAffiliate == true || targetMember?.isAdmin == true) {
+                                            Spacer(Modifier.width(5.dp))
+                                            VerifiedBlueBadge(size = 18.dp)
+                                        }
+                                    }
+                                    Text(
+                                        text = if (targetUsername.isNotBlank()) "@$targetUsername" else "UID: ${report.targetUid.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (targetMember != null) {
+                                    Surface(
+                                        color = if (targetMember.isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                        else Color(0xFF25D366).copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = if (targetMember.isBlocked) "Blocked" else "Active",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (targetMember.isBlocked) MaterialTheme.colorScheme.error else Color(0xFF25D366),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = LocalUChatColors.current.divider)
+                            if (!report.targetUid.isNullOrBlank()) {
+                                DetailKeyValueRow(
+                                    label = "Reported User ID",
+                                    value = report.targetUid
+                                )
+                            }
+                            if (targetMember != null) {
+                                DetailKeyValueRow(
+                                    label = "Joined",
+                                    value = formatFullDateTime(targetMember.createdAt)
+                                )
+                                if (targetMember.about.isNotBlank()) {
+                                    DetailKeyValueRow(
+                                        label = "Bio / About",
+                                        value = targetMember.about
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "Account profile not found in active member list (may already be deleted).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (targetMember != null && !targetMember.isAdmin) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onToggleTargetBlocked(targetMember, !targetMember.isBlocked) },
+                                        enabled = !busy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (targetMember.isBlocked) Color(0xFF25D366) else Color(0xFFFF7043),
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("admin_report_block_target_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (targetMember.isBlocked) Icons.Filled.LockOpen else Icons.Filled.Block,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (targetMember.isBlocked) "Unblock User" else "Block User",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteTarget = true },
+                                        enabled = !busy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("admin_report_delete_target_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteForever,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Delete Account", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+
+                            if (!report.targetUid.isNullOrBlank()) {
+                                HorizontalDivider(color = LocalUChatColors.current.divider)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Warning,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFA726),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Send Official Warning to Reported User",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = warningText,
+                                    onValueChange = { warningText = it.take(1500) },
+                                    label = { Text("Official warning to ${if (targetUsername.isNotBlank()) "@$targetUsername" else targetName}") },
+                                    placeholder = { Text("Your account received a policy violation report. Please follow UChat community guidelines or your account may be suspended.") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_report_warning_input")
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { markResolvedOnWarning = !markResolvedOnWarning }
+                                ) {
+                                    Checkbox(
+                                        checked = markResolvedOnWarning,
+                                        onCheckedChange = { markResolvedOnWarning = it }
+                                    )
+                                    Text(
+                                        text = "Mark report resolved after sending warning",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val sender = selectedSender ?: return@Button
+                                        val cleanWarn = warningText.trim().ifBlank {
+                                            "Official UChat Warning: Your account has been reported for violating UChat community guidelines. Repeated violations will result in permanent restriction."
+                                        }
+                                        onSendWarningToTarget(
+                                            sender.userId,
+                                            "@${sender.username}",
+                                            cleanWarn,
+                                            markResolvedOnWarning
+                                        )
+                                        warningText = ""
+                                    },
+                                    enabled = !busy && selectedSender != null,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFFF7043),
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                        .testTag("admin_report_send_warning_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Warning,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Send Warning as @${selectedSender?.username ?: "UChat"}",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -1043,6 +1313,47 @@ fun AdminReportFullScreen(
                 }
             }
         }
+    }
+
+    if (confirmDeleteTarget && targetMember != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTarget = false },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete @${targetMember.username}?") },
+            text = {
+                Text(
+                    text = "This permanently deletes the reported user's account and removes their profile from UChat.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteTarget = false
+                        onDeleteTargetUser(targetMember)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete Account")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteTarget = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

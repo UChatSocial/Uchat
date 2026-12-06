@@ -544,6 +544,7 @@ class ProfileRepository(
                 if (!profile.avatarBase64.isNullOrBlank()) put("avatar_url", profile.avatarBase64)
             }
             supabase.restPost("contacts", payload, upsert = true, onConflict = "owner_id,contact_uid")
+            supabase.notifyLocalChange("contacts")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -560,6 +561,7 @@ class ProfileRepository(
                 table = "contacts",
                 queryParams = listOf("owner_id" to "eq.$uid", "contact_uid" to "eq.$contactUid")
             )
+            supabase.notifyLocalChange("contacts")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -587,6 +589,7 @@ class ProfileRepository(
                 put("display_name", profile.displayName.take(60))
             }
             supabase.restPost("blocked_users", payload, upsert = true, onConflict = "owner_id,blocked_uid")
+            supabase.notifyLocalChange("blocked_users")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -602,6 +605,7 @@ class ProfileRepository(
                 table = "blocked_users",
                 queryParams = listOf("owner_id" to "eq.$uid", "blocked_uid" to "eq.$blockedUid")
             )
+            supabase.notifyLocalChange("blocked_users")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -26,10 +26,12 @@ import com.example.data.supabase.SupabaseClient.Companion.optNullableString
 import com.example.media.AttachmentPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -96,7 +98,8 @@ class ChatRepository(
         seenTimerPrefs()?.edit()?.remove("seen_$messageId")?.apply()
     }
 
-    suspend fun getPeerPublicKey(peerUid: String): String? = fetchPeerPublicKey(peerUid)
+    suspend fun getPeerPublicKey(peerUid: String, forceRefresh: Boolean = false): String? =
+        fetchPeerPublicKey(peerUid, forceRefresh)
 
     fun getDisappearingTimerSeconds(conversationId: String): Long {
         if (conversationId.isBlank()) return 0L
@@ -115,7 +118,8 @@ class ChatRepository(
     suspend fun enforceDisappearingMessages(userId: String, conversationId: String) = withContext(Dispatchers.IO) {
         val timerSec = getDisappearingTimerSeconds(conversationId)
         if (timerSec <= 0L) return@withContext
-        val cutoffMs = System.currentTimeMillis() - (timerSec * 1000L)
+        val nowMs = System.currentTimeMillis()
+        val cutoffMs = nowMs - (timerSec * 1000L)
         runCatching {
             val allMsgs = messageDao.getMessagesForConversationSync(userId, conversationId)
             val expired = allMsgs.filter { it.createdAtMs in 1L until cutoffMs }
@@ -124,30 +128,37 @@ class ChatRepository(
                     messageDao.deleteByIdAllOwners(m.id)
                     mediaStore.deleteMediaForMessageEverywhere(m.id)
                     clearSeenAtMs(m.id)
-                    if (m.senderId == userId) {
-                        runCatching {
-                            supabase.restRpc(
-                                "uchat_delete_message_traceless",
-                                JSONObject().apply {
-                                    put("p_conversation_id", conversationId)
-                                    put("p_message_id", m.id)
-                                }
-                            )
-                        }
-                        if (m.remoteMediaUrl?.startsWith("http") == true) {
-                            runCatching { supabase.deleteStorageObjectByPublicUrl(m.remoteMediaUrl) }
-                        }
+                    if (m.remoteMediaUrl?.startsWith("http") == true) {
+                        runCatching { supabase.deleteStorageObjectByPublicUrl(m.remoteMediaUrl) }
+                    }
+                    // Permanently remove expired message from server with zero trace
+                    runCatching {
+                        supabase.restRpc(
+                            "uchat_delete_message_traceless",
+                            JSONObject().apply {
+                                put("p_conversation_id", conversationId)
+                                put("p_message_id", m.id)
+                            }
+                        )
+                    }
+                    runCatching {
+                        supabase.restDelete(
+                            table = "messages",
+                            queryParams = listOf("id" to "eq.${m.id}", "conversation_id" to "eq.$conversationId")
+                        )
                     }
                 }
+                refreshConversationPreviewAfterDeletion(userId, conversationId, nowMs)
+                supabase.notifyLocalChange("messages", "conversations")
             }
         }
     }
 
-    private suspend fun fetchPeerPublicKey(peerUid: String): String? {
+    private suspend fun fetchPeerPublicKey(peerUid: String, forceRefresh: Boolean = false): String? {
         if (peerUid.isBlank()) return null
         val cached = peerPublicKeyCache[peerUid]
         val lastFetch = peerKeyLastFetchMs[peerUid] ?: 0L
-        if (!cached.isNullOrBlank() && (System.currentTimeMillis() - lastFetch) < 5 * 60_000L) {
+        if (!forceRefresh && !cached.isNullOrBlank() && (System.currentTimeMillis() - lastFetch) < 5 * 60_000L) {
             return cached
         }
         return runCatching {
@@ -170,12 +181,13 @@ class ChatRepository(
         myUid: String,
         conversationId: String,
         memberUids: List<String>
-    ): SecretKey? {
+    ): E2eeCryptoManager.DerivedConversationKey? {
         val distinct = memberUids.distinct()
         if (distinct.size != 2 || myUid !in distinct) return null
         val peerUid = distinct.firstOrNull { it != myUid } ?: return null
-        val peerPub = fetchPeerPublicKey(peerUid) ?: return null
-        return E2eeCryptoManager.deriveConversationKey(myUid, conversationId, peerPub)
+        if (peerUid == UserProfile.SERVICE_NOTIFICATION_UID || peerUid == myUid) return null
+        val peerPub = fetchPeerPublicKey(peerUid)
+        return E2eeCryptoManager.deriveDirectKeyBundle(myUid, peerUid, conversationId, peerPub)
     }
 
     private fun requireUserId(): String = supabase.requireUserId()
@@ -551,6 +563,13 @@ class ChatRepository(
                 .collectLatest { send(it) }
         }
 
+        val disappearingJob = launch(Dispatchers.IO) {
+            while (isActive) {
+                enforceDisappearingMessages(userId, conversationId)
+                delay(15_000L)
+            }
+        }
+
         val remoteJob = launch(Dispatchers.IO) {
             try {
                 supabase.observeTable(
@@ -569,6 +588,29 @@ class ChatRepository(
                     )
                     List(rows.length()) { idx -> parseMessage(rows.getJSONObject(idx)) }.asReversed()
                 }.collect { remoteMessages ->
+                    val remoteIds = remoteMessages.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
+                    val nowSyncMs = System.currentTimeMillis()
+
+                    // Reconcile remote hard-deletions so messages deleted on server vanish locally too
+                    runCatching {
+                        val localMsgs = messageDao.getMessagesForConversationSync(userId, conversationId)
+                        val oldestRemoteMs = remoteMessages.minOfOrNull { it.createdAt?.epochMillis ?: Long.MAX_VALUE }
+                            ?: Long.MAX_VALUE
+                        val recentHardDeleteWindowMs = nowSyncMs - (2L * 60L * 60L * 1000L)
+                        for (local in localMsgs) {
+                            if (local.id in remoteIds) continue
+                            if (local.syncStatus == "pending" || local.syncStatus == "failed") continue
+                            if (local.serverPruned) continue
+                            val inFetchedRange = remoteMessages.isNotEmpty() && local.createdAtMs >= oldestRemoteMs
+                            val isRecentEmpty = remoteMessages.isEmpty() && local.createdAtMs >= recentHardDeleteWindowMs
+                            if (inFetchedRange || isRecentEmpty) {
+                                messageDao.deleteByIdAllOwners(local.id)
+                                mediaStore.deleteMediaForMessageEverywhere(local.id)
+                                clearSeenAtMs(local.id)
+                            }
+                        }
+                    }
+
                     if (remoteMessages.isNotEmpty()) {
                         val sampleMembers = remoteMessages.firstOrNull { it.memberUids.isNotEmpty() }?.memberUids.orEmpty()
                         val convE2eeKey = resolveDirectE2eeKey(userId, conversationId, sampleMembers)
@@ -637,10 +679,10 @@ class ChatRepository(
                             ) {
                                 launch(Dispatchers.IO) {
                                     try {
-                                        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { key ->
+                                        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { bundle ->
                                             { rawBytes ->
                                                 if (E2eeCryptoManager.isEncryptedBytes(rawBytes)) {
-                                                    E2eeCryptoManager.decryptBytes(rawBytes, key)
+                                                    E2eeCryptoManager.decryptBytes(rawBytes, bundle)
                                                 } else {
                                                     rawBytes
                                                 }
@@ -671,8 +713,11 @@ class ChatRepository(
                         // Prune server copies strictly AFTER delivered + seen + expiry (3h photos / 12h text & voice)
                         launch(Dispatchers.IO) {
                             pruneDeliveredServerCopiesIfEligible(userId, conversationId)
-                            enforceDisappearingMessages(userId, conversationId)
                         }
+                    }
+                    // Always enforce disappearing messages even when remoteMessages is empty
+                    launch(Dispatchers.IO) {
+                        enforceDisappearingMessages(userId, conversationId)
                     }
                     flushPendingMessages(userId)
                 }
@@ -685,6 +730,7 @@ class ChatRepository(
         }
 
         localJob.join()
+        disappearingJob.cancel()
         remoteJob.cancel()
     }
 
@@ -1140,7 +1186,7 @@ class ChatRepository(
                     val mime = LocalMediaStore.defaultMimeForCategory(category, entity.mediaName)
                     if (convE2eeKey != null) {
                         // Encrypt full-quality original bytes on-device before uploading to Supabase Storage
-                        val encryptedBlob = E2eeCryptoManager.encryptBytes(rawBytes, convE2eeKey)
+                        val encryptedBlob = E2eeCryptoManager.encryptBytes(rawBytes, convE2eeKey.secretKey)
                         storedMediaUrl = supabase.uploadBytesToStorage(
                             ownerUid = uid,
                             folder = category,
@@ -1351,10 +1397,18 @@ class ChatRepository(
             val uid = requireUserId()
             val nowMs = System.currentTimeMillis()
             val existing = messageDao.getById(uid, messageId)
+
+            // 1. Delete immediately from local Room DB, local media storage, and timers
             messageDao.deleteByIdAllOwners(messageId)
             mediaStore.deleteMediaForMessageEverywhere(messageId)
             clearSeenAtMs(messageId)
 
+            // 2. Delete attached media file from Supabase Storage via Storage API (zero trace)
+            if (existing?.remoteMediaUrl?.startsWith("http") == true) {
+                runCatching { supabase.deleteStorageObjectByPublicUrl(existing.remoteMediaUrl) }
+            }
+
+            // 3. Permanently hard-delete message row from Supabase server (zero trace in DB)
             runCatching {
                 supabase.restRpc(
                     "uchat_delete_message_traceless",
@@ -1364,70 +1418,67 @@ class ChatRepository(
                     }
                 )
             }
-
-            val patchBody = JSONObject().apply {
-                put("text", "")
-                put("deleted", true)
-                put("media_url", JSONObject.NULL)
-                put("media_name", JSONObject.NULL)
-                put("updated_at", nowIso(nowMs))
-            }
             runCatching {
-                supabase.restPatch(
-                    "messages",
-                    listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId"),
-                    patchBody
+                supabase.restDelete(
+                    table = "messages",
+                    queryParams = listOf("id" to "eq.$messageId", "conversation_id" to "eq.$conversationId")
                 )
             }
-            if (existing?.remoteMediaUrl?.startsWith("http") == true) {
-                runCatching { supabase.deleteStorageObjectByPublicUrl(existing.remoteMediaUrl) }
-            }
 
-            // Update conversation preview to the latest remaining message so there is no clue of deletion
-            val prevMsg = messageDao.getMessagesForConversationSync(uid, conversationId)
-                .lastOrNull { !it.deleted && it.id != messageId && it.text != "This message was deleted" }
-            val convEntity = conversationDao.getById(uid, conversationId)
-            val newLastText = when {
-                prevMsg == null -> ""
-                prevMsg.messageType == "image" -> if (prevMsg.text.isNotBlank()) "📷 ${prevMsg.text}" else "📷 Photo"
-                prevMsg.messageType == "voice" -> "🎤 Voice message"
-                prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
-                prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"
-                prevMsg.messageType == "sticker" -> "😊 Sticker"
-                prevMsg.messageType == "location" -> "📍 Location"
-                prevMsg.messageType == "contact" -> "👤 ${prevMsg.contactName ?: "Contact"}"
-                else -> prevMsg.text
-            }
-            val newLastType = prevMsg?.messageType ?: "text"
-            val newLastSenderId = prevMsg?.senderId ?: ""
-            val newLastAtMs = prevMsg?.createdAtMs ?: (convEntity?.createdAtMs ?: nowMs)
-
-            conversationDao.updateLastMessage(
-                ownerUid = uid,
-                conversationId = conversationId,
-                lastText = newLastText,
-                lastType = newLastType,
-                senderId = newLastSenderId,
-                timestampMs = newLastAtMs
-            )
-            runCatching {
-                supabase.restPatch(
-                    "conversations",
-                    listOf("id" to "eq.$conversationId"),
-                    JSONObject().apply {
-                        put("last_message_text", newLastText)
-                        put("last_message_type", newLastType)
-                        put("last_message_sender_id", newLastSenderId)
-                        put("last_message_at", nowIso(newLastAtMs))
-                        put("updated_at", nowIso(nowMs))
-                    }
-                )
-            }
+            // 4. Refresh conversation preview to the latest remaining message with zero clue of deletion
+            refreshConversationPreviewAfterDeletion(uid, conversationId, nowMs)
+            supabase.notifyLocalChange("messages", "conversations")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private suspend fun refreshConversationPreviewAfterDeletion(
+        uid: String,
+        conversationId: String,
+        nowMs: Long
+    ) {
+        val prevMsg = messageDao.getMessagesForConversationSync(uid, conversationId)
+            .lastOrNull { !it.deleted && it.text != "This message was deleted" }
+        val convEntity = conversationDao.getById(uid, conversationId)
+        val newLastText = when {
+            prevMsg == null -> ""
+            prevMsg.messageType == "image" -> if (prevMsg.text.isNotBlank()) "📷 ${prevMsg.text}" else "📷 Photo"
+            prevMsg.messageType == "voice" -> "🎤 Voice message"
+            prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
+            prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"
+            prevMsg.messageType == "sticker" -> "😊 Sticker"
+            prevMsg.messageType == "location" -> "📍 Location"
+            prevMsg.messageType == "contact" -> "👤 ${prevMsg.contactName ?: "Contact"}"
+            else -> prevMsg.text
+        }
+        val newLastType = prevMsg?.messageType ?: "text"
+        val newLastSenderId = prevMsg?.senderId ?: ""
+        val newLastAtMs = prevMsg?.createdAtMs ?: (convEntity?.createdAtMs ?: nowMs)
+
+        conversationDao.updateLastMessage(
+            ownerUid = uid,
+            conversationId = conversationId,
+            lastText = newLastText,
+            lastType = newLastType,
+            senderId = newLastSenderId,
+            timestampMs = newLastAtMs
+        )
+        runCatching {
+            supabase.restPatch(
+                "conversations",
+                listOf("id" to "eq.$conversationId"),
+                JSONObject().apply {
+                    put("last_message_text", newLastText)
+                    put("last_message_type", newLastType)
+                    put("last_message_sender_id", newLastSenderId)
+                    put("last_message_at", nowIso(newLastAtMs))
+                    put("updated_at", nowIso(nowMs))
+                }
+            )
         }
     }
 
@@ -1552,10 +1603,10 @@ class ChatRepository(
         val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
             .getOrDefault(emptyList())
         val convE2eeKey = resolveDirectE2eeKey(userId, entity.conversationId, members)
-        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { key ->
+        val decryptor: ((ByteArray) -> ByteArray?)? = convE2eeKey?.let { bundle ->
             { rawBytes ->
                 if (E2eeCryptoManager.isEncryptedBytes(rawBytes)) {
-                    E2eeCryptoManager.decryptBytes(rawBytes, key)
+                    E2eeCryptoManager.decryptBytes(rawBytes, bundle)
                 } else {
                     rawBytes
                 }

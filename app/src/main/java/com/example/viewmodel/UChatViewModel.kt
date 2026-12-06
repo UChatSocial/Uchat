@@ -295,11 +295,27 @@ class UChatViewModel(
             localCache?.getSettings(currentUserId) ?: UserSettings()
         )
 
+    private val _optimisticAddedContacts = MutableStateFlow<Map<String, ContactEntry>>(emptyMap())
+    private val _optimisticRemovedContactUids = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticBlockedAdditions = MutableStateFlow<Map<String, BlockedUser>>(emptyMap())
+    private val _optimisticBlockedRemovals = MutableStateFlow<Set<String>>(emptySet())
+    private val _disappearingTimers = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val disappearingTimersState: StateFlow<Map<String, Long>> = _disappearingTimers.asStateFlow()
+
     val contactsState: StateFlow<List<ContactEntry>> =
-        _profileRetryTick.flatMapLatest {
-            profileRepo.observeContacts(currentUserId)
-                .catch { emit(emptyList()) }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        combine(
+            _profileRetryTick.flatMapLatest {
+                profileRepo.observeContacts(currentUserId)
+                    .catch { emit(emptyList()) }
+            },
+            _optimisticAddedContacts,
+            _optimisticRemovedContactUids
+        ) { remote, added, removed ->
+            val merged = LinkedHashMap<String, ContactEntry>()
+            remote.forEach { if (it.contactUid !in removed) merged[it.contactUid] = it }
+            added.forEach { (uid, entry) -> if (uid !in removed) merged[uid] = entry }
+            merged.values.toList()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val initialConversations: UiState<List<Conversation>> =
         localCache?.getConversations(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
@@ -309,10 +325,19 @@ class UChatViewModel(
             .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
 
     val blockedUsersState: StateFlow<List<BlockedUser>> =
-        _profileRetryTick.flatMapLatest {
-            profileRepo.observeBlockedUsers(currentUserId)
-                .catch { emit(emptyList()) }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        combine(
+            _profileRetryTick.flatMapLatest {
+                profileRepo.observeBlockedUsers(currentUserId)
+                    .catch { emit(emptyList()) }
+            },
+            _optimisticBlockedAdditions,
+            _optimisticBlockedRemovals
+        ) { remote, added, removed ->
+            val merged = LinkedHashMap<String, BlockedUser>()
+            remote.forEach { if (it.blockedUid !in removed) merged[it.blockedUid] = it }
+            added.forEach { (uid, entry) -> if (uid !in removed) merged[uid] = entry }
+            merged.values.toList()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val presenceByUidState: StateFlow<Map<String, UserProfile>> =
         combine(
@@ -812,41 +837,89 @@ class UChatViewModel(
     }
 
     fun addContact(profile: UserProfile) {
+        if (profile.userId.isBlank()) return
+        val optimistic = ContactEntry(
+            id = profile.userId,
+            contactUid = profile.userId,
+            username = profile.username,
+            displayName = profile.displayName.ifBlank { profile.username },
+            avatarBase64 = profile.avatarBase64,
+            createdAt = AppTimestamp.now()
+        )
+        _optimisticRemovedContactUids.value = _optimisticRemovedContactUids.value - profile.userId
+        _optimisticAddedContacts.value = _optimisticAddedContacts.value + (profile.userId to optimistic)
         viewModelScope.launch {
             profileRepo.addContact(profile)
-                .onSuccess { showStatus("Added ${profile.displayName} to contacts") }
-                .onFailure { showStatus(it.message ?: "Could not add contact") }
+                .onSuccess {
+                    showStatus("Added ${profile.displayName.ifBlank { "@${profile.username}" }} to contacts")
+                }
+                .onFailure { err ->
+                    _optimisticAddedContacts.value = _optimisticAddedContacts.value - profile.userId
+                    showStatus(err.message ?: "Could not add contact")
+                }
         }
     }
 
-    fun deleteContact(contactUid: String, displayName: String = "") {
+    fun deleteContact(
+        contactUid: String,
+        displayName: String = "",
+        conversationId: String? = null
+    ) {
         if (contactUid.isBlank()) return
+        // Instant optimistic removal from Contacts list
+        _optimisticAddedContacts.value = _optimisticAddedContacts.value - contactUid
+        _optimisticRemovedContactUids.value = _optimisticRemovedContactUids.value + contactUid
+
+        // Also hide the direct chat from the user's visible chat list & close if currently open
+        val targetConvId = conversationId?.takeIf { it.isNotBlank() }
+            ?: (conversationsState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.kind == "direct" && it.peerUid(currentUserId) == contactUid }?.id
+        if (!targetConvId.isNullOrBlank()) {
+            applyOptimisticChatPref(targetConvId, hidden = true)
+            if (_activeConversationId.value == targetConvId) {
+                _activeConversationId.value = null
+            }
+        }
+
+        val label = displayName.ifBlank { "Contact" }
+        showStatus("Deleted $label from contacts")
+
         viewModelScope.launch {
             profileRepo.deleteContact(contactUid)
-                .onSuccess {
-                    val label = displayName.ifBlank { "Contact" }
-                    showStatus("Deleted $label from contacts")
+                .onFailure { err ->
+                    _optimisticRemovedContactUids.value = _optimisticRemovedContactUids.value - contactUid
+                    showStatus(err.message ?: "Could not delete contact")
                 }
-                .onFailure { showStatus(it.message ?: "Could not delete contact") }
+            if (!targetConvId.isNullOrBlank()) {
+                chatRepo.updateChatPref(targetConvId, hidden = true)
+            }
         }
     }
 
     fun getDisappearingTimerSeconds(conversationId: String): Long =
-        chatRepo.getDisappearingTimerSeconds(conversationId)
+        _disappearingTimers.value[conversationId] ?: chatRepo.getDisappearingTimerSeconds(conversationId)
 
     fun setDisappearingTimerSeconds(conversationId: String, seconds: Long) {
-        chatRepo.setDisappearingTimerSeconds(conversationId, seconds)
-        val label = when (seconds) {
+        val clean = seconds.coerceAtLeast(0L)
+        chatRepo.setDisappearingTimerSeconds(conversationId, clean)
+        _disappearingTimers.value = if (clean == 0L) {
+            _disappearingTimers.value - conversationId
+        } else {
+            _disappearingTimers.value + (conversationId to clean)
+        }
+        val label = when (clean) {
+            300L -> "5 minutes"
+            3_600L -> "1 hour"
             86_400L -> "24 hours"
             604_800L -> "7 days"
             7_776_000L -> "90 days"
             else -> "Off"
         }
         showStatus(
-            if (seconds > 0L) "Disappearing messages set to $label"
+            if (clean > 0L) "Disappearing messages set to $label"
             else "Disappearing messages turned off"
         )
-        if (seconds > 0L && currentUserId.isNotBlank()) {
+        if (clean > 0L && currentUserId.isNotBlank()) {
             viewModelScope.launch {
                 chatRepo.enforceDisappearingMessages(currentUserId, conversationId)
             }
@@ -859,9 +932,14 @@ class UChatViewModel(
     ): com.example.data.security.E2eeCryptoManager.SecurityFingerprint {
         val uid = currentUserId
         val targetUid = peerUid.orEmpty()
+        // Ensure our own ECDH public key is generated and published right away
+        val myPub = com.example.data.security.E2eeCryptoManager.getOrCreatePublicKeyBase64(uid)
+        if (!myPub.isNullOrBlank()) {
+            runCatching { profileRepo.publishE2eePublicKey(uid, myPub) }
+        }
         val livePeerKey = if (targetUid.isNotBlank()) {
-            presenceByUidState.value[targetUid]?.e2eePublicKey?.takeIf { it.isNotBlank() }
-                ?: chatRepo.getPeerPublicKey(targetUid)
+            chatRepo.getPeerPublicKey(targetUid, forceRefresh = true)?.takeIf { it.isNotBlank() }
+                ?: presenceByUidState.value[targetUid]?.e2eePublicKey?.takeIf { it.isNotBlank() }
         } else null
         return com.example.data.security.E2eeCryptoManager.computeSecurityFingerprint(
             myUid = uid,
@@ -883,18 +961,86 @@ class UChatViewModel(
     }
 
     fun blockUser(profile: UserProfile) {
+        if (profile.userId.isBlank()) return
+        val handle = profile.username.trim().removePrefix("@")
+        val optimistic = BlockedUser(
+            id = profile.userId,
+            blockedUid = profile.userId,
+            username = handle,
+            displayName = profile.displayName.ifBlank { handle.ifBlank { "User" } },
+            createdAt = AppTimestamp.now()
+        )
+        _optimisticBlockedRemovals.value = _optimisticBlockedRemovals.value - profile.userId
+        _optimisticBlockedAdditions.value = _optimisticBlockedAdditions.value + (profile.userId to optimistic)
+        showStatus("Blocked ${if (handle.isNotBlank()) "@$handle" else optimistic.displayName}")
         viewModelScope.launch {
-            profileRepo.blockUser(profile)
-                .onSuccess { showStatus("Blocked @${profile.username}") }
-                .onFailure { showStatus(it.message ?: "Could not block user") }
+            profileRepo.blockUser(profile.copy(username = handle, displayName = optimistic.displayName))
+                .onFailure { err ->
+                    _optimisticBlockedAdditions.value = _optimisticBlockedAdditions.value - profile.userId
+                    showStatus(err.message ?: "Could not block user")
+                }
         }
     }
 
     fun unblockUser(blockedUid: String) {
+        if (blockedUid.isBlank()) return
+        _optimisticBlockedAdditions.value = _optimisticBlockedAdditions.value - blockedUid
+        _optimisticBlockedRemovals.value = _optimisticBlockedRemovals.value + blockedUid
+        showStatus("User unblocked")
         viewModelScope.launch {
             profileRepo.unblockUser(blockedUid)
-                .onSuccess { showStatus("User unblocked") }
-                .onFailure { showStatus(it.message ?: "Could not unblock user") }
+                .onFailure { err ->
+                    _optimisticBlockedRemovals.value = _optimisticBlockedRemovals.value - blockedUid
+                    showStatus(err.message ?: "Could not unblock user")
+                }
+        }
+    }
+
+    fun reportUser(
+        peerProfile: UserProfile,
+        reasons: List<String>,
+        customDetails: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val cleanReasons = reasons.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanCustom = customDetails.trim()
+        if (cleanReasons.isEmpty()) {
+            showStatus("Please select at least one reason to report.")
+            onDone(false)
+            return
+        }
+        if ("Others" in cleanReasons && cleanCustom.isBlank()) {
+            showStatus("Please specify the reason under Others.")
+            onDone(false)
+            return
+        }
+        val handle = peerProfile.username.trim().removePrefix("@")
+        val targetLabel = buildString {
+            append(peerProfile.displayName.ifBlank { if (handle.isNotBlank()) "@$handle" else "User" })
+            if (handle.isNotBlank()) append(" (@$handle)")
+        }
+        val detailsText = buildString {
+            append("Reported User: $targetLabel\n")
+            append("Reason(s): ${cleanReasons.joinToString(", ")}")
+            if (cleanCustom.isNotBlank()) {
+                append("\nDetails: $cleanCustom")
+            }
+        }
+        viewModelScope.launch {
+            profileRepo.submitReport(
+                category = "user_report",
+                details = detailsText,
+                targetUid = peerProfile.userId
+            ).onSuccess {
+                showStatus("Report sent to UChat Admin Panel. Thank you.")
+                if (adminRepo != null) {
+                    refreshAdminData()
+                }
+                onDone(true)
+            }.onFailure { err ->
+                showStatus(err.message ?: "Could not send report")
+                onDone(false)
+            }
         }
     }
 
@@ -903,7 +1049,7 @@ class UChatViewModel(
             profileRepo.submitReport(category, details, targetUid)
                 .onSuccess {
                     showStatus("Report submitted to UChat Admin Panel. Thank you.")
-                    if (adminRepo != null && _adminReportsState.value is UiState.Success) {
+                    if (adminRepo != null) {
                         refreshAdminData()
                     }
                 }
@@ -1054,6 +1200,11 @@ class UChatViewModel(
         }
         if (conversation.isReadOnlyProtectedPeer(currentUserId, presenceByUidState.value)) {
             showStatus("You cannot reply")
+            return
+        }
+        val directPeerUid = if (conversation.kind == "direct") conversation.peerUid(currentUserId) else null
+        if (!directPeerUid.isNullOrBlank() && blockedUsersState.value.any { it.blockedUid == directPeerUid }) {
+            showStatus("You blocked this user. Unblock them to send messages.")
             return
         }
         val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
@@ -1601,6 +1752,10 @@ class UChatViewModel(
             showStatus("Voice and video calls are unavailable for this account")
             return
         }
+        if (blockedUsersState.value.any { it.blockedUid == peer.userId }) {
+            showStatus("You blocked this user. Unblock them before calling.")
+            return
+        }
         viewModelScope.launch {
             callRepo.startCall(me, livePeer, callType)
                 .onFailure { showStatus(it.message ?: "Unable to place call") }
@@ -1929,6 +2084,41 @@ class UChatViewModel(
                 refreshAdminData()
             }.onFailure {
                 showStatus(it.message ?: "Failed to send reply")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminSendWarningToReportedUser(
+        report: AdminReportRecord,
+        senderUserId: String,
+        senderLabel: String,
+        warningText: String,
+        markResolved: Boolean,
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        val targetUid = report.targetUid?.trim().orEmpty()
+        if (targetUid.isBlank()) {
+            showStatus("No reported user target found on this report.")
+            return
+        }
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.replyToReportAsSender(
+                senderUserId = senderUserId,
+                recipientUserId = targetUid,
+                messageText = warningText,
+                reportId = report.id,
+                markResolved = markResolved
+            )
+            result.onSuccess {
+                showStatus("Warning sent as $senderLabel to @${report.targetUsername.orEmpty().ifBlank { "user" }}")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to send warning")
             }
             _adminActionBusy.value = false
             onDone(result)

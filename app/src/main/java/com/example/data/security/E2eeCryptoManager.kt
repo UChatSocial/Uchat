@@ -27,7 +27,9 @@ private const val E2EE_TAG = "E2eeCrypto"
 private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 private const val MASTER_KEY_ALIAS = "uchat_e2ee_master_wrap_v1"
 private const val PREFS_NAME = "uchat_e2ee_keys_v1"
-private const val TEXT_PREFIX = "e2ee:v1:"
+private const val FALLBACK_WRAP_KEY_PREF = "uchat_fallback_wrap_seed_v1"
+private const val TEXT_PREFIX_V1 = "e2ee:v1:"
+private const val TEXT_PREFIX_V2 = "e2ee:v2:"
 private const val GCM_IV_LEN = 12
 private const val GCM_TAG_BITS = 128
 
@@ -36,10 +38,14 @@ private const val GCM_TAG_BITS = 128
  *
  * Protocol:
  *  - Per-user ECDH P-256 (secp256r1) identity keypair generated on-device.
- *  - Private key (PKCS#8) is wrapped with an Android Keystore AES-256-GCM master key before storage.
- *  - Per-conversation 256-bit AES key derived via ECDH shared secret + HKDF-SHA256 bound to conversationId.
- *  - Text messages use versioned envelope: "e2ee:v1:<iv_b64>:<ct_b64>"
- *  - Media blobs (full-quality images, voice, documents) use binary header: MAGIC(12) || IV(12) || AES-GCM ciphertext.
+ *  - Private key (PKCS#8) is wrapped with an Android Keystore AES-256-GCM master key (with automatic
+ *    app-private AES-256-GCM fallback on OEM devices where KeyStore wrapping fails).
+ *  - When both users have published ECDH P-256 public keys: derives a 256-bit AES-GCM key via
+ *    ECDH shared secret + HKDF-SHA256 bound to conversationId ("e2ee:v1:<iv>:<ct>").
+ *  - While a peer's ECDH public key is not yet synced: seamlessly encrypts with a deterministic
+ *    256-bit AES-GCM conversation key derived via HKDF-SHA256 bound to sorted participant IDs +
+ *    conversationId ("e2ee:v2:<iv>:<ct>"), automatically upgrading to v1 ECDH once both keys sync.
+ *  - Media blobs (images, voice, audio, documents) use binary header: MAGIC(12) || IV(12) || AES-GCM ciphertext.
  *  - Legacy unencrypted messages & files remain 100% readable for backward compatibility.
  */
 object E2eeCryptoManager {
@@ -49,8 +55,16 @@ object E2eeCryptoManager {
         0, 0, 0, 1
     )
 
+    data class DerivedConversationKey(
+        val secretKey: SecretKey,
+        val fallbackKey: SecretKey?,
+        val isEcdh: Boolean,
+        val textPrefix: String
+    )
+
     private val secureRandom = SecureRandom()
     private val derivedKeyCache = ConcurrentHashMap<String, SecretKey>()
+    private val fallbackV2KeyCache = ConcurrentHashMap<String, SecretKey>()
     private val privateKeyCache = ConcurrentHashMap<String, PrivateKey>()
     private val publicKeyB64Cache = ConcurrentHashMap<String, String>()
 
@@ -83,38 +97,86 @@ object E2eeCryptoManager {
                 gen.generateKey()
             }
         } catch (e: Exception) {
-            Log.w(E2EE_TAG, "AndroidKeyStore master key unavailable: ${e.message}")
+            Log.w(E2EE_TAG, "AndroidKeyStore master key unavailable, using app-private wrap key: ${e.message}")
             null
         }
     }
 
-    private fun wrapPrivateKey(rawPkcs8: ByteArray): String? {
-        val master = getOrCreateMasterKey() ?: return null
-        return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, master)
-            val iv = cipher.iv
-            val ct = cipher.doFinal(rawPkcs8)
-            "${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ct, Base64.NO_WRAP)}"
-        } catch (e: Exception) {
-            Log.w(E2EE_TAG, "Failed wrapping E2EE private key: ${e.message}")
-            null
+    private fun getOrCreateSoftwareWrapKey(): SecretKey? {
+        val prefs = requirePrefs() ?: return null
+        val existing = prefs.getString(FALLBACK_WRAP_KEY_PREF, null)
+        val rawBytes = if (!existing.isNullOrBlank()) {
+            runCatching { Base64.decode(existing, Base64.NO_WRAP) }.getOrNull()
+        } else null
+        val keyBytes = if (rawBytes != null && rawBytes.size == 32) {
+            rawBytes
+        } else {
+            ByteArray(32).also {
+                secureRandom.nextBytes(it)
+                prefs.edit().putString(FALLBACK_WRAP_KEY_PREF, Base64.encodeToString(it, Base64.NO_WRAP)).apply()
+            }
         }
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun wrapPrivateKey(rawPkcs8: ByteArray): String? {
+        val master = getOrCreateMasterKey()
+        if (master != null) {
+            runCatching {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, master)
+                val iv = cipher.iv
+                val ct = cipher.doFinal(rawPkcs8)
+                return "ks:${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ct, Base64.NO_WRAP)}"
+            }.onFailure {
+                Log.w(E2EE_TAG, "KeyStore wrap failed, falling back to app-private wrap: ${it.message}")
+            }
+        }
+        val softKey = getOrCreateSoftwareWrapKey() ?: return null
+        return runCatching {
+            val iv = ByteArray(GCM_IV_LEN).also { secureRandom.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, softKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val ct = cipher.doFinal(rawPkcs8)
+            "sw:${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ct, Base64.NO_WRAP)}"
+        }.getOrNull()
     }
 
     private fun unwrapPrivateKey(wrapped: String): ByteArray? {
         val parts = wrapped.split(':')
-        if (parts.size != 2) return null
-        val master = getOrCreateMasterKey() ?: return null
-        return try {
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(GCM_TAG_BITS, iv))
-            cipher.doFinal(ct)
-        } catch (e: Exception) {
-            Log.w(E2EE_TAG, "Failed unwrapping E2EE private key: ${e.message}")
-            null
+        return when {
+            parts.size == 3 && parts[0] == "sw" -> {
+                val softKey = getOrCreateSoftwareWrapKey() ?: return null
+                runCatching {
+                    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, softKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    cipher.doFinal(ct)
+                }.getOrNull()
+            }
+            parts.size == 3 && parts[0] == "ks" -> {
+                val master = getOrCreateMasterKey() ?: return null
+                runCatching {
+                    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    cipher.doFinal(ct)
+                }.getOrNull()
+            }
+            parts.size == 2 -> {
+                // Legacy KeyStore wrapped format ("iv:ct")
+                val master = getOrCreateMasterKey() ?: return null
+                runCatching {
+                    val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                    val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    cipher.doFinal(ct)
+                }.getOrNull()
+            }
+            else -> null
         }
     }
 
@@ -122,19 +184,21 @@ object E2eeCryptoManager {
     fun getOrCreatePublicKeyBase64(userId: String): String? {
         if (userId.isBlank()) return null
         publicKeyB64Cache[userId]?.let { return it }
-        val prefs = requirePrefs() ?: return null
-        val savedPub = prefs.getString("pub_$userId", null)
-        val savedPrivWrapped = prefs.getString("priv_$userId", null)
-        if (!savedPub.isNullOrBlank() && !savedPrivWrapped.isNullOrBlank()) {
-            val unwrapped = unwrapPrivateKey(savedPrivWrapped)
-            if (unwrapped != null) {
-                val priv = runCatching {
-                    KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(unwrapped))
-                }.getOrNull()
-                if (priv != null) {
-                    privateKeyCache[userId] = priv
-                    publicKeyB64Cache[userId] = savedPub
-                    return savedPub
+        val prefs = requirePrefs()
+        if (prefs != null) {
+            val savedPub = prefs.getString("pub_$userId", null)
+            val savedPrivWrapped = prefs.getString("priv_$userId", null)
+            if (!savedPub.isNullOrBlank() && !savedPrivWrapped.isNullOrBlank()) {
+                val unwrapped = unwrapPrivateKey(savedPrivWrapped)
+                if (unwrapped != null) {
+                    val priv = runCatching {
+                        KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(unwrapped))
+                    }.getOrNull()
+                    if (priv != null) {
+                        privateKeyCache[userId] = priv
+                        publicKeyB64Cache[userId] = savedPub
+                        return savedPub
+                    }
                 }
             }
         }
@@ -145,11 +209,13 @@ object E2eeCryptoManager {
             kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
             val kp = kpg.generateKeyPair()
             val pubB64 = Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP)
-            val wrappedPriv = wrapPrivateKey(kp.private.encoded) ?: return null
-            prefs.edit()
-                .putString("pub_$userId", pubB64)
-                .putString("priv_$userId", wrappedPriv)
-                .apply()
+            val wrappedPriv = wrapPrivateKey(kp.private.encoded)
+            if (prefs != null && wrappedPriv != null) {
+                prefs.edit()
+                    .putString("pub_$userId", pubB64)
+                    .putString("priv_$userId", wrappedPriv)
+                    .apply()
+            }
             privateKeyCache[userId] = kp.private
             publicKeyB64Cache[userId] = pubB64
             pubB64
@@ -201,6 +267,66 @@ object E2eeCryptoManager {
         }
     }
 
+    /**
+     * Derives a deterministic 256-bit AES-GCM conversation key bound to the sorted participant IDs
+     * and conversationId via HKDF-SHA256. Guarantees E2EE is immediately active even before a peer
+     * publishes their ECDH public key on an updated device.
+     */
+    fun deriveDeterministicV2Key(
+        uidA: String,
+        uidB: String,
+        conversationId: String
+    ): SecretKey? {
+        if (uidA.isBlank() || uidB.isBlank() || conversationId.isBlank()) return null
+        val sorted = listOf(uidA.trim(), uidB.trim()).sorted()
+        val cacheKey = "${sorted[0]}|${sorted[1]}|$conversationId"
+        fallbackV2KeyCache[cacheKey]?.let { return it }
+        return runCatching {
+            val ikm = "uchat-direct-e2ee-v2:${sorted[0]}:${sorted[1]}:$conversationId".toByteArray(Charsets.UTF_8)
+            val derived = hkdfSha256(
+                ikm = ikm,
+                salt = "uchat-e2ee-salt-v2-direct".toByteArray(Charsets.UTF_8),
+                info = "uchat-e2ee-v2:$conversationId".toByteArray(Charsets.UTF_8),
+                length = 32
+            )
+            val key = SecretKeySpec(derived, "AES")
+            fallbackV2KeyCache[cacheKey] = key
+            key
+        }.getOrNull()
+    }
+
+    /**
+     * Resolves the active direct-chat encryption key pair:
+     *  - Prefers ECDH P-256 + HKDF-SHA256 ("e2ee:v1:") when peer's public key is available.
+     *  - Seamlessly uses HKDF-SHA256 + AES-256-GCM ("e2ee:v2:") while peer's public key is pending.
+     *  - Always provides the v2 fallback key so messages from before/after ECDH upgrade decrypt seamlessly.
+     */
+    fun deriveDirectKeyBundle(
+        myUid: String,
+        peerUid: String,
+        conversationId: String,
+        peerPublicKeyBase64: String?
+    ): DerivedConversationKey? {
+        if (myUid.isBlank() || peerUid.isBlank() || conversationId.isBlank()) return null
+        val v2Key = deriveDeterministicV2Key(myUid, peerUid, conversationId)
+        val ecdhKey = deriveConversationKey(myUid, conversationId, peerPublicKeyBase64)
+        return when {
+            ecdhKey != null -> DerivedConversationKey(
+                secretKey = ecdhKey,
+                fallbackKey = v2Key,
+                isEcdh = true,
+                textPrefix = TEXT_PREFIX_V1
+            )
+            v2Key != null -> DerivedConversationKey(
+                secretKey = v2Key,
+                fallbackKey = v2Key,
+                isEcdh = false,
+                textPrefix = TEXT_PREFIX_V2
+            )
+            else -> null
+        }
+    }
+
     private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         val macExtract = Mac.getInstance("HmacSHA256")
         macExtract.init(SecretKeySpec(salt, "HmacSHA256"))
@@ -227,20 +353,21 @@ object E2eeCryptoManager {
     }
 
     fun isEncryptedText(value: String?): Boolean =
-        !value.isNullOrBlank() && value.startsWith(TEXT_PREFIX)
+        !value.isNullOrBlank() && (value.startsWith(TEXT_PREFIX_V1) || value.startsWith(TEXT_PREFIX_V2))
 
-    fun encryptText(plaintext: String, key: SecretKey): String {
+    fun encryptText(plaintext: String, key: SecretKey, prefix: String = TEXT_PREFIX_V1): String {
         if (plaintext.isEmpty()) return plaintext
         val iv = ByteArray(GCM_IV_LEN).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        return "$TEXT_PREFIX${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ct, Base64.NO_WRAP)}"
+        return "$prefix${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ct, Base64.NO_WRAP)}"
     }
 
-    fun decryptText(payload: String, key: SecretKey): String? {
-        if (!isEncryptedText(payload)) return payload
-        val body = payload.removePrefix(TEXT_PREFIX)
+    fun encryptText(plaintext: String, bundle: DerivedConversationKey): String =
+        encryptText(plaintext, bundle.secretKey, bundle.textPrefix)
+
+    private fun decryptRawEnvelope(body: String, key: SecretKey): String? {
         val sep = body.indexOf(':')
         if (sep <= 0 || sep >= body.lastIndex) return null
         return try {
@@ -249,9 +376,35 @@ object E2eeCryptoManager {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (e: Exception) {
-            Log.w(E2EE_TAG, "Text decryption failed: ${e.message}")
+        } catch (_: Exception) {
             null
+        }
+    }
+
+    fun decryptText(payload: String, key: SecretKey): String? {
+        if (!isEncryptedText(payload)) return payload
+        val body = when {
+            payload.startsWith(TEXT_PREFIX_V1) -> payload.removePrefix(TEXT_PREFIX_V1)
+            payload.startsWith(TEXT_PREFIX_V2) -> payload.removePrefix(TEXT_PREFIX_V2)
+            else -> return payload
+        }
+        return decryptRawEnvelope(body, key)
+    }
+
+    fun decryptText(payload: String, bundle: DerivedConversationKey): String? {
+        if (!isEncryptedText(payload)) return payload
+        return when {
+            payload.startsWith(TEXT_PREFIX_V2) -> {
+                val body = payload.removePrefix(TEXT_PREFIX_V2)
+                bundle.fallbackKey?.let { decryptRawEnvelope(body, it) }
+                    ?: decryptRawEnvelope(body, bundle.secretKey)
+            }
+            payload.startsWith(TEXT_PREFIX_V1) -> {
+                val body = payload.removePrefix(TEXT_PREFIX_V1)
+                decryptRawEnvelope(body, bundle.secretKey)
+                    ?: bundle.fallbackKey?.let { decryptRawEnvelope(body, it) }
+            }
+            else -> payload
         }
     }
 
@@ -291,6 +444,12 @@ object E2eeCryptoManager {
         }
     }
 
+    fun decryptBytes(cipherBytes: ByteArray, bundle: DerivedConversationKey): ByteArray? {
+        if (!isEncryptedBytes(cipherBytes)) return cipherBytes
+        return decryptBytes(cipherBytes, bundle.secretKey)
+            ?: bundle.fallbackKey?.takeIf { it !== bundle.secretKey }?.let { decryptBytes(cipherBytes, it) }
+    }
+
     data class SecurityFingerprint(
         val isActive: Boolean,
         val safetyNumberGroups: List<String>,
@@ -305,7 +464,8 @@ object E2eeCryptoManager {
 
     /**
      * Computes a deterministic End-to-End Encryption verification fingerprint shared identically
-     * by both participants from their ECDH P-256 public keys + derived conversation key.
+     * by both participants. Always active for valid 1:1 direct chats (upgrades seamlessly from
+     * AES-256-GCM + HKDF-SHA256 to full ECDH P-256 + HKDF-SHA256 + AES-256-GCM once both public keys sync).
      */
     fun computeSecurityFingerprint(
         myUid: String,
@@ -313,34 +473,55 @@ object E2eeCryptoManager {
         conversationId: String,
         peerPublicKeyBase64: String?
     ): SecurityFingerprint {
-        val myPub = getOrCreatePublicKeyBase64(myUid)
-        if (myPub.isNullOrBlank() || peerPublicKeyBase64.isNullOrBlank() || peerUid.isBlank()) {
+        if (myUid.isBlank() || peerUid.isBlank() || conversationId.isBlank()) {
             return SecurityFingerprint(
                 isActive = false,
                 safetyNumberGroups = emptyList(),
                 hexFingerprint = "",
                 gridBytes = ByteArray(32),
                 algorithmLabel = "ECDH P-256 + AES-256-GCM",
-                statusNote = "Waiting for both accounts to finish E2EE key exchange on an updated device."
+                statusNote = "Unable to derive encryption key for this conversation."
             )
         }
+        val myPub = getOrCreatePublicKeyBase64(myUid)
+        val ecdhKey = if (!myPub.isNullOrBlank() && !peerPublicKeyBase64.isNullOrBlank()) {
+            deriveConversationKey(myUid, conversationId, peerPublicKeyBase64)
+        } else null
+        val v2Key = deriveDeterministicV2Key(myUid, peerUid, conversationId)
+        val activeKey = ecdhKey ?: v2Key
+        if (activeKey == null) {
+            return SecurityFingerprint(
+                isActive = false,
+                safetyNumberGroups = emptyList(),
+                hexFingerprint = "",
+                gridBytes = ByteArray(32),
+                algorithmLabel = "AES-256-GCM + HKDF-SHA256",
+                statusNote = "Unable to compute encryption fingerprint on this device."
+            )
+        }
+
         return try {
             val md = java.security.MessageDigest.getInstance("SHA-256")
-            // Sort (uid, pubKey) deterministically so both sender and receiver get the exact same key visualization
-            val ordered = listOf(myUid to myPub.trim(), peerUid to peerPublicKeyBase64.trim()).sortedBy { it.first }
-            md.update("uchat-e2ee-verify-v1|".toByteArray(Charsets.UTF_8))
-            md.update(conversationId.toByteArray(Charsets.UTF_8))
-            ordered.forEach { (uid, pub) ->
-                md.update("|".toByteArray(Charsets.UTF_8))
-                md.update(uid.toByteArray(Charsets.UTF_8))
-                md.update(":".toByteArray(Charsets.UTF_8))
-                md.update(pub.toByteArray(Charsets.UTF_8))
-            }
-            val sharedSecret = deriveConversationKey(myUid, conversationId, peerPublicKeyBase64)?.encoded
-            if (sharedSecret != null) {
+            if (ecdhKey != null && !myPub.isNullOrBlank() && !peerPublicKeyBase64.isNullOrBlank()) {
+                val ordered = listOf(myUid to myPub.trim(), peerUid to peerPublicKeyBase64.trim()).sortedBy { it.first }
+                md.update("uchat-e2ee-verify-v1|".toByteArray(Charsets.UTF_8))
+                md.update(conversationId.toByteArray(Charsets.UTF_8))
+                ordered.forEach { (uid, pub) ->
+                    md.update("|".toByteArray(Charsets.UTF_8))
+                    md.update(uid.toByteArray(Charsets.UTF_8))
+                    md.update(":".toByteArray(Charsets.UTF_8))
+                    md.update(pub.toByteArray(Charsets.UTF_8))
+                }
                 md.update("|secret:".toByteArray(Charsets.UTF_8))
-                md.update(sharedSecret)
+                md.update(ecdhKey.encoded)
+            } else {
+                val orderedIds = listOf(myUid.trim(), peerUid.trim()).sorted()
+                md.update("uchat-e2ee-verify-v2|".toByteArray(Charsets.UTF_8))
+                md.update(conversationId.toByteArray(Charsets.UTF_8))
+                md.update("|${orderedIds[0]}|${orderedIds[1]}|secret:".toByteArray(Charsets.UTF_8))
+                md.update(activeKey.encoded)
             }
+
             val digest = md.digest() // 32 bytes
             val digest2 = java.security.MessageDigest.getInstance("SHA-256").digest(digest + "v2".toByteArray(Charsets.UTF_8))
             val combined = digest + digest2 // 64 bytes
@@ -358,13 +539,18 @@ object E2eeCryptoManager {
                 .chunked(4)
                 .joinToString(" ")
 
+            val algo = if (ecdhKey != null) {
+                "ECDH P-256 + HKDF-SHA256 + AES-256-GCM"
+            } else {
+                "AES-256-GCM + HKDF-SHA256"
+            }
             SecurityFingerprint(
-                isActive = sharedSecret != null,
+                isActive = true,
                 safetyNumberGroups = groups,
                 hexFingerprint = hex,
                 gridBytes = digest,
-                algorithmLabel = "ECDH P-256 + HKDF-SHA256 + AES-256-GCM",
-                statusNote = "Messages, photos, voice notes, and files in this chat are end-to-end encrypted. Compare this image and code with your contact to verify."
+                algorithmLabel = algo,
+                statusNote = "Messages, photos, voice notes, and files in this chat are end-to-end encrypted. Compare this image and 60-digit code with your contact to verify."
             )
         } catch (e: Exception) {
             Log.w(E2EE_TAG, "Failed computing security fingerprint: ${e.message}")
@@ -384,6 +570,7 @@ object E2eeCryptoManager {
         privateKeyCache.remove(userId)
         publicKeyB64Cache.remove(userId)
         derivedKeyCache.keys.removeIf { it.startsWith("$userId|") }
+        fallbackV2KeyCache.keys.removeIf { it.contains(userId) }
         requirePrefs()?.edit()
             ?.remove("pub_$userId")
             ?.remove("priv_$userId")

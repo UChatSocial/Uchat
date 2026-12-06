@@ -50,6 +50,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -74,6 +75,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
@@ -121,6 +123,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -200,6 +203,8 @@ fun ChatDetailScreen(
     val presenceNowMs by viewModel.presenceClockMs.collectAsStateWithLifecycle()
     val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
     val contacts by viewModel.contactsState.collectAsStateWithLifecycle()
+    val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val disappearingTimers by viewModel.disappearingTimersState.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
 
     val myProfile = (myProfileState as? UiState.Success)?.data
@@ -224,11 +229,15 @@ fun ChatDetailScreen(
     val isAffiliatePeer = !isSelfChat && !isServiceChat && conversation.kind == "direct" &&
         (peerProfile?.isAffiliate == true || peerProfile?.isAdminAccount() == true)
     val hidePeerPresenceAndCalls = isServiceChat || isAffiliatePeer
+    val isPeerBlockedByMe = !isSelfChat && conversation.kind == "direct" && !peerUid.isNullOrBlank() &&
+        blockedUsers.any { it.blockedUid == peerUid }
+    val activeDisappearingSec = disappearingTimers[conversation.id] ?: viewModel.getDisappearingTimerSeconds(conversation.id)
+    val showE2eeTopBanner = !isSelfChat && !isServiceChat && conversation.kind == "direct"
     val peerBlocksReplies = !isSelfChat && conversation.kind == "direct" &&
         (isServiceChat || peerProfile?.blocksRepliesFromOthers() == true || conversation.isReadOnlyProtectedPeer(myUid, profileByUid))
     val disallowEmojiReactions = isServiceChat || peerBlocksReplies
     val requiresPrivilegedSendConfirm = myProfile?.hasPrivilegedMessagingPerks() == true
-    val canFormatRichText = requiresPrivilegedSendConfirm && !peerBlocksReplies
+    val canFormatRichText = requiresPrivilegedSendConfirm && !peerBlocksReplies && !isPeerBlockedByMe
     val liveChatTitle = conversation.displayTitle(myUid, profileByUid)
     val livePeerHandle = conversation.peerUsername(myUid, profileByUid)
     val allConversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
@@ -537,10 +546,15 @@ fun ChatDetailScreen(
     var hasInitiallyPositioned by remember(conversation.id) { mutableStateOf(false) }
     var lastSeenBottomId by remember(conversation.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(conversation.id, filteredMessages.lastOrNull()?.id) {
+    val hasEarlierMessagesGlobal = searchQuery.isBlank() && totalMessageCount > messagesList.size
+    val headerItemsCount = (if (showE2eeTopBanner) 1 else 0) +
+        (if (activeDisappearingSec > 0L) 1 else 0) +
+        (if (hasEarlierMessagesGlobal) 1 else 0)
+
+    LaunchedEffect(conversation.id, filteredMessages.lastOrNull()?.id, headerItemsCount) {
         val newestId = filteredMessages.lastOrNull()?.id
         if (filteredMessages.isNotEmpty() && newestId != null) {
-            val targetIndex = filteredMessages.lastIndex
+            val targetIndex = (filteredMessages.lastIndex + headerItemsCount).coerceAtLeast(0)
             if (!hasInitiallyPositioned) {
                 listState.scrollToItem(targetIndex)
                 hasInitiallyPositioned = true
@@ -632,7 +646,7 @@ fun ChatDetailScreen(
                                         Spacer(Modifier.width(5.dp))
                                         VerifiedBlueBadge(size = 16.dp)
                                     }
-                                    if (!isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct" && !peerProfile?.e2eePublicKey.isNullOrBlank()) {
+                                    if (!isSelfChat && !hidePeerPresenceAndCalls && conversation.kind == "direct") {
                                         Spacer(Modifier.width(5.dp))
                                         Icon(
                                             imageVector = Icons.Filled.Lock,
@@ -768,11 +782,35 @@ fun ChatDetailScreen(
                         )
                     }
                     is UiState.Success -> {
+                        val disappearingBannerLabel = when (activeDisappearingSec) {
+                            300L -> "5 minutes"
+                            3600L -> "1 hour"
+                            86_400L -> "24 hours"
+                            604_800L -> "7 days"
+                            7_776_000L -> "90 days"
+                            else -> ""
+                        }
                         if (filteredMessages.isEmpty()) {
                             Column(
-                                modifier = Modifier.align(Alignment.Center).padding(28.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 20.dp, vertical = 16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                if (showE2eeTopBanner) {
+                                    ChatE2eeNoticeBanner(
+                                        onClick = { showProfilePopup = true }
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                if (activeDisappearingSec > 0L && disappearingBannerLabel.isNotBlank()) {
+                                    ChatDisappearingNoticePill(
+                                        label = disappearingBannerLabel,
+                                        onClick = { showProfilePopup = true }
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                Spacer(Modifier.weight(1f))
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
                                     shape = RoundedCornerShape(18.dp),
@@ -782,22 +820,53 @@ fun ChatDetailScreen(
                                         text = if (isSelfChat) {
                                             "Your personal cloud space. Save notes, links, photos, voice memos, or files to yourself across devices."
                                         } else {
-                                            "Messages are synced in real time via UChat cloud. Say hello!"
+                                            "Say hello to start chatting!"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                                     )
                                 }
+                                Spacer(Modifier.weight(1f))
                             }
                         } else {
-                            val hasEarlierMessages = searchQuery.isBlank() && totalMessageCount > messagesList.size
+                            val hasEarlierMessages = hasEarlierMessagesGlobal
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (showE2eeTopBanner) {
+                                    item(key = "e2ee_top_banner") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 2.dp, bottom = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ChatE2eeNoticeBanner(
+                                                onClick = { showProfilePopup = true }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (activeDisappearingSec > 0L && disappearingBannerLabel.isNotBlank()) {
+                                    item(key = "disappearing_timer_banner") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ChatDisappearingNoticePill(
+                                                label = disappearingBannerLabel,
+                                                onClick = { showProfilePopup = true }
+                                            )
+                                        }
+                                    }
+                                }
                                 if (hasEarlierMessages) {
                                     item(key = "load_earlier_messages") {
                                         Box(
@@ -1028,6 +1097,56 @@ fun ChatDetailScreen(
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                    } else if (isPeerBlockedByMe && !peerUid.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("chat_peer_blocked_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Block,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "You blocked $liveChatTitle",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.unblockUser(peerUid) },
+                                        modifier = Modifier.testTag("chat_unblock_peer_button")
+                                    ) {
+                                        Text(
+                                            text = "Unblock",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else if (recState.recording || recState.previewReady) {
                         VoiceRecorderComposerBar(
@@ -3047,3 +3166,75 @@ private fun GroupInfoBottomSheet(
         }
     }
 }
+
+@Composable
+private fun ChatE2eeNoticeBanner(
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .widthIn(max = 340.dp)
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("chat_e2ee_top_notice")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "End-to-end encrypted",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = "Messages are end to end encrypted. Only people in this chat can read, listen and share.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatDisappearingNoticePill(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), RoundedCornerShape(50))
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag("chat_disappearing_notice_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Timer,
+                contentDescription = "Disappearing messages active",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Disappearing messages on • $label",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+

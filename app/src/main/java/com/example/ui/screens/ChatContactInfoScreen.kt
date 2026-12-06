@@ -5,12 +5,19 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +37,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
@@ -41,6 +51,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
@@ -56,12 +67,14 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,17 +82,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -241,12 +260,18 @@ fun ChatContactInfoScreen(
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showShareContactDialog by remember { mutableStateOf(false) }
     var showBlockConfirmDialog by remember { mutableStateOf(false) }
+    var showReportUserDialog by remember { mutableStateOf(false) }
     var showDeleteContactDialog by remember { mutableStateOf(false) }
     var showEncryptionKeyDialog by remember { mutableStateOf(false) }
     var fullScreenPayload by remember { mutableStateOf<FullScreenImagePayload?>(null) }
 
-    var disappearingSeconds by remember(conversation.id) {
-        mutableLongStateOf(viewModel.getDisappearingTimerSeconds(conversation.id))
+    val disappearingMap by viewModel.disappearingTimersState.collectAsStateWithLifecycle()
+    val disappearingSeconds = remember(disappearingMap, conversation.id) {
+        disappearingMap[conversation.id] ?: viewModel.getDisappearingTimerSeconds(conversation.id)
+    }
+
+    BackHandler(enabled = showOverflowMenu) {
+        showOverflowMenu = false
     }
 
     val isDark = LocalUChatColors.current.isDarkTheme
@@ -262,9 +287,16 @@ fun ChatContactInfoScreen(
             .fillMaxSize()
             .testTag("chat_contact_info_screen")
     ) {
+        val contentBlurModifier = if (showOverflowMenu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.blur(12.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+        } else {
+            Modifier
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .then(contentBlurModifier)
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
@@ -301,115 +333,21 @@ fun ChatContactInfoScreen(
                             }
                         }
 
-                        Box {
-                            Surface(
-                                shape = CircleShape,
-                                color = topButtonBg,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .border(1.dp, topButtonBorder, CircleShape)
+                        Surface(
+                            shape = CircleShape,
+                            color = topButtonBg,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .border(1.dp, topButtonBorder, CircleShape)
+                        ) {
+                            IconButton(
+                                onClick = { showOverflowMenu = !showOverflowMenu },
+                                modifier = Modifier.testTag("contact_info_more_button")
                             ) {
-                                IconButton(
-                                    onClick = { showOverflowMenu = true },
-                                    modifier = Modifier.testTag("contact_info_more_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = "More contact options",
-                                        tint = MaterialTheme.colorScheme.onBackground
-                                    )
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text("Disappearing messages")
-                                            if (disappearingSeconds > 0L) {
-                                                Text(
-                                                    text = formatDisappearingLabel(disappearingSeconds),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Timer, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showDisappearingDialog = true
-                                    },
-                                    modifier = Modifier.testTag("contact_menu_disappearing")
-                                )
-                                if (!isSelfChat && !isServiceChat) {
-                                    DropdownMenuItem(
-                                        text = { Text("Share contact") },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.Share, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showShareContactDialog = true
-                                        },
-                                        modifier = Modifier.testTag("contact_menu_share")
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (isBlocked) "Unblock user" else "Block user",
-                                                color = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.Block,
-                                                contentDescription = null,
-                                                tint = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showBlockConfirmDialog = true
-                                        },
-                                        modifier = Modifier.testTag("contact_menu_block")
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Delete contact",
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.PersonRemove,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showDeleteContactDialog = true
-                                        },
-                                        modifier = Modifier.testTag("contact_menu_delete")
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Encryption key") },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Key, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showEncryptionKeyDialog = true
-                                    },
-                                    modifier = Modifier.testTag("contact_menu_encryption")
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "More contact options",
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
@@ -474,6 +412,42 @@ fun ChatContactInfoScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (isBlocked) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.40f),
+                                    RoundedCornerShape(50)
+                                )
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showBlockConfirmDialog = true }
+                                .testTag("contact_blocked_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Block,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Blocked • Tap to unblock",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -815,6 +789,77 @@ fun ChatContactInfoScreen(
                 }
             }
         }
+
+        // Liquid Glass Floating Option Menu (exact translation of .glass-card CSS)
+        AnimatedVisibility(
+            visible = showOverflowMenu,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (isDark) 0.24f else 0.12f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showOverflowMenu = false }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 60.dp, end = 16.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                ) {
+                    AnimatedVisibility(
+                        visible = showOverflowMenu,
+                        enter = fadeIn() + scaleIn(
+                            initialScale = 0.90f,
+                            transformOrigin = TransformOrigin(1f, 0f)
+                        ),
+                        exit = fadeOut() + scaleOut(
+                            targetScale = 0.92f,
+                            transformOrigin = TransformOrigin(1f, 0f)
+                        )
+                    ) {
+                        LiquidGlassOptionMenuCard(
+                            disappearingSeconds = disappearingSeconds,
+                            isSelfOrService = isSelfChat || isServiceChat,
+                            isBlocked = isBlocked,
+                            onDisappearing = {
+                                showOverflowMenu = false
+                                showDisappearingDialog = true
+                            },
+                            onShareContact = {
+                                showOverflowMenu = false
+                                showShareContactDialog = true
+                            },
+                            onToggleBlock = {
+                                showOverflowMenu = false
+                                showBlockConfirmDialog = true
+                            },
+                            onReportUser = {
+                                showOverflowMenu = false
+                                showReportUserDialog = true
+                            },
+                            onDeleteContact = {
+                                showOverflowMenu = false
+                                showDeleteContactDialog = true
+                            },
+                            onEncryptionKey = {
+                                showOverflowMenu = false
+                                showEncryptionKeyDialog = true
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // Full-screen photo preview viewer
@@ -829,6 +874,8 @@ fun ChatContactInfoScreen(
     if (showDisappearingDialog) {
         val options = listOf(
             0L to "Off",
+            300L to "5 minutes",
+            3_600L to "1 hour",
             86_400L to "24 hours",
             604_800L to "7 days",
             7_776_000L to "90 days"
@@ -840,7 +887,7 @@ fun ChatContactInfoScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Messages older than the selected duration will be automatically removed from this chat.",
+                        text = "Messages older than the selected duration are automatically and permanently removed from this chat and server.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -851,7 +898,6 @@ fun ChatContactInfoScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    disappearingSeconds = sec
                                     viewModel.setDisappearingTimerSeconds(conversation.id, sec)
                                     showDisappearingDialog = false
                                 }
@@ -861,7 +907,6 @@ fun ChatContactInfoScreen(
                             RadioButton(
                                 selected = disappearingSeconds == sec,
                                 onClick = {
-                                    disappearingSeconds = sec
                                     viewModel.setDisappearingTimerSeconds(conversation.id, sec)
                                     showDisappearingDialog = false
                                 }
@@ -1038,13 +1083,14 @@ fun ChatContactInfoScreen(
             },
             title = { Text("Delete contact?") },
             text = {
-                Text("Remove $displayTitle (@$cleanUsername) from your UChat contacts list?")
+                Text("Remove $displayTitle (@$cleanUsername) from your UChat contacts and chat list immediately?")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.deleteContact(peerProfile.userId, displayTitle)
                         showDeleteContactDialog = false
+                        viewModel.deleteContact(peerProfile.userId, displayTitle, conversation.id)
+                        onDismiss()
                     }
                 ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -1058,7 +1104,29 @@ fun ChatContactInfoScreen(
         )
     }
 
-    // 5. End-to-End Encryption Key Verification Dialog
+    // 5. Report User Dialog (Pre-defined checkboxes + Others within 100 words, sent straight to Admin Panel)
+    if (showReportUserDialog) {
+        ReportUserDialog(
+            displayTitle = displayTitle,
+            username = cleanUsername,
+            onDismiss = { showReportUserDialog = false },
+            onSubmit = { selectedReasons, customDetails ->
+                val targetProfile = peerProfile.copy(
+                    username = cleanUsername,
+                    displayName = displayTitle
+                )
+                viewModel.reportUser(
+                    peerProfile = targetProfile,
+                    reasons = selectedReasons,
+                    customDetails = customDetails
+                ) { ok ->
+                    if (ok) showReportUserDialog = false
+                }
+            }
+        )
+    }
+
+    // 6. End-to-End Encryption Key Verification Dialog
     if (showEncryptionKeyDialog) {
         EncryptionKeyVerificationDialog(
             conversationId = conversation.id,
@@ -1069,6 +1137,387 @@ fun ChatContactInfoScreen(
             onDismiss = { showEncryptionKeyDialog = false }
         )
     }
+}
+
+/**
+ * Liquid Glass option menu implementing the exact .glass-card specification:
+ *  - background: rgba(255, 255, 255, 0.20) frosted over blurred backdrop
+ *  - border-radius: 20dp, border: 1dp rgba(255, 255, 255, 0.30)
+ *  - soft elevation shadow + inset top (0.5), bottom (0.1), and inner halo (0.2)
+ *  - ::before top 1px horizontal specular highlight (transparent -> 0.8 white -> transparent)
+ *  - ::after left 1px vertical specular highlight (0.8 white -> transparent -> 0.3 white)
+ */
+@Composable
+private fun LiquidGlassOptionMenuCard(
+    disappearingSeconds: Long,
+    isSelfOrService: Boolean,
+    isBlocked: Boolean,
+    onDisappearing: () -> Unit,
+    onShareContact: () -> Unit,
+    onToggleBlock: () -> Unit,
+    onReportUser: () -> Unit,
+    onDeleteContact: () -> Unit,
+    onEncryptionKey: () -> Unit
+) {
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val shape = RoundedCornerShape(20.dp)
+    val contentTextColor = if (isDark) Color.White else Color(0xFF0F172A)
+    val dangerColor = if (isDark) Color(0xFFFF6B6B) else Color(0xFFDC2626)
+    val reportColor = if (isDark) Color(0xFFFFB74D) else Color(0xFFD97706)
+    val glassBase = if (isDark) {
+        Color.White.copy(alpha = 0.20f)
+    } else {
+        Color.White.copy(alpha = 0.72f)
+    }
+    val glassMistGradient = if (isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.24f),
+                Color(0xFF141B26).copy(alpha = 0.42f),
+                Color.White.copy(alpha = 0.14f)
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.82f),
+                Color(0xFFF1F5F9).copy(alpha = 0.68f),
+                Color.White.copy(alpha = 0.76f)
+            )
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .width(248.dp)
+            .shadow(
+                elevation = 16.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.14f),
+                spotColor = Color.Black.copy(alpha = 0.18f)
+            )
+            .clip(shape)
+            .background(glassBase)
+            .background(glassMistGradient)
+            .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
+            .drawWithContent {
+                drawContent()
+                val radiusPx = 20.dp.toPx()
+                // Soft inner glow halo (inset 0 0 4px 2px rgba(255,255,255,0.2))
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.20f),
+                    topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+                    size = Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                // Inset bottom hairline (inset 0 -1px 0 rgba(255,255,255,0.1))
+                drawLine(
+                    color = Color.White.copy(alpha = 0.10f),
+                    start = Offset(radiusPx * 0.5f, size.height - 1.dp.toPx()),
+                    end = Offset(size.width - radiusPx * 0.5f, size.height - 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+                // Inset top hairline (inset 0 1px 0 rgba(255,255,255,0.5))
+                drawLine(
+                    color = Color.White.copy(alpha = 0.50f),
+                    start = Offset(radiusPx * 0.4f, 1.dp.toPx()),
+                    end = Offset(size.width - radiusPx * 0.4f, 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .testTag("contact_liquid_glass_menu")
+    ) {
+        // ::before — top 1px horizontal specular light reflection
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.80f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        // ::after — left 1px vertical specular light reflection
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.80f),
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.30f)
+                        )
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+        ) {
+            LiquidGlassMenuItem(
+                icon = Icons.Filled.Timer,
+                label = "Disappearing messages",
+                subtitle = if (disappearingSeconds > 0L) formatDisappearingLabel(disappearingSeconds) else null,
+                tint = contentTextColor,
+                subtitleColor = MaterialTheme.colorScheme.primary,
+                onClick = onDisappearing,
+                testTag = "contact_menu_disappearing"
+            )
+
+            if (!isSelfOrService) {
+                LiquidGlassMenuDivider()
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.Share,
+                    label = "Share contact",
+                    tint = contentTextColor,
+                    onClick = onShareContact,
+                    testTag = "contact_menu_share"
+                )
+                LiquidGlassMenuDivider()
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.Block,
+                    label = if (isBlocked) "Unblock user" else "Block user",
+                    tint = if (isBlocked) MaterialTheme.colorScheme.primary else dangerColor,
+                    onClick = onToggleBlock,
+                    testTag = "contact_menu_block"
+                )
+                LiquidGlassMenuDivider()
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.Flag,
+                    label = "Report user",
+                    tint = reportColor,
+                    onClick = onReportUser,
+                    testTag = "contact_menu_report"
+                )
+                LiquidGlassMenuDivider()
+                LiquidGlassMenuItem(
+                    icon = Icons.Filled.PersonRemove,
+                    label = "Delete contact",
+                    tint = dangerColor,
+                    onClick = onDeleteContact,
+                    testTag = "contact_menu_delete"
+                )
+            }
+
+            LiquidGlassMenuDivider()
+            LiquidGlassMenuItem(
+                icon = Icons.Filled.Key,
+                label = "Encryption key",
+                tint = contentTextColor,
+                onClick = onEncryptionKey,
+                testTag = "contact_menu_encryption"
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassMenuItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    subtitle: String? = null,
+    subtitleColor: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = tint,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = subtitleColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassMenuDivider() {
+    HorizontalDivider(
+        color = Color.White.copy(alpha = 0.14f),
+        thickness = 0.7.dp,
+        modifier = Modifier.padding(horizontal = 14.dp)
+    )
+}
+
+@Composable
+private fun ReportUserDialog(
+    displayTitle: String,
+    username: String,
+    onDismiss: () -> Unit,
+    onSubmit: (selectedReasons: List<String>, customDetails: String) -> Unit
+) {
+    val presetReasons = remember {
+        listOf(
+            "Spam",
+            "Scam and Fraud",
+            "Telemarketer",
+            "Advertisement",
+            "Others"
+        )
+    }
+    var selectedReasons by remember { mutableStateOf(setOf<String>()) }
+    var othersDetails by remember { mutableStateOf("") }
+    val othersChecked = "Others" in selectedReasons
+    val wordCount = remember(othersDetails) { countWords(othersDetails) }
+    val canSubmit = selectedReasons.isNotEmpty() &&
+        (!othersChecked || (othersDetails.trim().isNotEmpty() && wordCount <= 100))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.Flag,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "Report $displayTitle",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = if (username.isNotBlank()) {
+                        "Select why you are reporting @$username. This report will be sent directly to the UChat Admin Panel."
+                    } else {
+                        "Select why you are reporting this user. This report will be sent directly to the UChat Admin Panel."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                presetReasons.forEach { reason ->
+                    val checked = reason in selectedReasons
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedReasons = if (checked) selectedReasons - reason else selectedReasons + reason
+                            }
+                            .padding(vertical = 3.dp, horizontal = 2.dp)
+                            .testTag("report_reason_${reason.lowercase().replace(' ', '_')}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedReasons = if (isChecked) selectedReasons + reason else selectedReasons - reason
+                            }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+
+                if (othersChecked) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = othersDetails,
+                        onValueChange = { next ->
+                            if (countWords(next) <= 100) {
+                                othersDetails = next
+                            }
+                        },
+                        label = { Text("Specify reason (required)") },
+                        placeholder = { Text("Describe the issue within 100 words...") },
+                        supportingText = {
+                            Text(
+                                text = "$wordCount / 100 words",
+                                color = if (wordCount > 100) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        minLines = 3,
+                        maxLines = 5,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("report_others_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val ordered = presetReasons.filter { it in selectedReasons }
+                    onSubmit(ordered, if (othersChecked) othersDetails.trim() else "")
+                },
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("report_submit_button")
+            ) {
+                Text("Submit Report")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+private fun countWords(text: String): Int {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return 0
+    return trimmed.split(Regex("\\s+")).count { it.isNotBlank() }
 }
 
 @Composable
@@ -1691,6 +2140,8 @@ private fun formatContactLastSeen(timestamp: AppTimestamp?): String {
 }
 
 private fun formatDisappearingLabel(seconds: Long): String = when (seconds) {
+    300L -> "5 minutes"
+    3_600L -> "1 hour"
     86_400L -> "24 hours"
     604_800L -> "7 days"
     7_776_000L -> "90 days"

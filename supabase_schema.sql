@@ -4419,7 +4419,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, extensions
-as $$
+as $fn$
 declare
   v_uid text := public.uchat_uid();
   v_msg record;
@@ -4439,17 +4439,16 @@ begin
     return false;
   end if;
 
-  if v_uid is not null and v_msg.sender_id <> v_uid and not public.uchat_is_admin(v_uid) then
+  if v_uid is not null and v_msg.sender_id <> v_uid
+     and not exists (
+       select 1 from public.messages m2
+       where m2.id = p_message_id and v_uid = any(m2.member_uids)
+     )
+     and not public.uchat_is_admin(v_uid) then
     return false;
   end if;
 
-  update public.messages
-  set deleted = true,
-      text = '',
-      media_url = null,
-      media_name = null,
-      waveform = null,
-      updated_at = now()
+  delete from public.messages
   where id = p_message_id and conversation_id = p_conversation_id;
 
   select id, sender_id, message_type, text, media_name, contact_name, created_at
@@ -4488,7 +4487,7 @@ begin
 
   return true;
 end;
-$$;
+$fn$;
 
 grant execute on function public.uchat_delete_message_traceless(text, uuid) to anon, authenticated;
 
