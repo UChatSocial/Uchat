@@ -192,6 +192,7 @@ jobs:
           gradle :app:assembleDebug \
             -PUCHAT_BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}" \
             -PUCHAT_GITHUB_REPO="${GITHUB_REPOSITORY:-}" \
+            -PUCHAT_PHONE_ONLY_ABIS=true \
             --stacktrace \
             --no-daemon \
             --no-configuration-cache \

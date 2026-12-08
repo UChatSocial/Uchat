@@ -21,16 +21,45 @@ android {
         ?: ""
     ).trim().replace(Regex("[^A-Za-z0-9_./-]"), "")
 
+    val phoneOnlyAbis = (project.findProperty("UCHAT_PHONE_ONLY_ABIS") as? String)
+      ?.equals("true", ignoreCase = true) == true
+
     applicationId = "com.aistudio.uchat.vkmqrx"
     minSdk = 24
     targetSdk = 36
     versionCode = appBuildNumber
     versionName = "1.$appBuildNumber"
 
+    ndk {
+      abiFilters += if (phoneOnlyAbis) {
+        listOf("arm64-v8a", "armeabi-v7a")
+      } else {
+        listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+      }
+    }
+
     buildConfigField("int", "APP_BUILD_NUMBER", "$appBuildNumber")
     buildConfigField("String", "GITHUB_REPO", "\"$rawGithubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  androidResources {
+    localeFilters += listOf("en", "hi", "mr", "ta", "te", "gu", "pa", "bn")
+  }
+
+  packaging {
+    jniLibs {
+      // Store native libraries (e.g., WebRTC) compressed inside APKs for much smaller downloads
+      useLegacyPackaging = true
+    }
+    resources {
+      excludes += listOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/versions/**",
+        "DebugProbesKt.bin"
+      )
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -53,8 +82,9 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
