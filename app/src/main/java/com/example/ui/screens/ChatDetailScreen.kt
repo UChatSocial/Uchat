@@ -2215,9 +2215,9 @@ private fun MessageBubbleItem(
                 } else if (resolvedAnimatedEmoji != null) {
                     AnimatedEmojiGlyph(
                         item = resolvedAnimatedEmoji,
-                        fontSize = 84.sp,
+                        size = 128.dp,
                         modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("animated_emoji_message_${resolvedAnimatedEmoji.id}")
                     )
                 }

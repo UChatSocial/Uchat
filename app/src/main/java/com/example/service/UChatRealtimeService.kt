@@ -740,6 +740,7 @@ class UChatRealtimeService : Service() {
                 msgType == "video" -> "🎬 Video"
                 msgType == "document" -> "📄 Document"
                 msgType == "sticker" -> "🎨 Sticker"
+                msgType == "animated_emoji" -> "✨ Emoji"
                 msgType == "location" -> "📍 Shared location"
                 msgType == "contact" -> "👤 Shared contact"
                 else -> "New message"

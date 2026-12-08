@@ -175,7 +175,13 @@ fun StickerKeyboardTray(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(text = pack.iconEmoji, fontSize = 16.sp)
+                                val previewItem = pack.items.firstOrNull()
+                                if (previewItem != null) {
+                                    AnimatedEmojiGlyph(
+                                        item = previewItem,
+                                        size = 24.dp
+                                    )
+                                }
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = pack.title,
@@ -227,30 +233,30 @@ fun StickerKeyboardTray(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
+                    columns = GridCells.Fixed(4),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .testTag("animated_emoji_grid"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    itemsIndexed(activeEmojiPack.items, key = { _, item -> item.id }) { idx, item ->
+                    itemsIndexed(activeEmojiPack.items, key = { _, item -> item.id }) { _, item ->
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClickLabel = "Send ${item.label} animated emoji") {
+                                .clickable(onClickLabel = "Send ${item.label} GIF emoji") {
                                     onSelectAnimatedEmoji(item)
                                 }
+                                .padding(4.dp)
                                 .testTag("animated_emoji_item_${item.id}")
                         ) {
                             AnimatedEmojiGlyph(
                                 item = item,
-                                fontSize = 32.sp,
-                                phaseOffsetMs = idx * 75
+                                size = 62.dp
                             )
                         }
                     }

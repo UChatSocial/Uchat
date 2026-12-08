@@ -1,163 +1,96 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.content.Context
+import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.sp
-
-enum class EmojiMotionStyle {
-    BOUNCE_TILT,
-    HEARTBEAT,
-    FLOAT_SPARKLE,
-    WAVE_NOD,
-    SOFT_BOB
-}
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.request.repeatCount
 
 data class AnimatedEmojiItem(
     val id: String,
     val emoji: String,
     val label: String,
-    val motion: EmojiMotionStyle
+    val assetPath: String
 )
 
 data class AnimatedEmojiPack(
     val id: String,
     val title: String,
-    val iconEmoji: String,
+    val previewAssetPath: String,
     val items: List<AnimatedEmojiItem>
 )
 
 /**
- * Telegram-style animated emoji packs across 5 distinct themes (Expressions,
- * Love & Hearts, Party & Hype, Hands & Gestures, Food & Nature).
+ * Shared Coil ImageLoader configured with native animated GIF decoding
+ * (ImageDecoder on Android 9+ and GifDecoder on Android 7–8) so transparent
+ * animated GIF emojis loop smoothly everywhere without frame ghosting.
+ */
+object UChatGifImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: Context): ImageLoader {
+        return instance ?: synchronized(this) {
+            instance ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .crossfade(false)
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
+/**
+ * Custom transparent animated GIF emoji pack for UChat.
+ * All 15 animated emojis are bundled in assets/animated_emojis/ with
+ * true alpha transparency and Background frame disposal.
  */
 object UChatAnimatedEmojiPacks {
+    private const val ASSET_BASE = "file:///android_asset/animated_emojis/"
+
     val packs: List<AnimatedEmojiPack> = listOf(
         AnimatedEmojiPack(
-            id = "anim_expressions",
-            title = "Expressions",
-            iconEmoji = "😂",
+            id = "gif_emojis",
+            title = "GIF Emojis",
+            previewAssetPath = "${ASSET_BASE}emoji_01.gif",
             items = listOf(
-                AnimatedEmojiItem("ae_joy", "😂", "Laughing", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_smiling_hearts", "🥰", "Adoring", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_heart_eyes", "😍", "Heart Eyes", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_star_struck", "🤩", "Star Struck", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_party_face", "🥳", "Party Face", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_cool", "😎", "Cool", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_mind_blown", "🤯", "Mind Blown", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_crying", "😭", "Crying", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_angry", "😡", "Angry", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_pleading", "🥺", "Pleading", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_thinking", "🤔", "Thinking", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_shocked", "😱", "Shocked", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_sleeping", "😴", "Sleepy", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_wink_tongue", "😜", "Playful", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_hugging", "🤗", "Warm Hug", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_halo", "😇", "Angel", EmojiMotionStyle.FLOAT_SPARKLE)
-            )
-        ),
-        AnimatedEmojiPack(
-            id = "anim_love",
-            title = "Love & Hearts",
-            iconEmoji = "❤️",
-            items = listOf(
-                AnimatedEmojiItem("ae_red_heart", "❤️", "Red Heart", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_sparkling_heart", "💖", "Sparkling Heart", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_cupid", "💘", "Cupid Heart", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_gift_heart", "💝", "Gift Heart", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_two_hearts", "💕", "Two Hearts", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_beating_heart", "💓", "Beating Heart", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_revolving_hearts", "💞", "Revolving Hearts", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_heart_hands", "🫶", "Heart Hands", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_blowing_kiss", "😘", "Kiss", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_rose", "🌹", "Rose", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_bouquet", "💐", "Bouquet", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_teddy", "🧸", "Teddy Bear", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_love_letter", "💌", "Love Letter", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_hug_people", "🫂", "Big Hug", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_ring", "💍", "Ring", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_heart_fire", "❤️‍🔥", "Heart on Fire", EmojiMotionStyle.HEARTBEAT)
-            )
-        ),
-        AnimatedEmojiPack(
-            id = "anim_party",
-            title = "Celebration",
-            iconEmoji = "🎉",
-            items = listOf(
-                AnimatedEmojiItem("ae_tada", "🎉", "Party Popper", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_confetti", "🎊", "Confetti", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_balloon", "🎈", "Balloon", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_cake", "🎂", "Birthday Cake", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_gift", "🎁", "Gift Box", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_trophy", "🏆", "Trophy", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_fire", "🔥", "Fire", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_lightning", "⚡", "Lightning", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_sparkles", "✨", "Sparkles", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_glowing_star", "🌟", "Glowing Star", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_dizzy_star", "💫", "Shooting Star", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_fireworks", "🎆", "Fireworks", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_rocket", "🚀", "Rocket", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_music", "🎶", "Music Notes", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_gamepad", "🎮", "Gaming", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_crown", "👑", "Crown", EmojiMotionStyle.FLOAT_SPARKLE)
-            )
-        ),
-        AnimatedEmojiPack(
-            id = "anim_hands",
-            title = "Gestures",
-            iconEmoji = "👍",
-            items = listOf(
-                AnimatedEmojiItem("ae_thumbs_up", "👍", "Thumbs Up", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_clap", "👏", "Applause", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_raised_hands", "🙌", "Celebrate", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_folded_hands", "🙏", "Thank You", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_handshake", "🤝", "Handshake", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_peace", "✌️", "Peace", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_fingers_crossed", "🤞", "Good Luck", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_love_you_gesture", "🤟", "Love Gesture", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_call_me", "🤙", "Call Me", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_wave", "👋", "Wave", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_flex", "💪", "Strong", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_salute", "🫡", "Salute", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_eyes", "👀", "Eyes", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_100", "💯", "100 Percent", EmojiMotionStyle.HEARTBEAT),
-                AnimatedEmojiItem("ae_check", "✅", "Done", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_ok", "👌", "Perfect", EmojiMotionStyle.SOFT_BOB)
-            )
-        ),
-        AnimatedEmojiPack(
-            id = "anim_vibes",
-            title = "Food & Vibes",
-            iconEmoji = "☕",
-            items = listOf(
-                AnimatedEmojiItem("ae_coffee", "☕", "Coffee", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_pizza", "🍕", "Pizza", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_burger", "🍔", "Burger", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_donut", "🍩", "Donut", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_ice_cream", "🍦", "Ice Cream", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_cake_slice", "🍰", "Cake Slice", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_boba", "🧋", "Boba Tea", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_strawberry", "🍓", "Strawberry", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_rainbow", "🌈", "Rainbow", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_sun", "☀️", "Sunshine", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_moon", "🌙", "Crescent Moon", EmojiMotionStyle.SOFT_BOB),
-                AnimatedEmojiItem("ae_cherry_blossom", "🌸", "Blossom", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_butterfly", "🦋", "Butterfly", EmojiMotionStyle.FLOAT_SPARKLE),
-                AnimatedEmojiItem("ae_puppy", "🐶", "Puppy", EmojiMotionStyle.BOUNCE_TILT),
-                AnimatedEmojiItem("ae_kitty", "🐱", "Kitty", EmojiMotionStyle.WAVE_NOD),
-                AnimatedEmojiItem("ae_panda", "🐼", "Panda", EmojiMotionStyle.BOUNCE_TILT)
+                AnimatedEmojiItem("gif_emoji_01", "🥰", "In Love", "${ASSET_BASE}emoji_01.gif"),
+                AnimatedEmojiItem("gif_emoji_02", "🤧", "Sneezing", "${ASSET_BASE}emoji_02.gif"),
+                AnimatedEmojiItem("gif_emoji_03", "😂", "Laughing", "${ASSET_BASE}emoji_03.gif"),
+                AnimatedEmojiItem("gif_emoji_04", "😡", "Angry", "${ASSET_BASE}emoji_04.gif"),
+                AnimatedEmojiItem("gif_emoji_05", "🤯", "Mind Blown", "${ASSET_BASE}emoji_05.gif"),
+                AnimatedEmojiItem("gif_emoji_06", "🤩", "Star Struck", "${ASSET_BASE}emoji_06.gif"),
+                AnimatedEmojiItem("gif_emoji_07", "😍", "Heart Shades", "${ASSET_BASE}emoji_07.gif"),
+                AnimatedEmojiItem("gif_emoji_08", "😰", "Anxious", "${ASSET_BASE}emoji_08.gif"),
+                AnimatedEmojiItem("gif_emoji_09", "😇", "Angel", "${ASSET_BASE}emoji_09.gif"),
+                AnimatedEmojiItem("gif_emoji_10", "😔", "Disappointed", "${ASSET_BASE}emoji_10.gif"),
+                AnimatedEmojiItem("gif_emoji_11", "🤒", "Fever", "${ASSET_BASE}emoji_11.gif"),
+                AnimatedEmojiItem("gif_emoji_12", "😊", "Happy Smile", "${ASSET_BASE}emoji_12.gif"),
+                AnimatedEmojiItem("gif_emoji_13", "😉", "Wink", "${ASSET_BASE}emoji_13.gif"),
+                AnimatedEmojiItem("gif_emoji_14", "👏", "Clapping", "${ASSET_BASE}emoji_14.gif"),
+                AnimatedEmojiItem("gif_emoji_15", "😞", "Downcast", "${ASSET_BASE}emoji_15.gif")
             )
         )
     )
@@ -166,129 +99,49 @@ object UChatAnimatedEmojiPacks {
 
     private val byId: Map<String, AnimatedEmojiItem> = allItems.associateBy { it.id }
     private val byEmoji: Map<String, AnimatedEmojiItem> = allItems.associateBy { it.emoji }
+    private val byAsset: Map<String, AnimatedEmojiItem> = allItems.associateBy { it.assetPath }
 
     fun findByIdOrEmoji(value: String?): AnimatedEmojiItem? {
         val clean = value?.trim() ?: return null
-        return byId[clean] ?: byEmoji[clean]
+        return byId[clean] ?: byAsset[clean] ?: byEmoji[clean]
     }
 }
 
 /**
- * Renders a looping Telegram-style animated emoji with motion tailored to its emotion.
+ * Renders a looping transparent animated GIF emoji seamlessly on a 100% transparent background.
  */
 @Composable
 fun AnimatedEmojiGlyph(
     item: AnimatedEmojiItem,
-    fontSize: TextUnit = 34.sp,
-    phaseOffsetMs: Int = 0,
+    size: Dp = 56.dp,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "emoji_${item.id}")
-
-    val animModifier = when (item.motion) {
-        EmojiMotionStyle.HEARTBEAT -> {
-            val scale by transition.animateFloat(
-                initialValue = 0.92f,
-                targetValue = 1.16f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 680, delayMillis = phaseOffsetMs % 200, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "heartbeat_scale"
-            )
-            Modifier.graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-        }
-
-        EmojiMotionStyle.BOUNCE_TILT -> {
-            val translateY by transition.animateFloat(
-                initialValue = 3f,
-                targetValue = -6f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 740, delayMillis = phaseOffsetMs % 180, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "bounce_y"
-            )
-            val rot by transition.animateFloat(
-                initialValue = -7f,
-                targetValue = 7f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "bounce_rot"
-            )
-            Modifier.graphicsLayer {
-                translationY = translateY
-                rotationZ = rot
-            }
-        }
-
-        EmojiMotionStyle.FLOAT_SPARKLE -> {
-            val floatY by transition.animateFloat(
-                initialValue = 4f,
-                targetValue = -5f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1200, delayMillis = phaseOffsetMs % 240, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "float_y"
-            )
-            val scale by transition.animateFloat(
-                initialValue = 0.95f,
-                targetValue = 1.10f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "sparkle_scale"
-            )
-            Modifier.graphicsLayer {
-                translationY = floatY
-                scaleX = scale
-                scaleY = scale
-            }
-        }
-
-        EmojiMotionStyle.WAVE_NOD -> {
-            val rot by transition.animateFloat(
-                initialValue = -11f,
-                targetValue = 11f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 820, delayMillis = phaseOffsetMs % 160, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "wave_rot"
-            )
-            Modifier.graphicsLayer {
-                rotationZ = rot
-            }
-        }
-
-        EmojiMotionStyle.SOFT_BOB -> {
-            val bobY by transition.animateFloat(
-                initialValue = -3f,
-                targetValue = 3f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1350, delayMillis = phaseOffsetMs % 220, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "bob_y"
-            )
-            Modifier.graphicsLayer {
-                translationY = bobY
-            }
-        }
+    val context = LocalContext.current
+    val gifImageLoader = remember(context) { UChatGifImageLoader.get(context) }
+    val request = remember(context, item.assetPath) {
+        ImageRequest.Builder(context)
+            .data(item.assetPath)
+            .repeatCount(-1)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .crossfade(false)
+            .build()
     }
 
-    Box(contentAlignment = Alignment.Center, modifier = modifier) {
-        Text(
-            text = item.emoji,
-            fontSize = fontSize,
-            modifier = animModifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .background(Color.Transparent)
+    ) {
+        AsyncImage(
+            model = request,
+            imageLoader = gifImageLoader,
+            contentDescription = item.label,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .background(Color.Transparent)
         )
     }
 }

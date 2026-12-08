@@ -1621,7 +1621,8 @@ class ChatRepository(
             prevMsg.messageType == "voice" -> "🎤 Voice message"
             prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
             prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"
-            prevMsg.messageType == "sticker" -> "😊 Sticker"
+            prevMsg.messageType == "sticker" -> "🎨 Sticker"
+            prevMsg.messageType == "animated_emoji" -> prevMsg.text.ifBlank { "✨ Emoji" }
             prevMsg.messageType == "location" -> "📍 Location"
             prevMsg.messageType == "contact" -> "👤 ${prevMsg.contactName ?: "Contact"}"
             else -> prevMsg.text
