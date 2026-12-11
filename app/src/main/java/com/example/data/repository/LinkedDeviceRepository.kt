@@ -13,6 +13,8 @@ import com.example.data.local.UChatDatabase
 import com.example.data.model.AppTimestamp
 import com.example.data.model.LinkedDevice
 import com.example.data.model.ScannedQrLink
+import com.example.data.model.UserProfile
+import com.example.data.security.E2eeCryptoManager
 import com.example.data.supabase.SupabaseClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,7 +150,12 @@ class LinkedDeviceRepository(
                 .getConversationsSync(userId)
                 .take(MAX_SYNC_CONVERSATIONS)
 
-            if (convEntities.isEmpty()) {
+            // Build per-conversation derived AES-256 E2EE keys (including ECDH v1 keys derived
+            // on-device without ever exporting the user's private key) so the linked Web browser
+            // can decrypt live E2EE text, .enc images, audio, and PDF/document attachments.
+            val e2eeKeysJson = buildDirectE2eeKeysForWeb(userId, convEntities)
+
+            if (convEntities.isEmpty() && e2eeKeysJson.length() == 0) {
                 return@runCatching 0
             }
 
@@ -198,6 +205,9 @@ class LinkedDeviceRepository(
                 val payload = JSONObject().apply {
                     if (batchIdx == 0) {
                         put("conversations", convJsonArray)
+                        if (e2eeKeysJson.length() > 0) {
+                            put("e2ee_keys", e2eeKeysJson)
+                        }
                     } else {
                         put("conversations", JSONArray())
                     }
@@ -221,6 +231,99 @@ class LinkedDeviceRepository(
         }.onFailure { err ->
             Log.w(LINK_REPO_TAG, "History sync to web skipped: ${err.message}")
         }
+    }
+
+    /**
+     * Derives the active 32-byte AES-256 conversation key (preferring ECDH v1 when the peer has
+     * published an ECDH public key, falling back to deterministic v2) for each 1:1 direct chat
+     * so linked UChat Web browsers can decrypt messages and .enc media/documents seamlessly.
+     * The user's ECDH private key never leaves the Android device.
+     */
+    private suspend fun buildDirectE2eeKeysForWeb(
+        userId: String,
+        localConvs: List<ConversationEntity>
+    ): JSONObject {
+        val out = JSONObject()
+        // Map conversationId -> peerUid from local Room cache + remote Supabase direct conversations
+        val directPeersByConv = linkedMapOf<String, String>()
+
+        fun registerDirectConv(convId: String, memberUids: List<String>) {
+            val distinct = memberUids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (distinct.size != 2 || userId !in distinct) return
+            val peerUid = distinct.firstOrNull { it != userId } ?: return
+            if (peerUid == UserProfile.SERVICE_NOTIFICATION_UID || peerUid == userId) return
+            directPeersByConv[convId] = peerUid
+        }
+
+        for (c in localConvs) {
+            if (!c.kind.equals("direct", ignoreCase = true)) continue
+            val arr = parseJsonArrayOrEmpty(c.memberUidsJson)
+            val members = List(arr.length()) { idx -> arr.optString(idx, "") }
+            registerDirectConv(c.id, members)
+        }
+
+        // Also include recent remote direct conversations not yet in local Room cache
+        runCatching {
+            val remoteConvs = supabase.restGet(
+                table = "conversations",
+                queryParams = listOf(
+                    "select" to "id,kind,member_uids",
+                    "kind" to "eq.direct",
+                    "member_uids" to "cs.{\"$userId\"}",
+                    "limit" to "60"
+                )
+            )
+            for (i in 0 until remoteConvs.length()) {
+                val obj = remoteConvs.optJSONObject(i) ?: continue
+                val convId = obj.optString("id", "").trim()
+                if (convId.isBlank() || directPeersByConv.containsKey(convId)) continue
+                val arr = obj.optJSONArray("member_uids") ?: continue
+                val members = List(arr.length()) { idx -> arr.optString(idx, "") }
+                registerDirectConv(convId, members)
+            }
+        }
+
+        if (directPeersByConv.isEmpty()) return out
+
+        // Batch-fetch peers' ECDH public keys in one lightweight query
+        val peerPubKeys = mutableMapOf<String, String>()
+        val uniquePeerUids = directPeersByConv.values.distinct()
+        for (chunk in uniquePeerUids.chunked(40)) {
+            runCatching {
+                val inClause = chunk.joinToString(",")
+                val rows = supabase.restGet(
+                    table = "profiles",
+                    queryParams = listOf(
+                        "select" to "id,e2ee_public_key",
+                        "id" to "in.($inClause)"
+                    )
+                )
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val pid = row.optString("id", "").trim()
+                    val pub = row.optString("e2ee_public_key", "").trim()
+                    if (pid.isNotBlank() && pub.isNotBlank() && pub != "null") {
+                        peerPubKeys[pid] = pub
+                    }
+                }
+            }
+        }
+
+        for ((convId, peerUid) in directPeersByConv) {
+            runCatching {
+                val bundle = E2eeCryptoManager.deriveDirectKeyBundle(
+                    myUid = userId,
+                    peerUid = peerUid,
+                    conversationId = convId,
+                    peerPublicKeyBase64 = peerPubKeys[peerUid]
+                )
+                val rawKeyBytes = bundle?.secretKey?.encoded
+                if (rawKeyBytes != null && rawKeyBytes.size == 32) {
+                    out.put(convId, Base64.encodeToString(rawKeyBytes, Base64.NO_WRAP))
+                }
+            }
+        }
+        return out
     }
 
     private fun isoFromMillis(ms: Long): String =
