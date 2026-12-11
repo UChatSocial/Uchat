@@ -8,9 +8,9 @@ A standalone static web client for **UChat** that pairs with your UChat Android 
    - Open your **Supabase Dashboard → SQL Editor** and run the latest `supabase_schema.sql` from the repository root.
    - This adds the `qr_link_requests` table and atomic QR pairing / device revocation RPCs (`uchat_web_create_qr`, `uchat_approve_qr_link`, `uchat_web_claim_qr`, `uchat_list_linked_devices`, `uchat_revoke_linked_device`, `uchat_revoke_all_web_devices`).
 
-2. **Configure Your Public Supabase URL & Anon Key**
-   - Copy `config.example.js` to `config.js` inside `uchat-web/` and set your `SUPABASE_URL` and public `SUPABASE_ANON_KEY`.
-   - *(Or deploy directly without `config.js` and enter them on the first-run setup screen.)*
+2. **Configure Your Public Supabase URL, Anon Key & R2 Media Gateway**
+   - Copy `config.example.js` to `config.js` inside `uchat-web/` and set your `SUPABASE_URL`, public `SUPABASE_ANON_KEY`, and `MEDIA_API_URL` (`https://uchat.verify-uchat.workers.dev`).
+   - *(Or deploy directly without `config.js` and enter Supabase details on the first-run setup screen — `MEDIA_API_URL` defaults to your Cloudflare R2 gateway automatically.)*
 
 3. **Deploy `uchat-web/`**
    - **Cloudflare Pages (`uchatsocial.pages.dev`) / Netlify / Vercel:** Upload or connect the `uchat-web/` folder as a static site (no build step required; `_redirects` is included for `/u/<username>`, `/download-apk`, and `/admin-apk`).

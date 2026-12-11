@@ -681,9 +681,9 @@ private fun AdminDashboardPage(
                     }
                 }
 
-                // Supabase Storage Used Analytics Card
+                // Cloudflare R2 Storage Used Analytics Card
                 item {
-                    val storageLimitBytes = 1024L * 1024L * 1024L // 1 GB Supabase Storage quota
+                    val storageLimitBytes = 10L * 1024L * 1024L * 1024L // 10 GB Cloudflare R2 free storage quota
                     val storageRatio = (s.storageUsedBytes.toFloat() / storageLimitBytes.toFloat()).coerceIn(0f, 1f)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -715,12 +715,12 @@ private fun AdminDashboardPage(
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Supabase Storage Used",
+                                        text = "Cloudflare R2 Storage Used",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${s.storageFileCount} file(s) in uchat-media bucket",
+                                        text = "${s.storageFileCount} file(s) in uchat R2 bucket • Zero Egress",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -747,7 +747,7 @@ private fun AdminDashboardPage(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "${MediaUtils.formatBytes(s.storageUsedBytes)} of 1.00 GB media quota",
+                                    text = "${MediaUtils.formatBytes(s.storageUsedBytes)} of 10.00 GB R2 free quota",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

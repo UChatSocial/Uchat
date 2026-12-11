@@ -59,6 +59,12 @@ object SupabaseConfig {
     val anonKey: String
         get() = sanitize(BuildConfig.SUPABASE_ANON_KEY)
 
+    /** Cloudflare R2 Media Gateway Worker (validates x-uchat-token against Supabase). */
+    const val r2MediaApiUrl: String = "https://uchat.verify-uchat.workers.dev"
+
+    /** Public zero-egress Cloudflare R2 bucket URL serving uploaded avatars, chat media, and channels. */
+    const val r2PublicBaseUrl: String = "https://pub-f33478ec779b456cbd780fe9c42e33a4.r2.dev"
+
     val hostDisplay: String
         get() = runCatching { URI(baseUrl).host.orEmpty() }.getOrDefault("")
 
@@ -91,9 +97,9 @@ class SupabaseClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
@@ -504,36 +510,79 @@ class SupabaseClient(
             try {
                 SupabaseConfig.requireConfigured()
                 if (currentUserId() == null) return@withContext webSafeFallback
-                val token = auth.currentSessionToken()
+                val token = auth.currentSessionToken() ?: return@withContext webSafeFallback
                 val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
                 val safeOwner = ownerUid.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "user" }
                 val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "files" }
                 val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "bin" }
                 val objectPath = "$safeOwner/$safeFolder/${UUID.randomUUID()}.$safeExt"
-                val uploadUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath"
-                val reqBuilder = Request.Builder()
-                    .url(uploadUrl)
-                    .addHeader("apikey", SupabaseConfig.anonKey)
-                    .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
-                    .addHeader("x-upsert", "true")
-                    .addHeader("Content-Type", contentType)
-                    .post(bytes.toRequestBody(contentType.toMediaType()))
-                if (!token.isNullOrBlank()) {
-                    reqBuilder.addHeader("x-uchat-token", token)
-                }
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        "${SupabaseConfig.baseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
-                    } else {
-                        Log.w(SB_TAG, "Supabase Storage upload fallback (HTTP ${resp.code})")
-                        webSafeFallback
-                    }
-                }
+                uploadBytesToR2(
+                    objectPath = objectPath,
+                    bytes = bytes,
+                    contentType = contentType,
+                    token = token
+                ) ?: webSafeFallback
             } catch (e: Exception) {
-                Log.w(SB_TAG, "Supabase Storage upload warning: ${e.message}")
+                Log.w(SB_TAG, "Cloudflare R2 upload warning: ${e.message}")
                 webSafeFallback
             }
         }
+    }
+
+    /**
+     * Uploads binary media directly to Cloudflare R2 through the authenticated UChat Worker Gateway
+     * and returns the public zero-egress R2 URL.
+     */
+    private fun uploadBytesToR2(
+        objectPath: String,
+        bytes: ByteArray,
+        contentType: String,
+        token: String
+    ): String? {
+        if (bytes.isEmpty() || token.isBlank()) return null
+        val uploadUrl = "${SupabaseConfig.r2MediaApiUrl}/upload/$objectPath"
+        val req = Request.Builder()
+            .url(uploadUrl)
+            .addHeader("x-uchat-token", token)
+            .addHeader("Content-Type", contentType)
+            .put(bytes.toRequestBody(contentType.toMediaType()))
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val bodyStr = resp.body?.string().orEmpty()
+                val parsedUrl = runCatching {
+                    JSONObject(bodyStr).optString("url", "").trim()
+                }.getOrDefault("")
+                parsedUrl.ifBlank { "${SupabaseConfig.r2PublicBaseUrl}/$objectPath" }
+            } else {
+                Log.w(SB_TAG, "Cloudflare R2 upload failed (HTTP ${resp.code})")
+                null
+            }
+        }
+    }
+
+    /**
+     * Fetches live total bytes and object count from the Cloudflare R2 bucket (admin-only).
+     */
+    suspend fun fetchR2StorageUsage(): Pair<Long, Long>? = withContext(Dispatchers.IO) {
+        val token = auth.currentSessionToken() ?: return@withContext null
+        runCatching {
+            val req = Request.Builder()
+                .url("${SupabaseConfig.r2MediaApiUrl}/stats")
+                .addHeader("x-uchat-token", token)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return@use null
+                val obj = JSONObject(raw)
+                if (!obj.optBoolean("ok", false)) return@use null
+                val totalBytes = obj.optLong("totalBytes", 0L).coerceAtLeast(0L)
+                val fileCount = obj.optLong("fileCount", 0L).coerceAtLeast(0L)
+                totalBytes to fileCount
+            }
+        }.getOrNull()
     }
 
     suspend fun downloadBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -565,26 +614,14 @@ class SupabaseClient(
             val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "files" }
             val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "bin" }
             val objectPath = "$safeOwner/$safeFolder/${UUID.randomUUID()}.$safeExt"
-            val uploadUrl = "${SupabaseConfig.baseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath"
-            val req = Request.Builder()
-                .url(uploadUrl)
-                .addHeader("apikey", SupabaseConfig.anonKey)
-                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
-                .addHeader("x-uchat-token", token)
-                .addHeader("x-upsert", "true")
-                .addHeader("Content-Type", contentType)
-                .post(bytes.toRequestBody(contentType.toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    "${SupabaseConfig.baseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
-                } else {
-                    Log.w(SB_TAG, "Supabase Storage binary upload failed (HTTP ${resp.code})")
-                    null
-                }
-            }
+            uploadBytesToR2(
+                objectPath = objectPath,
+                bytes = bytes,
+                contentType = contentType,
+                token = token
+            )
         } catch (e: Exception) {
-            Log.w(SB_TAG, "Supabase Storage binary upload warning: ${e.message}")
+            Log.w(SB_TAG, "Cloudflare R2 binary upload warning: ${e.message}")
             null
         }
     }
@@ -649,11 +686,42 @@ class SupabaseClient(
     }
 
     suspend fun deleteStorageObjectByPublicUrl(publicUrl: String?): Boolean = withContext(Dispatchers.IO) {
-        if (publicUrl.isNullOrBlank() || !SupabaseConfig.isConfigured) return@withContext false
+        if (publicUrl.isNullOrBlank()) return@withContext false
+        val cleanUrl = publicUrl.trim().substringBefore("?").substringBefore("#")
+
+        // 1. Cloudflare R2 media URL -> delete via R2 Worker Gateway
+        val r2Prefix = SupabaseConfig.r2PublicBaseUrl.trimEnd('/') + "/"
+        val r2Key = when {
+            cleanUrl.startsWith(r2Prefix, ignoreCase = true) ->
+                cleanUrl.substring(r2Prefix.length).trimStart('/')
+            cleanUrl.contains(".r2.dev/", ignoreCase = true) ->
+                cleanUrl.substringAfter(".r2.dev/").trimStart('/')
+            else -> ""
+        }
+        if (r2Key.isNotBlank()) {
+            return@withContext try {
+                val token = auth.currentSessionToken() ?: return@withContext false
+                val deleteUrl = "${SupabaseConfig.r2MediaApiUrl}/delete/$r2Key"
+                val req = Request.Builder()
+                    .url(deleteUrl)
+                    .addHeader("x-uchat-token", token)
+                    .delete()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    resp.isSuccessful || resp.code == 404
+                }
+            } catch (e: Exception) {
+                Log.w(SB_TAG, "R2 storage cleanup skipped: ${e.message}")
+                false
+            }
+        }
+
+        // 2. Legacy Supabase Storage URL -> keep deleting cleanly during transition
+        if (!SupabaseConfig.isConfigured) return@withContext false
         val marker = "/storage/v1/object/public/$MEDIA_BUCKET/"
-        val idx = publicUrl.indexOf(marker)
+        val idx = cleanUrl.indexOf(marker)
         if (idx < 0) return@withContext false
-        val objectPath = publicUrl.substring(idx + marker.length).trimStart('/')
+        val objectPath = cleanUrl.substring(idx + marker.length).trimStart('/')
         if (objectPath.isBlank()) return@withContext false
         try {
             val token = auth.currentSessionToken() ?: return@withContext false
@@ -675,16 +743,35 @@ class SupabaseClient(
     }
 
     /**
-     * Lists all chat media files (images, voice messages, audio, videos, documents, files)
-     * in uchat-media via RPC + Storage List API and deletes them via the official Supabase Storage REST API,
-     * preserving profile avatars and channel avatars.
+     * Purges temporary chat media files from both Cloudflare R2 and legacy Supabase Storage,
+     * preserving profile avatars, channel covers/posts, and APK releases.
      */
     suspend fun purgeAllChatMediaFromStorage(): Int = withContext(Dispatchers.IO) {
-        if (!SupabaseConfig.isConfigured) return@withContext 0
         val token = auth.currentSessionToken().orEmpty()
+        var deleted = 0
+
+        // 1. Purge temporary chat media on Cloudflare R2 via Worker Gateway
+        if (token.isNotBlank()) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${SupabaseConfig.r2MediaApiUrl}/purge-chat-media")
+                    .addHeader("x-uchat-token", token)
+                    .post("{}".toRequestBody(JSON_TYPE))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        val count = runCatching { JSONObject(raw).optInt("deletedCount", 0) }.getOrDefault(0)
+                        deleted += count.coerceAtLeast(0)
+                    }
+                }
+            }
+        }
+
+        if (!SupabaseConfig.isConfigured) return@withContext deleted
         val objectPathsToDelete = linkedSetOf<String>()
 
-        // 1. Fetch complete exact list of chat media paths via SQL SELECT RPC (fast & complete)
+        // 2. Also purge any legacy temporary chat media remaining in Supabase Storage
         runCatching {
             val raw = restRpc("uchat_list_chat_media_paths", JSONObject()).trim()
             if (raw.startsWith("[")) {
@@ -696,7 +783,9 @@ class SupabaseClient(
                         !lowerPath.contains("/avatars/") &&
                         !lowerPath.startsWith("avatars/") &&
                         !lowerPath.contains("/channels/") &&
-                        !lowerPath.contains("/channel_posts/")
+                        !lowerPath.contains("/channel_posts/") &&
+                        !lowerPath.contains("/releases/") &&
+                        !lowerPath.startsWith("releases/")
                     ) {
                         objectPathsToDelete.add(path)
                     }
@@ -704,7 +793,6 @@ class SupabaseClient(
             }
         }
 
-        // 2. Also walk Storage List API as fallback in case RPC is not yet deployed
         var apiCalls = 0
         val maxApiCalls = 120
         fun walkPrefix(prefix: String, depth: Int) {
@@ -740,7 +828,7 @@ class SupabaseClient(
                         val fullPath = if (prefix.isBlank()) name else "$prefix/$name"
                         if (idVal == null && meta == null) {
                             val lowerSeg = name.lowercase()
-                            if (lowerSeg != "avatars" && lowerSeg != "channels" && lowerSeg != "channel_posts") {
+                            if (lowerSeg != "avatars" && lowerSeg != "channels" && lowerSeg != "channel_posts" && lowerSeg != "releases") {
                                 walkPrefix(fullPath, depth + 1)
                             }
                         } else {
@@ -748,7 +836,9 @@ class SupabaseClient(
                             if (!lowerPath.contains("/avatars/") &&
                                 !lowerPath.startsWith("avatars/") &&
                                 !lowerPath.contains("/channels/") &&
-                                !lowerPath.contains("/channel_posts/")
+                                !lowerPath.contains("/channel_posts/") &&
+                                !lowerPath.contains("/releases/") &&
+                                !lowerPath.startsWith("releases/")
                             ) {
                                 objectPathsToDelete.add(fullPath)
                             }
@@ -761,10 +851,9 @@ class SupabaseClient(
             walkPrefix("", 0)
         }
 
-        if (objectPathsToDelete.isEmpty()) return@withContext 0
+        if (objectPathsToDelete.isEmpty()) return@withContext deleted
 
-        // 3. Delete via official Supabase Storage batch DELETE API (chunks of 100) with per-object fallback
-        var deleted = 0
+        // 3. Delete legacy Supabase Storage objects in chunks of 100 with per-object fallback
         val chunks = objectPathsToDelete.toList().chunked(100)
         for (chunk in chunks) {
             val batchSuccess = runCatching {

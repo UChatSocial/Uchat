@@ -41,23 +41,31 @@ class AdminRepository(
             val raw = supabase.restRpc("uchat_admin_dashboard_stats", JSONObject())
             val obj = JSONObject(raw)
 
-            // Fetch Supabase Storage usage (RPC first, Storage List API fallback so it always works immediately)
-            var storageBytes = obj.optLong("storage_used_bytes", -1L)
-            var storageFiles = obj.optLong("storage_file_count", -1L)
+            // Fetch live Cloudflare R2 storage usage first (falling back to Supabase Storage if unavailable)
             var dbBytes = obj.optLong("database_used_bytes", 0L)
-            if (storageBytes < 0L || storageFiles < 0L) {
-                val rpcStorage = runCatching {
-                    val sRaw = supabase.restRpc("uchat_admin_storage_stats", JSONObject())
-                    JSONObject(sRaw)
-                }.getOrNull()
-                if (rpcStorage != null) {
-                    storageBytes = rpcStorage.optLong("storage_used_bytes", 0L).coerceAtLeast(0L)
-                    storageFiles = rpcStorage.optLong("storage_file_count", 0L).coerceAtLeast(0L)
-                    dbBytes = rpcStorage.optLong("database_used_bytes", dbBytes).coerceAtLeast(0L)
-                } else {
-                    val (listedBytes, listedFiles) = supabase.listBucketStorageUsage()
-                    storageBytes = listedBytes
-                    storageFiles = listedFiles
+            val r2Stats = supabase.fetchR2StorageUsage()
+            var storageBytes: Long
+            var storageFiles: Long
+            if (r2Stats != null) {
+                storageBytes = r2Stats.first
+                storageFiles = r2Stats.second
+            } else {
+                storageBytes = obj.optLong("storage_used_bytes", -1L)
+                storageFiles = obj.optLong("storage_file_count", -1L)
+                if (storageBytes < 0L || storageFiles < 0L) {
+                    val rpcStorage = runCatching {
+                        val sRaw = supabase.restRpc("uchat_admin_storage_stats", JSONObject())
+                        JSONObject(sRaw)
+                    }.getOrNull()
+                    if (rpcStorage != null) {
+                        storageBytes = rpcStorage.optLong("storage_used_bytes", 0L).coerceAtLeast(0L)
+                        storageFiles = rpcStorage.optLong("storage_file_count", 0L).coerceAtLeast(0L)
+                        dbBytes = rpcStorage.optLong("database_used_bytes", dbBytes).coerceAtLeast(0L)
+                    } else {
+                        val (listedBytes, listedFiles) = supabase.listBucketStorageUsage()
+                        storageBytes = listedBytes
+                        storageFiles = listedFiles
+                    }
                 }
             }
 

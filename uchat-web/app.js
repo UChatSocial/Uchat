@@ -1,10 +1,13 @@
 (() => {
   "use strict";
 
+  const DEFAULT_MEDIA_API_URL = "https://uchat.verify-uchat.workers.dev";
+
   // Runtime state held strictly in memory (never written to localStorage/sessionStorage)
   let config = {
     url: sanitizeUrl(window.UCHAT_WEB_CONFIG?.SUPABASE_URL || ""),
-    anonKey: (window.UCHAT_WEB_CONFIG?.SUPABASE_ANON_KEY || "").trim()
+    anonKey: (window.UCHAT_WEB_CONFIG?.SUPABASE_ANON_KEY || "").trim(),
+    mediaApiUrl: sanitizeUrl(window.UCHAT_WEB_CONFIG?.MEDIA_API_URL || DEFAULT_MEDIA_API_URL)
   };
 
   let activeSession = null; // { user_id, username, display_name, session_token, session_id }
@@ -424,6 +427,20 @@
 
   async function purgeAllChatMediaViaStorageApi() {
     if (!config.url || !config.anonKey) return;
+
+    // 1. Purge temporary chat media on Cloudflare R2 (preserves avatars/, channels/, channel_posts/, releases/)
+    if (config.mediaApiUrl && activeSession?.session_token) {
+      try {
+        await fetch(`${config.mediaApiUrl}/purge-chat-media`, {
+          method: "POST",
+          headers: {
+            "x-uchat-token": activeSession.session_token
+          }
+        });
+      } catch (_) {}
+    }
+
+    // 2. Also purge any legacy temporary chat media still in Supabase Storage
     const paths = new Set();
     try {
       const listed = await rpc("uchat_list_chat_media_paths", {}, true);
@@ -595,6 +612,10 @@
   function buildApkDownloadUrl(release) {
     const rawUrl = String(release?.download_url || "").trim();
     if (!rawUrl || !isSafeMediaUrl(rawUrl) || rawUrl.startsWith("data:")) return "";
+    // Cloudflare R2 objects already send Content-Disposition: attachment; only append ?download= for legacy Supabase URLs
+    if (!rawUrl.includes("/storage/v1/object/")) {
+      return rawUrl;
+    }
     try {
       const parsed = new URL(rawUrl);
       const safeFile = String(release?.file_name || "uchat-latest.apk")
@@ -826,13 +847,23 @@
   function uploadApkBinaryToStorage(file, token, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      const uploadEndpoint = `${config.url}/storage/v1/object/uchat-media/${APK_STORAGE_PATH}`;
-      xhr.open("POST", uploadEndpoint, true);
-      xhr.setRequestHeader("apikey", config.anonKey);
-      xhr.setRequestHeader("Authorization", `Bearer ${config.anonKey}`);
-      xhr.setRequestHeader("x-uchat-token", token);
-      xhr.setRequestHeader("x-upsert", "true");
-      xhr.setRequestHeader("cache-control", "60");
+      const useR2 = Boolean(config.mediaApiUrl);
+      const uploadEndpoint = useR2
+        ? `${config.mediaApiUrl}/upload/${APK_STORAGE_PATH}`
+        : `${config.url}/storage/v1/object/uchat-media/${APK_STORAGE_PATH}`;
+      xhr.open(useR2 ? "PUT" : "POST", uploadEndpoint, true);
+
+      if (useR2) {
+        const safeFileName = String(file.name || "uchat-latest.apk").replace(/[^A-Za-z0-9._-]/g, "_");
+        xhr.setRequestHeader("x-uchat-token", token);
+        xhr.setRequestHeader("x-file-name", safeFileName);
+      } else {
+        xhr.setRequestHeader("apikey", config.anonKey);
+        xhr.setRequestHeader("Authorization", `Bearer ${config.anonKey}`);
+        xhr.setRequestHeader("x-uchat-token", token);
+        xhr.setRequestHeader("x-upsert", "true");
+        xhr.setRequestHeader("cache-control", "60");
+      }
       xhr.setRequestHeader("Content-Type", "application/vnd.android.package-archive");
 
       xhr.upload.onprogress = (evt) => {
@@ -843,7 +874,14 @@
 
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
-          resolve();
+          let uploadedUrl = "";
+          if (useR2) {
+            try {
+              const parsed = JSON.parse(xhr.responseText || "{}");
+              uploadedUrl = String(parsed.url || "").trim();
+            } catch (_) {}
+          }
+          resolve(uploadedUrl);
         } else {
           let errMsg = `Storage upload failed (${xhr.status})`;
           try {
@@ -855,7 +893,7 @@
       };
 
       xhr.onerror = () => {
-        reject(new Error("Network error while uploading APK. Check your connection and Supabase Storage limits."));
+        reject(new Error("Network error while uploading APK. Check your connection and R2 Worker settings."));
       };
 
       xhr.send(file);
@@ -1870,7 +1908,11 @@
       setupError.classList.remove("hidden");
       return;
     }
-    config = { url: cleanUrl, anonKey: cleanKey };
+    config = {
+      url: cleanUrl,
+      anonKey: cleanKey,
+      mediaApiUrl: config.mediaApiUrl || DEFAULT_MEDIA_API_URL
+    };
     bootFromRoute();
   });
 
@@ -2036,7 +2078,7 @@
       adminApkProgressText.textContent = "Starting upload...";
 
       try {
-        await uploadApkBinaryToStorage(file, token, (loaded, total) => {
+        const uploadedUrl = await uploadApkBinaryToStorage(file, token, (loaded, total) => {
           const pct = Math.min(100, Math.round((loaded / Math.max(total, 1)) * 100));
           adminApkProgressBar.style.width = `${pct}%`;
           adminApkProgressText.textContent = `Uploading ${pct}% (${formatFileSize(loaded)} / ${formatFileSize(total)})`;
@@ -2045,7 +2087,9 @@
         adminApkProgressBar.style.width = "100%";
         adminApkProgressText.textContent = "Publishing release metadata...";
 
-        const publicDownloadUrl = `${config.url}/storage/v1/object/public/uchat-media/${APK_STORAGE_PATH}?v=${Date.now()}`;
+        const basePublicUrl = uploadedUrl ||
+          `${config.url}/storage/v1/object/public/uchat-media/${APK_STORAGE_PATH}`;
+        const publicDownloadUrl = `${basePublicUrl}${basePublicUrl.includes("?") ? "&" : "?"}v=${Date.now()}`;
         const published = await rpc(
           "uchat_admin_publish_apk_release",
           {
