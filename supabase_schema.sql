@@ -4541,7 +4541,260 @@ create trigger trg_messages_enforce_no_reply
 before insert on public.messages
 for each row execute function public.uchat_enforce_message_no_reply_guard();
 
+-- ============================================================================
+-- UChat v8: Public Profile Preview (/u/<username>) & Admin APK Release Hosting
+-- ============================================================================
+
+-- 1. Ensure uchat-media bucket allows APK binary uploads & never purges releases/
+update storage.buckets
+set public = true,
+    allowed_mime_types = null
+where id = 'uchat-media';
+
+drop policy if exists "uchat_media_public_read" on storage.objects;
+create policy "uchat_media_public_read" on storage.objects
+  for select to public using (bucket_id = 'uchat-media');
+
+drop policy if exists "uchat_media_auth_upload" on storage.objects;
+create policy "uchat_media_auth_upload" on storage.objects
+  for insert to anon, authenticated
+  with check (
+    bucket_id = 'uchat-media'
+    and (
+      name !~* '^releases/'
+      or public.uchat_is_admin(public.uchat_uid())
+    )
+  );
+
+drop policy if exists "uchat_media_auth_update" on storage.objects;
+create policy "uchat_media_auth_update" on storage.objects
+  for update to anon, authenticated
+  using (
+    bucket_id = 'uchat-media'
+    and (
+      name !~* '^releases/'
+      or public.uchat_is_admin(public.uchat_uid())
+    )
+  )
+  with check (
+    bucket_id = 'uchat-media'
+    and (
+      name !~* '^releases/'
+      or public.uchat_is_admin(public.uchat_uid())
+    )
+  );
+
+drop policy if exists "uchat_media_auth_delete" on storage.objects;
+create policy "uchat_media_auth_delete" on storage.objects
+  for delete to anon, authenticated
+  using (
+    bucket_id = 'uchat-media'
+    and (
+      name !~* '^releases/'
+      or public.uchat_is_admin(public.uchat_uid())
+    )
+  );
+
+-- Exclude releases/ from chat media cleanup RPC so uploaded APKs are never purged
+create or replace function public.uchat_list_chat_media_paths()
+returns text[]
+language sql
+stable
+security definer
+set search_path = public, storage, extensions
+as $fn$
+  select coalesce(array_agg(o.name), '{}'::text[])
+  from storage.objects o
+  where o.bucket_id = 'uchat-media'
+    and coalesce(o.name, '') <> ''
+    and o.name !~* '(^|/)(avatars|channels|channel_posts|releases)/';
+$fn$;
+
+grant execute on function public.uchat_list_chat_media_paths() to anon, authenticated;
+
+-- 2. Public Profile Preview RPC for shared links (https://uchatsocial.pages.dev/u/<username>)
+--    Returns ONLY safe public preview fields (name, username, avatar, join date, bio if allowed, badges)
+create or replace function public.uchat_public_profile_preview(p_username text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $fn$
+declare
+  v_clean text := lower(regexp_replace(trim(coalesce(p_username, '')), '^@+', ''));
+  v_row record;
+begin
+  if v_clean = '' or length(v_clean) > 40 then
+    return null;
+  end if;
+
+  select
+    p.id,
+    p.username,
+    p.username_lower,
+    p.display_name,
+    p.avatar_url,
+    p.about,
+    p.show_about,
+    p.created_at,
+    coalesce(p.is_admin, false) as is_admin,
+    coalesce(p.is_affiliate, false) as is_affiliate,
+    coalesce(p.is_service_account, false) as is_service_account,
+    coalesce(p.is_blocked, false) as is_blocked
+  into v_row
+  from public.profiles p
+  where p.username_lower = v_clean
+  limit 1;
+
+  if v_row is null or v_row.is_blocked then
+    return null;
+  end if;
+
+  return jsonb_build_object(
+    'username', v_row.username,
+    'username_lower', v_row.username_lower,
+    'display_name', v_row.display_name,
+    'avatar_url', coalesce(v_row.avatar_url, ''),
+    'about', case when coalesce(v_row.show_about, true) then coalesce(v_row.about, '') else '' end,
+    'joined_at', v_row.created_at,
+    'is_admin', (v_row.is_admin or v_row.username_lower = 'uchat'),
+    'is_affiliate', v_row.is_affiliate,
+    'is_service_account', (v_row.is_service_account or v_row.id = 'uchat_service_notification')
+  );
+end;
+$fn$;
+
+grant execute on function public.uchat_public_profile_preview(text) to anon, authenticated;
+
+-- 3. App Releases table for latest Android APK hosted on uchatsocial.pages.dev
+create table if not exists public.app_releases (
+  id text primary key default 'latest',
+  version_name text not null,
+  build_number integer not null default 1,
+  file_name text not null default 'uchat-latest.apk',
+  file_size_bytes bigint not null default 0,
+  download_url text not null,
+  storage_path text not null default 'releases/uchat-latest.apk',
+  release_notes text not null default '',
+  uploaded_by text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_releases enable row level security;
+
+drop policy if exists "app_releases_public_select" on public.app_releases;
+create policy "app_releases_public_select" on public.app_releases
+  for select to anon, authenticated using (true);
+
+grant select on public.app_releases to anon, authenticated;
+
+-- Public RPC to fetch the latest published APK release metadata
+create or replace function public.uchat_get_latest_apk_release()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $fn$
+declare
+  v_rel record;
+begin
+  select * into v_rel
+  from public.app_releases
+  where id = 'latest'
+  limit 1;
+
+  if v_rel is null then
+    return null;
+  end if;
+
+  return jsonb_build_object(
+    'version_name', v_rel.version_name,
+    'build_number', v_rel.build_number,
+    'file_name', v_rel.file_name,
+    'file_size_bytes', v_rel.file_size_bytes,
+    'download_url', v_rel.download_url,
+    'storage_path', v_rel.storage_path,
+    'release_notes', v_rel.release_notes,
+    'updated_at', v_rel.updated_at
+  );
+end;
+$fn$;
+
+grant execute on function public.uchat_get_latest_apk_release() to anon, authenticated;
+
+-- Admin-only RPC to publish/update the latest APK metadata after uploading to Storage
+create or replace function public.uchat_admin_publish_apk_release(
+  p_version_name text,
+  p_build_number integer,
+  p_file_name text,
+  p_file_size_bytes bigint,
+  p_download_url text,
+  p_storage_path text default 'releases/uchat-latest.apk',
+  p_release_notes text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_ver text := left(trim(coalesce(p_version_name, '')), 40);
+  v_file text := left(trim(coalesce(p_file_name, 'uchat-latest.apk')), 160);
+  v_url text := trim(coalesce(p_download_url, ''));
+  v_path text := trim(coalesce(p_storage_path, 'releases/uchat-latest.apk'));
+  v_notes text := left(trim(coalesce(p_release_notes, '')), 1000);
+  v_now timestamptz := now();
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can publish APK releases.';
+  end if;
+
+  if v_ver = '' then
+    raise exception 'Please enter a valid version name (e.g., 1.15).';
+  end if;
+
+  if v_url = '' or v_url !~* '^https?://' then
+    raise exception 'Invalid APK download URL.';
+  end if;
+
+  insert into public.app_releases (
+    id, version_name, build_number, file_name, file_size_bytes,
+    download_url, storage_path, release_notes, uploaded_by, updated_at
+  )
+  values (
+    'latest',
+    v_ver,
+    greatest(coalesce(p_build_number, 1), 1),
+    coalesce(nullif(v_file, ''), 'uchat-latest.apk'),
+    greatest(coalesce(p_file_size_bytes, 0), 0),
+    v_url,
+    coalesce(nullif(v_path, ''), 'releases/uchat-latest.apk'),
+    v_notes,
+    v_uid,
+    v_now
+  )
+  on conflict (id) do update
+    set version_name = excluded.version_name,
+        build_number = excluded.build_number,
+        file_name = excluded.file_name,
+        file_size_bytes = excluded.file_size_bytes,
+        download_url = excluded.download_url,
+        storage_path = excluded.storage_path,
+        release_notes = excluded.release_notes,
+        uploaded_by = excluded.uploaded_by,
+        updated_at = excluded.updated_at;
+
+  return public.uchat_get_latest_apk_release();
+end;
+$fn$;
+
+grant execute on function public.uchat_admin_publish_apk_release(text, integer, text, bigint, text, text, text) to anon, authenticated;
+
 notify pgrst, 'reload schema';
+
 
 
 

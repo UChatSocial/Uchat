@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UChat Web</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <title>UChat — Private Messaging &amp; Calls</title>
+  <link rel="stylesheet" href="/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body>
@@ -13,10 +13,21 @@
     <section id="setup-screen" class="center-screen hidden">
       <div class="card setup-card">
         <div class="brand-header">
-          <div class="brand-badge" aria-label="UChat logo"><svg viewBox="0 0 48 48" width="28" height="28"><path fill="#25D366" d="M24 5C13.5 5 5 12.9 5 22.6c0 4.2 1.6 8.1 4.3 11.1L7 43l9.7-2.8c2.3.7 4.7 1.1 7.3 1.1 10.5 0 19-7.9 19-17.7C43 12.9 34.5 5 24 5z"/><path fill="#041A0E" d="M16.5 14.5h4.2v10.2c0 2.5 1.4 3.9 3.3 3.9s3.3-1.4 3.3-3.9V14.5h4.2v10.4c0 4.7-3.1 7.6-7.5 7.6s-7.5-2.9-7.5-7.6V14.5z"/></svg></div>
+          <div class="brand-badge" aria-label="UChat logo">
+            <svg viewBox="16 16 76 76" width="30" height="30">
+              <defs>
+                <linearGradient id="uchatGradSetup" x1="27" y1="81" x2="81" y2="27" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0D7E73" />
+                  <stop offset="48%" stop-color="#17B274" />
+                  <stop offset="100%" stop-color="#2DF07D" />
+                </linearGradient>
+              </defs>
+              <path fill="url(#uchatGradSetup)" fill-rule="evenodd" d="M 30.54,32.93 A 3.26,3.26 0 0,1 33.8,29.67 L 43.6,29.67 A 3.26,3.26 0 0,1 46.86,32.93 L 46.86,54.41 A 7.14,7.14 0 0,0 61.14,54.41 L 61.14,32.93 A 3.26,3.26 0 0,1 64.4,29.67 L 74.2,29.67 A 3.26,3.26 0 0,1 77.46,32.93 L 77.46,53.13 A 23.46,23.46 0 0,1 72.98,66.92 L 75.83,79.09 L 63.54,74.56 A 23.46,23.46 0 0,1 30.54,53.13 Z M 44.11,32.33 L 34.01,32.33 A 0.82,0.82 0 0,0 33.19,33.15 L 33.19,53.13 A 20.81,20.81 0 0,0 74.81,53.13 L 74.81,33.15 A 0.82,0.82 0 0,0 73.99,32.33 L 63.89,32.33 L 63.89,35.18 L 71.44,35.18 L 71.44,53.13 A 17.44,17.44 0 0,1 36.56,53.13 L 36.56,35.18 L 44.11,35.18 Z" />
+            </svg>
+          </div>
           <div>
             <h1>UChat Web Setup</h1>
-            <p class="muted">Connect this browser to your UChat Supabase project</p>
+            <p class="muted">Connect this site to your UChat Supabase project</p>
           </div>
         </div>
         <form id="setup-form" class="stack">
@@ -29,11 +40,102 @@
             <input id="cfg-key" type="text" required placeholder="eyJhbGciOi..." />
           </label>
           <p id="setup-error" class="error-text hidden"></p>
-          <button type="submit" class="btn-primary">Continue to QR Login</button>
+          <button type="submit" class="btn-primary">Continue</button>
         </form>
         <p class="hint">
-          For production hosting (Vercel / Netlify / Cloudflare Pages), copy <code>config.example.js</code> to <code>config.js</code> with your public URL &amp; anon key.
+          For production hosting on <code>uchatsocial.pages.dev</code>, copy <code>config.example.js</code> to <code>config.js</code> with your public URL &amp; anon key.
         </p>
+      </div>
+    </section>
+
+    <!-- Public Profile Preview Screen (https://uchatsocial.pages.dev/u/<username>) -->
+    <section id="profile-preview-screen" class="center-screen hidden">
+      <div class="card profile-preview-card">
+        <div class="profile-topbar">
+          <div class="profile-brand">
+            <div class="brand-badge sm" aria-label="UChat logo">
+              <svg viewBox="16 16 76 76" width="22" height="22">
+                <defs>
+                  <linearGradient id="uchatGradProfile" x1="27" y1="81" x2="81" y2="27" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#0D7E73" />
+                    <stop offset="48%" stop-color="#17B274" />
+                    <stop offset="100%" stop-color="#2DF07D" />
+                  </linearGradient>
+                </defs>
+                <path fill="url(#uchatGradProfile)" fill-rule="evenodd" d="M 30.54,32.93 A 3.26,3.26 0 0,1 33.8,29.67 L 43.6,29.67 A 3.26,3.26 0 0,1 46.86,32.93 L 46.86,54.41 A 7.14,7.14 0 0,0 61.14,54.41 L 61.14,32.93 A 3.26,3.26 0 0,1 64.4,29.67 L 74.2,29.67 A 3.26,3.26 0 0,1 77.46,32.93 L 77.46,53.13 A 23.46,23.46 0 0,1 72.98,66.92 L 75.83,79.09 L 63.54,74.56 A 23.46,23.46 0 0,1 30.54,53.13 Z M 44.11,32.33 L 34.01,32.33 A 0.82,0.82 0 0,0 33.19,33.15 L 33.19,53.13 A 20.81,20.81 0 0,0 74.81,53.13 L 74.81,33.15 A 0.82,0.82 0 0,0 73.99,32.33 L 63.89,32.33 L 63.89,35.18 L 71.44,35.18 L 71.44,53.13 A 17.44,17.44 0 0,1 36.56,53.13 L 36.56,35.18 L 44.11,35.18 Z" />
+              </svg>
+            </div>
+            <span class="profile-brand-title">UChat</span>
+          </div>
+          <button id="profile-go-web-btn" type="button" class="btn-ghost btn-sm">UChat Web</button>
+        </div>
+
+        <!-- Loading state -->
+        <div id="profile-loading" class="profile-state">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="muted">Loading profile preview...</p>
+        </div>
+
+        <!-- Loaded Profile Body -->
+        <div id="profile-content" class="profile-body hidden">
+          <div class="profile-avatar-ring">
+            <div id="profile-preview-avatar" class="avatar avatar-xl">U</div>
+          </div>
+
+          <h1 id="profile-preview-name" class="profile-name title-with-badge">UChat User</h1>
+          <div id="profile-preview-username" class="profile-handle-pill">@username</div>
+          <p id="profile-preview-about" class="profile-about hidden"></p>
+
+          <div class="profile-meta-row">
+            <div class="profile-meta-chip">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="18" rx="3" />
+                <line x1="16" y1="2" x2="16" y2="6" />
+                <line x1="8" y1="2" x2="8" y2="6" />
+                <line x1="3" y1="10" x2="21" y2="10" />
+              </svg>
+              <span id="profile-preview-joined">Joined UChat</span>
+            </div>
+          </div>
+
+          <p class="profile-cta-caption">
+            Don&apos;t have the UChat app yet? Download UChat for Android to message and call securely.
+          </p>
+
+          <div class="profile-cta-stack">
+            <a id="profile-download-apk-btn" href="#" class="btn-primary btn-download-hero" download>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M4 19h16" stroke-linecap="round" />
+              </svg>
+              <span>Download UChat</span>
+            </a>
+            <div id="profile-apk-meta" class="apk-meta-label">Checking latest Android APK...</div>
+
+            <a id="profile-open-app-btn" href="#" class="btn-outline btn-open-app">
+              Open in UChat App
+            </a>
+          </div>
+        </div>
+
+        <!-- Not Found State -->
+        <div id="profile-not-found" class="profile-state hidden">
+          <div class="not-found-badge" aria-hidden="true">@</div>
+          <h2 id="profile-not-found-title">Profile not found</h2>
+          <p id="profile-not-found-desc" class="muted">
+            This UChat username could not be found or is unavailable.
+          </p>
+          <div class="profile-cta-stack">
+            <a id="profile-nf-download-apk-btn" href="#" class="btn-primary btn-download-hero" download>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M4 19h16" stroke-linecap="round" />
+              </svg>
+              <span>Download UChat</span>
+            </a>
+            <div id="profile-nf-apk-meta" class="apk-meta-label"></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -42,10 +144,21 @@
       <div class="card qr-card">
         <div class="qr-left">
           <div class="brand-header">
-            <div class="brand-badge" aria-label="UChat logo"><svg viewBox="0 0 48 48" width="28" height="28"><path fill="#25D366" d="M24 5C13.5 5 5 12.9 5 22.6c0 4.2 1.6 8.1 4.3 11.1L7 43l9.7-2.8c2.3.7 4.7 1.1 7.3 1.1 10.5 0 19-7.9 19-17.7C43 12.9 34.5 5 24 5z"/><path fill="#041A0E" d="M16.5 14.5h4.2v10.2c0 2.5 1.4 3.9 3.3 3.9s3.3-1.4 3.3-3.9V14.5h4.2v10.4c0 4.7-3.1 7.6-7.5 7.6s-7.5-2.9-7.5-7.6V14.5z"/></svg></div>
+            <div class="brand-badge" aria-label="UChat logo">
+              <svg viewBox="16 16 76 76" width="30" height="30">
+                <defs>
+                  <linearGradient id="uchatGradQr" x1="27" y1="81" x2="81" y2="27" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#0D7E73" />
+                    <stop offset="48%" stop-color="#17B274" />
+                    <stop offset="100%" stop-color="#2DF07D" />
+                  </linearGradient>
+                </defs>
+                <path fill="url(#uchatGradQr)" fill-rule="evenodd" d="M 30.54,32.93 A 3.26,3.26 0 0,1 33.8,29.67 L 43.6,29.67 A 3.26,3.26 0 0,1 46.86,32.93 L 46.86,54.41 A 7.14,7.14 0 0,0 61.14,54.41 L 61.14,32.93 A 3.26,3.26 0 0,1 64.4,29.67 L 74.2,29.67 A 3.26,3.26 0 0,1 77.46,32.93 L 77.46,53.13 A 23.46,23.46 0 0,1 72.98,66.92 L 75.83,79.09 L 63.54,74.56 A 23.46,23.46 0 0,1 30.54,53.13 Z M 44.11,32.33 L 34.01,32.33 A 0.82,0.82 0 0,0 33.19,33.15 L 33.19,53.13 A 20.81,20.81 0 0,0 74.81,53.13 L 74.81,33.15 A 0.82,0.82 0 0,0 73.99,32.33 L 63.89,32.33 L 63.89,35.18 L 71.44,35.18 L 71.44,53.13 A 17.44,17.44 0 0,1 36.56,53.13 L 36.56,35.18 L 44.11,35.18 Z" />
+              </svg>
+            </div>
             <div>
               <h1>UChat Web</h1>
-              <p class="muted">Use UChat on your computer</p>
+              <p class="muted">Use UChat on your computer or download the Android app</p>
             </div>
           </div>
 
@@ -68,7 +181,17 @@
           <div class="qr-actions">
             <button id="refresh-qr-btn" type="button" class="btn-outline">Refresh QR Code</button>
             <button id="change-server-btn" type="button" class="btn-ghost">Server Config</button>
+            <button id="open-admin-apk-btn" type="button" class="btn-ghost">Admin APK Upload</button>
           </div>
+
+          <div class="apk-download-banner">
+            <div class="apk-banner-copy">
+              <div class="apk-banner-title">Get UChat for Android</div>
+              <div id="qr-apk-meta" class="muted-xs">Checking latest Android APK...</div>
+            </div>
+            <a id="qr-download-apk-btn" href="#" class="btn-primary btn-sm-download" download>Download APK</a>
+          </div>
+
           <p id="qr-error" class="error-text hidden"></p>
         </div>
 
@@ -95,6 +218,7 @@
             </div>
           </div>
           <div class="header-actions">
+            <button id="workspace-admin-apk-btn" type="button" class="btn-outline btn-xs hidden" title="Upload latest Android APK">APK</button>
             <button id="refresh-chats-btn" type="button" class="icon-btn" title="Refresh">&#x21bb;</button>
             <button id="logout-btn" type="button" class="btn-danger-sm">Log out</button>
           </div>
@@ -109,7 +233,18 @@
 
       <main class="chat-pane">
         <div id="empty-chat" class="empty-chat">
-          <div class="brand-badge lg" aria-label="UChat logo"><svg viewBox="0 0 48 48" width="42" height="42"><path fill="#25D366" d="M24 5C13.5 5 5 12.9 5 22.6c0 4.2 1.6 8.1 4.3 11.1L7 43l9.7-2.8c2.3.7 4.7 1.1 7.3 1.1 10.5 0 19-7.9 19-17.7C43 12.9 34.5 5 24 5z"/><path fill="#041A0E" d="M16.5 14.5h4.2v10.2c0 2.5 1.4 3.9 3.3 3.9s3.3-1.4 3.3-3.9V14.5h4.2v10.4c0 4.7-3.1 7.6-7.5 7.6s-7.5-2.9-7.5-7.6V14.5z"/></svg></div>
+          <div class="brand-badge lg" aria-label="UChat logo">
+            <svg viewBox="16 16 76 76" width="44" height="44">
+              <defs>
+                <linearGradient id="uchatGradEmpty" x1="27" y1="81" x2="81" y2="27" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0D7E73" />
+                  <stop offset="48%" stop-color="#17B274" />
+                  <stop offset="100%" stop-color="#2DF07D" />
+                </linearGradient>
+              </defs>
+              <path fill="url(#uchatGradEmpty)" fill-rule="evenodd" d="M 30.54,32.93 A 3.26,3.26 0 0,1 33.8,29.67 L 43.6,29.67 A 3.26,3.26 0 0,1 46.86,32.93 L 46.86,54.41 A 7.14,7.14 0 0,0 61.14,54.41 L 61.14,32.93 A 3.26,3.26 0 0,1 64.4,29.67 L 74.2,29.67 A 3.26,3.26 0 0,1 77.46,32.93 L 77.46,53.13 A 23.46,23.46 0 0,1 72.98,66.92 L 75.83,79.09 L 63.54,74.56 A 23.46,23.46 0 0,1 30.54,53.13 Z M 44.11,32.33 L 34.01,32.33 A 0.82,0.82 0 0,0 33.19,33.15 L 33.19,53.13 A 20.81,20.81 0 0,0 74.81,53.13 L 74.81,33.15 A 0.82,0.82 0 0,0 73.99,32.33 L 63.89,32.33 L 63.89,35.18 L 71.44,35.18 L 71.44,53.13 A 17.44,17.44 0 0,1 36.56,53.13 L 36.56,35.18 L 44.11,35.18 Z" />
+            </svg>
+          </div>
           <h2>UChat Web</h2>
           <p class="muted">Select a conversation on the left to message in real time. Chats are cached locally in IndexedDB while connected.</p>
         </div>
@@ -133,10 +268,88 @@
         </div>
       </main>
     </section>
+
+    <!-- Admin APK Release Upload Modal -->
+    <div id="admin-apk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-apk-title">
+      <div class="card modal-card">
+        <div class="modal-header">
+          <div>
+            <h2 id="admin-apk-title">Admin APK Release Manager</h2>
+            <p class="muted-xs">Upload the latest UChat Android APK for instant website &amp; profile-link downloads</p>
+          </div>
+          <button id="close-admin-apk-btn" type="button" class="icon-btn" aria-label="Close">&times;</button>
+        </div>
+
+        <!-- Admin Sign-In Form (shown if not signed in as admin) -->
+        <form id="admin-apk-login-form" class="stack hidden">
+          <label class="field">
+            <span>Admin Username</span>
+            <input id="admin-apk-username" type="text" required placeholder="uchat" autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Admin Password</span>
+            <input id="admin-apk-password" type="password" required placeholder="Enter admin password" autocomplete="current-password" />
+          </label>
+          <p id="admin-apk-login-error" class="error-text hidden"></p>
+          <button type="submit" id="admin-apk-login-btn" class="btn-primary">Sign In as Admin</button>
+        </form>
+
+        <!-- Admin Upload Panel (shown once authenticated as admin) -->
+        <div id="admin-apk-panel" class="stack hidden">
+          <div class="current-release-box">
+            <div class="current-release-top">
+              <span class="status-pill">Live Release</span>
+              <span id="admin-current-updated" class="muted-xs">Not uploaded yet</span>
+            </div>
+            <div id="admin-current-summary" class="current-release-summary">No APK uploaded yet.</div>
+            <div class="current-release-actions">
+              <button id="admin-copy-direct-link-btn" type="button" class="btn-outline btn-xs">Copy Direct APK Link</button>
+              <a id="admin-test-download-btn" href="#" class="btn-ghost btn-xs hidden" download>Test Download</a>
+            </div>
+          </div>
+
+          <form id="admin-apk-upload-form" class="stack">
+            <label class="field">
+              <span>Select Android APK File (.apk)</span>
+              <input id="admin-apk-file" type="file" accept=".apk,application/vnd.android.package-archive" required />
+              <span id="admin-apk-file-info" class="muted-xs">Choose a signed UChat .apk file</span>
+            </label>
+
+            <div class="field-row-2">
+              <label class="field">
+                <span>Version Name</span>
+                <input id="admin-apk-version" type="text" required placeholder="e.g. 1.15" />
+              </label>
+              <label class="field">
+                <span>Build Number</span>
+                <input id="admin-apk-build" type="number" min="1" required value="1" />
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Release Notes (Optional)</span>
+              <input id="admin-apk-notes" type="text" placeholder="Bug fixes and performance improvements" />
+            </label>
+
+            <div id="admin-apk-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="admin-apk-progress-bar" class="progress-bar" style="width: 0%"></div>
+              </div>
+              <span id="admin-apk-progress-text" class="muted-xs">Uploading 0%...</span>
+            </div>
+
+            <p id="admin-apk-upload-error" class="error-text hidden"></p>
+            <p id="admin-apk-upload-success" class="success-text hidden"></p>
+
+            <button type="submit" id="admin-apk-upload-btn" class="btn-primary">Upload &amp; Publish Latest APK</button>
+          </form>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Optional user config.js (silently skipped if not yet created) -->
-  <script src="./config.js" onerror="window.UCHAT_WEB_CONFIG = window.UCHAT_WEB_CONFIG || {}"></script>
-  <script src="./app.js"></script>
+  <script src="/config.js" onerror="window.UCHAT_WEB_CONFIG = window.UCHAT_WEB_CONFIG || {}"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

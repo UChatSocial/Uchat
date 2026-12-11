@@ -8,6 +8,9 @@
   };
 
   let activeSession = null; // { user_id, username, display_name, session_token, session_id }
+  let adminApkSession = null; // In-memory admin session for direct APK release uploads
+  let latestApkRelease = null;
+  let apkUploadInProgress = false;
   let qrState = null;       // { qr_code, poll_secret, pairing_code, expires_at }
   let qrPollTimer = null;
   let qrCountdownTimer = null;
@@ -17,6 +20,7 @@
   let refSeq = 1;
 
   const SERVICE_NOTIFICATION_UID = "uchat_service_notification";
+  const APK_STORAGE_PATH = "releases/uchat-latest.apk";
 
   let conversations = [];
   let activeConversationId = null;
@@ -29,6 +33,7 @@
 
   // DOM refs
   const setupScreen = document.getElementById("setup-screen");
+  const profilePreviewScreen = document.getElementById("profile-preview-screen");
   const qrScreen = document.getElementById("qr-screen");
   const workspaceScreen = document.getElementById("workspace-screen");
   const setupForm = document.getElementById("setup-form");
@@ -42,10 +47,33 @@
   const qrErrorEl = document.getElementById("qr-error");
   const refreshQrBtn = document.getElementById("refresh-qr-btn");
   const changeServerBtn = document.getElementById("change-server-btn");
+  const openAdminApkBtn = document.getElementById("open-admin-apk-btn");
+  const qrDownloadApkBtn = document.getElementById("qr-download-apk-btn");
+  const qrApkMetaEl = document.getElementById("qr-apk-meta");
 
+  // Profile preview refs
+  const profileGoWebBtn = document.getElementById("profile-go-web-btn");
+  const profileLoadingEl = document.getElementById("profile-loading");
+  const profileContentEl = document.getElementById("profile-content");
+  const profileNotFoundEl = document.getElementById("profile-not-found");
+  const profileNotFoundTitleEl = document.getElementById("profile-not-found-title");
+  const profileNotFoundDescEl = document.getElementById("profile-not-found-desc");
+  const profilePreviewAvatarEl = document.getElementById("profile-preview-avatar");
+  const profilePreviewNameEl = document.getElementById("profile-preview-name");
+  const profilePreviewUsernameEl = document.getElementById("profile-preview-username");
+  const profilePreviewAboutEl = document.getElementById("profile-preview-about");
+  const profilePreviewJoinedEl = document.getElementById("profile-preview-joined");
+  const profileDownloadApkBtn = document.getElementById("profile-download-apk-btn");
+  const profileApkMetaEl = document.getElementById("profile-apk-meta");
+  const profileOpenAppBtn = document.getElementById("profile-open-app-btn");
+  const profileNfDownloadApkBtn = document.getElementById("profile-nf-download-apk-btn");
+  const profileNfApkMetaEl = document.getElementById("profile-nf-apk-meta");
+
+  // Workspace refs
   const meAvatarEl = document.getElementById("me-avatar");
   const meNameEl = document.getElementById("me-name");
   const meUsernameEl = document.getElementById("me-username");
+  const workspaceAdminApkBtn = document.getElementById("workspace-admin-apk-btn");
   const refreshChatsBtn = document.getElementById("refresh-chats-btn");
   const logoutBtn = document.getElementById("logout-btn");
   const chatSearchInput = document.getElementById("chat-search");
@@ -59,6 +87,32 @@
   const readonlyBannerEl = document.getElementById("readonly-banner");
   const composerForm = document.getElementById("composer-form");
   const messageInput = document.getElementById("message-input");
+
+  // Admin APK modal refs
+  const adminApkModal = document.getElementById("admin-apk-modal");
+  const closeAdminApkBtn = document.getElementById("close-admin-apk-btn");
+  const adminApkLoginForm = document.getElementById("admin-apk-login-form");
+  const adminApkUsernameInput = document.getElementById("admin-apk-username");
+  const adminApkPasswordInput = document.getElementById("admin-apk-password");
+  const adminApkLoginErrorEl = document.getElementById("admin-apk-login-error");
+  const adminApkLoginBtn = document.getElementById("admin-apk-login-btn");
+  const adminApkPanel = document.getElementById("admin-apk-panel");
+  const adminCurrentUpdatedEl = document.getElementById("admin-current-updated");
+  const adminCurrentSummaryEl = document.getElementById("admin-current-summary");
+  const adminCopyDirectLinkBtn = document.getElementById("admin-copy-direct-link-btn");
+  const adminTestDownloadBtn = document.getElementById("admin-test-download-btn");
+  const adminApkUploadForm = document.getElementById("admin-apk-upload-form");
+  const adminApkFileInput = document.getElementById("admin-apk-file");
+  const adminApkFileInfoEl = document.getElementById("admin-apk-file-info");
+  const adminApkVersionInput = document.getElementById("admin-apk-version");
+  const adminApkBuildInput = document.getElementById("admin-apk-build");
+  const adminApkNotesInput = document.getElementById("admin-apk-notes");
+  const adminApkProgressWrap = document.getElementById("admin-apk-progress-wrap");
+  const adminApkProgressBar = document.getElementById("admin-apk-progress-bar");
+  const adminApkProgressText = document.getElementById("admin-apk-progress-text");
+  const adminApkUploadErrorEl = document.getElementById("admin-apk-upload-error");
+  const adminApkUploadSuccessEl = document.getElementById("admin-apk-upload-success");
+  const adminApkUploadBtn = document.getElementById("admin-apk-upload-btn");
 
   function sanitizeUrl(raw) {
     const trimmed = String(raw || "").trim().replace(/\/+$/, "");
@@ -382,7 +436,9 @@
             !low.includes("/avatars/") &&
             !low.startsWith("avatars/") &&
             !low.includes("/channels/") &&
-            !low.includes("/channel_posts/")
+            !low.includes("/channel_posts/") &&
+            !low.includes("/releases/") &&
+            !low.startsWith("releases/")
           ) {
             paths.add(clean);
           }
@@ -441,15 +497,16 @@
     } catch (_) {}
   }
 
-  async function rpc(fnName, body = {}, useSession = false) {
+  async function rpc(fnName, body = {}, useSession = false, tokenOverride = "") {
     const headers = {
       apikey: config.anonKey,
       Authorization: `Bearer ${config.anonKey}`,
       "Content-Type": "application/json",
       Accept: "application/json"
     };
-    if (useSession && activeSession?.session_token) {
-      headers["x-uchat-token"] = activeSession.session_token;
+    const token = tokenOverride || (useSession ? activeSession?.session_token : "");
+    if (token) {
+      headers["x-uchat-token"] = token;
     }
     const resp = await fetch(`${config.url}/rest/v1/rpc/${encodeURIComponent(fnName)}`, {
       method: "POST",
@@ -490,8 +547,319 @@
 
   function showScreen(name) {
     setupScreen.classList.toggle("hidden", name !== "setup");
+    profilePreviewScreen.classList.toggle("hidden", name !== "profile");
     qrScreen.classList.toggle("hidden", name !== "qr");
     workspaceScreen.classList.toggle("hidden", name !== "workspace");
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  function formatJoinDate(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      return d.toLocaleDateString("en-US", {
+        year: "numeric",
+        month: "long",
+        day: "numeric"
+      });
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function formatReleaseTimestamp(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      return d.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function buildApkDownloadUrl(release) {
+    const rawUrl = String(release?.download_url || "").trim();
+    if (!rawUrl || !isSafeMediaUrl(rawUrl) || rawUrl.startsWith("data:")) return "";
+    try {
+      const parsed = new URL(rawUrl);
+      const safeFile = String(release?.file_name || "uchat-latest.apk")
+        .trim()
+        .replace(/[^A-Za-z0-9._-]/g, "_") || "uchat-latest.apk";
+      if (!parsed.searchParams.has("download")) {
+        parsed.searchParams.set("download", safeFile);
+      }
+      return parsed.toString();
+    } catch (_) {
+      return rawUrl;
+    }
+  }
+
+  function configureDownloadButton(anchorEl, release, defaultLabel) {
+    if (!anchorEl) return;
+    const dlUrl = buildApkDownloadUrl(release);
+    if (dlUrl) {
+      const fileName = String(release?.file_name || "uchat-latest.apk").trim() || "uchat-latest.apk";
+      anchorEl.href = dlUrl;
+      anchorEl.setAttribute("download", fileName);
+      anchorEl.classList.remove("is-disabled");
+      anchorEl.removeAttribute("aria-disabled");
+    } else {
+      anchorEl.href = "#";
+      anchorEl.removeAttribute("download");
+      anchorEl.classList.add("is-disabled");
+      anchorEl.setAttribute("aria-disabled", "true");
+    }
+    if (defaultLabel) {
+      const span = anchorEl.querySelector("span");
+      if (span) span.textContent = defaultLabel;
+    }
+  }
+
+  function applyLatestApkToButtons(release) {
+    latestApkRelease = release || null;
+    const hasApk = Boolean(buildApkDownloadUrl(latestApkRelease));
+    const version = String(latestApkRelease?.version_name || "").trim();
+    const buildNo = Number(latestApkRelease?.build_number || 0);
+    const sizeText = formatFileSize(latestApkRelease?.file_size_bytes);
+    const parts = [];
+    if (version) parts.push(`v${version}`);
+    if (buildNo > 0) parts.push(`Build ${buildNo}`);
+    if (sizeText) parts.push(sizeText);
+    parts.push("Android APK");
+    const metaSummary = hasApk
+      ? parts.join(" • ")
+      : "Latest Android APK will appear here once uploaded by admin.";
+
+    configureDownloadButton(profileDownloadApkBtn, latestApkRelease, "Download UChat");
+    configureDownloadButton(profileNfDownloadApkBtn, latestApkRelease, "Download UChat");
+    configureDownloadButton(qrDownloadApkBtn, latestApkRelease);
+
+    if (profileApkMetaEl) profileApkMetaEl.textContent = metaSummary;
+    if (profileNfApkMetaEl) profileNfApkMetaEl.textContent = metaSummary;
+    if (qrApkMetaEl) qrApkMetaEl.textContent = metaSummary;
+
+    if (adminCurrentSummaryEl && adminCurrentUpdatedEl && adminTestDownloadBtn) {
+      if (hasApk) {
+        const fileName = latestApkRelease.file_name || "uchat-latest.apk";
+        const notes = String(latestApkRelease.release_notes || "").trim();
+        adminCurrentSummaryEl.textContent = notes
+          ? `${fileName} — ${parts.join(" • ")} (${notes})`
+          : `${fileName} — ${parts.join(" • ")}`;
+        const updatedLabel = formatReleaseTimestamp(latestApkRelease.updated_at);
+        adminCurrentUpdatedEl.textContent = updatedLabel ? `Updated ${updatedLabel}` : "Live";
+        configureDownloadButton(adminTestDownloadBtn, latestApkRelease);
+        adminTestDownloadBtn.classList.remove("hidden");
+        if (adminApkVersionInput && !adminApkVersionInput.value.trim() && version) {
+          adminApkVersionInput.value = version;
+        }
+        if (adminApkBuildInput && buildNo > 0 && Number(adminApkBuildInput.value || 0) <= buildNo) {
+          adminApkBuildInput.value = String(buildNo + 1);
+        }
+      } else {
+        adminCurrentSummaryEl.textContent = "No APK uploaded yet. Upload your first signed APK below.";
+        adminCurrentUpdatedEl.textContent = "Not uploaded";
+        adminTestDownloadBtn.classList.add("hidden");
+      }
+    }
+  }
+
+  async function loadLatestApkRelease() {
+    if (!config.url || !config.anonKey) {
+      applyLatestApkToButtons(null);
+      return null;
+    }
+    try {
+      const release = await rpc("uchat_get_latest_apk_release", {}, false);
+      applyLatestApkToButtons(release);
+      return release;
+    } catch (_) {
+      applyLatestApkToButtons(null);
+      return null;
+    }
+  }
+
+  function parseAppRoute() {
+    const pathname = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+    const params = new URLSearchParams(window.location.search || "");
+
+    // /u/<username> or /profile/<username>
+    const profilePathMatch = pathname.match(/^\/(?:u|profile)\/([^/?#]+)$/i);
+    if (profilePathMatch && profilePathMatch[1]) {
+      let decoded = profilePathMatch[1];
+      try { decoded = decodeURIComponent(decoded); } catch (_) {}
+      const clean = decoded.trim().replace(/^@+/, "");
+      if (clean) return { type: "profile", username: clean };
+    }
+
+    const queryUser = (params.get("u") || params.get("username") || "").trim().replace(/^@+/, "");
+    if (queryUser) return { type: "profile", username: queryUser };
+
+    // /download-apk or ?download=apk
+    if (/^\/download-apk$/i.test(pathname) || (params.get("download") || "").toLowerCase() === "apk") {
+      return { type: "download-apk" };
+    }
+
+    // /admin-apk or ?admin=apk
+    if (/^\/admin-apk$/i.test(pathname) || (params.get("admin") || "").toLowerCase() === "apk") {
+      return { type: "admin-apk" };
+    }
+
+    return { type: "web" };
+  }
+
+  async function openProfilePreview(rawUsername) {
+    clearQrTimers();
+    const cleanUsername = String(rawUsername || "").trim().replace(/^@+/, "");
+    showScreen("profile");
+    profileLoadingEl.classList.remove("hidden");
+    profileContentEl.classList.add("hidden");
+    profileNotFoundEl.classList.add("hidden");
+    document.title = cleanUsername ? `@${cleanUsername} — UChat` : "Profile Preview — UChat";
+
+    const [profileResult] = await Promise.allSettled([
+      rpc("uchat_public_profile_preview", { p_username: cleanUsername }, false),
+      loadLatestApkRelease()
+    ]);
+
+    const profile = profileResult.status === "fulfilled" ? profileResult.value : null;
+    profileLoadingEl.classList.add("hidden");
+
+    if (!profile || !profile.username) {
+      profileNotFoundTitleEl.textContent = cleanUsername ? `@${cleanUsername} not found` : "Profile not found";
+      profileNotFoundDescEl.textContent =
+        "This UChat profile link may be incorrect or the account is unavailable. You can still download UChat for Android below.";
+      profileNotFoundEl.classList.remove("hidden");
+      document.title = "Profile Not Found — UChat";
+      return;
+    }
+
+    const displayName = String(profile.display_name || profile.username || "UChat User").trim();
+    const handle = String(profile.username || cleanUsername).trim().replace(/^@+/, "");
+    const handleLower = String(profile.username_lower || handle).trim().toLowerCase();
+    const isService = Boolean(profile.is_service_account);
+    const verified = Boolean(profile.is_admin || profile.is_affiliate || isService);
+
+    renderAvatar(profilePreviewAvatarEl, {
+      name: displayName,
+      avatarUrl: profile.avatar_url || "",
+      isService
+    });
+    renderNameWithBadge(profilePreviewNameEl, displayName, verified);
+    profilePreviewUsernameEl.textContent = `@${handle}`;
+
+    const aboutText = String(profile.about || "").trim();
+    if (aboutText) {
+      profilePreviewAboutEl.textContent = aboutText;
+      profilePreviewAboutEl.classList.remove("hidden");
+    } else {
+      profilePreviewAboutEl.textContent = "";
+      profilePreviewAboutEl.classList.add("hidden");
+    }
+
+    const joinedStr = formatJoinDate(profile.joined_at);
+    profilePreviewJoinedEl.textContent = joinedStr ? `Joined ${joinedStr}` : "Joined UChat";
+
+    profileOpenAppBtn.href = `uchat://u/${encodeURIComponent(handleLower)}`;
+    document.title = `${displayName} (@${handle}) — UChat`;
+    profileContentEl.classList.remove("hidden");
+  }
+
+  function getActiveAdminToken() {
+    if (activeSession?.session_token) {
+      const me = profilesById.get(activeSession.user_id);
+      if (isAdminProfile(activeSession.user_id, me || { username: activeSession.username }, null)) {
+        return activeSession.session_token;
+      }
+    }
+    return adminApkSession?.session_token || "";
+  }
+
+  function resetAdminUploadFeedback() {
+    adminApkUploadErrorEl.classList.add("hidden");
+    adminApkUploadErrorEl.textContent = "";
+    adminApkUploadSuccessEl.classList.add("hidden");
+    adminApkUploadSuccessEl.textContent = "";
+    adminApkProgressWrap.classList.add("hidden");
+    adminApkProgressBar.style.width = "0%";
+    adminApkProgressText.textContent = "Uploading 0%...";
+  }
+
+  async function openAdminApkModal() {
+    if (!config.url || !config.anonKey) {
+      showScreen("setup");
+      return;
+    }
+    adminApkLoginErrorEl.classList.add("hidden");
+    resetAdminUploadFeedback();
+    adminApkModal.classList.remove("hidden");
+
+    const hasToken = Boolean(getActiveAdminToken());
+    adminApkLoginForm.classList.toggle("hidden", hasToken);
+    adminApkPanel.classList.toggle("hidden", !hasToken);
+
+    await loadLatestApkRelease();
+    if (!hasToken && adminApkUsernameInput) {
+      adminApkUsernameInput.focus();
+    }
+  }
+
+  function closeAdminApkModal() {
+    if (apkUploadInProgress) return;
+    adminApkModal.classList.add("hidden");
+  }
+
+  function uploadApkBinaryToStorage(file, token, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const uploadEndpoint = `${config.url}/storage/v1/object/uchat-media/${APK_STORAGE_PATH}`;
+      xhr.open("POST", uploadEndpoint, true);
+      xhr.setRequestHeader("apikey", config.anonKey);
+      xhr.setRequestHeader("Authorization", `Bearer ${config.anonKey}`);
+      xhr.setRequestHeader("x-uchat-token", token);
+      xhr.setRequestHeader("x-upsert", "true");
+      xhr.setRequestHeader("cache-control", "60");
+      xhr.setRequestHeader("Content-Type", "application/vnd.android.package-archive");
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && typeof onProgress === "function") {
+          onProgress(evt.loaded, evt.total);
+        }
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else {
+          let errMsg = `Storage upload failed (${xhr.status})`;
+          try {
+            const parsed = JSON.parse(xhr.responseText || "{}");
+            errMsg = parsed.message || parsed.error || errMsg;
+          } catch (_) {}
+          reject(new Error(errMsg));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error("Network error while uploading APK. Check your connection and Supabase Storage limits."));
+      };
+
+      xhr.send(file);
+    });
   }
 
   function clearQrTimers() {
@@ -883,6 +1251,10 @@
     const meVerified = hasVerifiedBadge(activeSession.user_id, me || { username }, null);
     renderNameWithBadge(meNameEl, displayName, meVerified);
     meUsernameEl.textContent = username ? `@${username.replace(/^@+/, "")}` : "";
+    if (workspaceAdminApkBtn) {
+      const isMeAdmin = isAdminProfile(activeSession.user_id, me || { username }, null);
+      workspaceAdminApkBtn.classList.toggle("hidden", !isMeAdmin);
+    }
   }
 
   function updateActiveChatHeader() {
@@ -1461,6 +1833,33 @@
     }
   });
 
+  async function bootFromRoute() {
+    const route = parseAppRoute();
+    if (route.type === "profile") {
+      await openProfilePreview(route.username);
+      return;
+    }
+
+    if (route.type === "download-apk") {
+      startQrSession();
+      const release = await loadLatestApkRelease();
+      const dlUrl = buildApkDownloadUrl(release);
+      if (dlUrl) {
+        window.location.href = dlUrl;
+      } else {
+        qrErrorEl.textContent = "No Android APK has been uploaded yet. Please check back shortly.";
+        qrErrorEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    startQrSession();
+    loadLatestApkRelease();
+    if (route.type === "admin-apk") {
+      openAdminApkModal();
+    }
+  }
+
   setupForm.addEventListener("submit", (e) => {
     e.preventDefault();
     setupError.classList.add("hidden");
@@ -1472,8 +1871,214 @@
       return;
     }
     config = { url: cleanUrl, anonKey: cleanKey };
-    startQrSession();
+    bootFromRoute();
   });
+
+  [profileDownloadApkBtn, profileNfDownloadApkBtn, qrDownloadApkBtn, adminTestDownloadBtn].forEach((btn) => {
+    if (!btn) return;
+    btn.addEventListener("click", (e) => {
+      if (btn.classList.contains("is-disabled") || !buildApkDownloadUrl(latestApkRelease)) {
+        e.preventDefault();
+        const msg = "Latest Android APK has not been uploaded by admin yet.";
+        if (btn === profileDownloadApkBtn && profileApkMetaEl) profileApkMetaEl.textContent = msg;
+        if (btn === profileNfDownloadApkBtn && profileNfApkMetaEl) profileNfApkMetaEl.textContent = msg;
+        if (btn === qrDownloadApkBtn && qrApkMetaEl) qrApkMetaEl.textContent = msg;
+      }
+    });
+  });
+
+  if (profileGoWebBtn) {
+    profileGoWebBtn.addEventListener("click", () => {
+      try {
+        window.history.replaceState({}, "", "/");
+      } catch (_) {}
+      document.title = "UChat — Private Messaging & Calls";
+      startQrSession();
+      loadLatestApkRelease();
+    });
+  }
+
+  if (openAdminApkBtn) {
+    openAdminApkBtn.addEventListener("click", openAdminApkModal);
+  }
+  if (workspaceAdminApkBtn) {
+    workspaceAdminApkBtn.addEventListener("click", openAdminApkModal);
+  }
+  if (closeAdminApkBtn) {
+    closeAdminApkBtn.addEventListener("click", closeAdminApkModal);
+  }
+  if (adminApkModal) {
+    adminApkModal.addEventListener("click", (e) => {
+      if (e.target === adminApkModal) closeAdminApkModal();
+    });
+  }
+
+  if (adminApkLoginForm) {
+    adminApkLoginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      adminApkLoginErrorEl.classList.add("hidden");
+      const username = adminApkUsernameInput.value.trim().replace(/^@+/, "");
+      const password = adminApkPasswordInput.value;
+      if (!username || !password) {
+        adminApkLoginErrorEl.textContent = "Please enter your admin username and password.";
+        adminApkLoginErrorEl.classList.remove("hidden");
+        return;
+      }
+
+      adminApkLoginBtn.disabled = true;
+      adminApkLoginBtn.textContent = "Verifying...";
+      try {
+        const signedIn = await rpc("uchat_signin", {
+          p_username: username,
+          p_password: password
+        }, false);
+        if (!signedIn?.session_token) {
+          throw new Error("Sign in failed. Please try again.");
+        }
+
+        const profileCheck = await rpc("uchat_public_profile_preview", {
+          p_username: signedIn.username || username
+        }, false);
+        if (!profileCheck?.is_admin) {
+          try {
+            await rpc("uchat_signout", {}, false, signedIn.session_token);
+          } catch (_) {}
+          throw new Error("Only UChat admin accounts can upload APK releases.");
+        }
+
+        adminApkSession = signedIn;
+        adminApkPasswordInput.value = "";
+        adminApkLoginForm.classList.add("hidden");
+        adminApkPanel.classList.remove("hidden");
+        await loadLatestApkRelease();
+      } catch (err) {
+        adminApkLoginErrorEl.textContent = err.message || "Admin sign-in failed.";
+        adminApkLoginErrorEl.classList.remove("hidden");
+      } finally {
+        adminApkLoginBtn.disabled = false;
+        adminApkLoginBtn.textContent = "Sign In as Admin";
+      }
+    });
+  }
+
+  if (adminApkFileInput) {
+    adminApkFileInput.addEventListener("change", () => {
+      const file = adminApkFileInput.files?.[0];
+      if (!file) {
+        adminApkFileInfoEl.textContent = "Choose a signed UChat .apk file";
+        return;
+      }
+      adminApkFileInfoEl.textContent = `${file.name} (${formatFileSize(file.size)})`;
+      if (!adminApkVersionInput.value.trim()) {
+        const verMatch = file.name.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+        if (verMatch && verMatch[1]) {
+          adminApkVersionInput.value = verMatch[1];
+        }
+      }
+    });
+  }
+
+  if (adminCopyDirectLinkBtn) {
+    adminCopyDirectLinkBtn.addEventListener("click", async () => {
+      const directLink = `${window.location.origin}/download-apk`;
+      const originalText = adminCopyDirectLinkBtn.textContent;
+      try {
+        await navigator.clipboard.writeText(directLink);
+        adminCopyDirectLinkBtn.textContent = "Copied!";
+      } catch (_) {
+        window.prompt("Copy direct APK download link:", directLink);
+      }
+      setTimeout(() => {
+        adminCopyDirectLinkBtn.textContent = originalText;
+      }, 1800);
+    });
+  }
+
+  if (adminApkUploadForm) {
+    adminApkUploadForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (apkUploadInProgress) return;
+      resetAdminUploadFeedback();
+
+      const token = getActiveAdminToken();
+      if (!token) {
+        adminApkPanel.classList.add("hidden");
+        adminApkLoginForm.classList.remove("hidden");
+        return;
+      }
+
+      const file = adminApkFileInput.files?.[0];
+      if (!file) {
+        adminApkUploadErrorEl.textContent = "Please select a .apk file to upload.";
+        adminApkUploadErrorEl.classList.remove("hidden");
+        return;
+      }
+      if (!file.name.toLowerCase().endsWith(".apk")) {
+        adminApkUploadErrorEl.textContent = "Please select a valid Android .apk file.";
+        adminApkUploadErrorEl.classList.remove("hidden");
+        return;
+      }
+
+      const versionName = adminApkVersionInput.value.trim();
+      const buildNumber = parseInt(adminApkBuildInput.value, 10) || 1;
+      const releaseNotes = adminApkNotesInput.value.trim();
+      if (!versionName) {
+        adminApkUploadErrorEl.textContent = "Please enter a version name (e.g., 1.15).";
+        adminApkUploadErrorEl.classList.remove("hidden");
+        return;
+      }
+
+      apkUploadInProgress = true;
+      adminApkUploadBtn.disabled = true;
+      adminApkUploadBtn.textContent = "Uploading APK...";
+      adminApkProgressWrap.classList.remove("hidden");
+      adminApkProgressBar.style.width = "2%";
+      adminApkProgressText.textContent = "Starting upload...";
+
+      try {
+        await uploadApkBinaryToStorage(file, token, (loaded, total) => {
+          const pct = Math.min(100, Math.round((loaded / Math.max(total, 1)) * 100));
+          adminApkProgressBar.style.width = `${pct}%`;
+          adminApkProgressText.textContent = `Uploading ${pct}% (${formatFileSize(loaded)} / ${formatFileSize(total)})`;
+        });
+
+        adminApkProgressBar.style.width = "100%";
+        adminApkProgressText.textContent = "Publishing release metadata...";
+
+        const publicDownloadUrl = `${config.url}/storage/v1/object/public/uchat-media/${APK_STORAGE_PATH}?v=${Date.now()}`;
+        const published = await rpc(
+          "uchat_admin_publish_apk_release",
+          {
+            p_version_name: versionName,
+            p_build_number: buildNumber,
+            p_file_name: file.name,
+            p_file_size_bytes: file.size,
+            p_download_url: publicDownloadUrl,
+            p_storage_path: APK_STORAGE_PATH,
+            p_release_notes: releaseNotes
+          },
+          false,
+          token
+        );
+
+        applyLatestApkToButtons(published);
+        adminApkFileInput.value = "";
+        adminApkFileInfoEl.textContent = "Choose a signed UChat .apk file";
+        adminApkProgressText.textContent = "Upload complete!";
+        adminApkUploadSuccessEl.textContent =
+          `Published UChat v${versionName} (Build ${buildNumber})! All Download UChat buttons & /download-apk now serve this APK.`;
+        adminApkUploadSuccessEl.classList.remove("hidden");
+      } catch (err) {
+        adminApkProgressWrap.classList.add("hidden");
+        adminApkUploadErrorEl.textContent = err.message || "Failed to upload APK.";
+        adminApkUploadErrorEl.classList.remove("hidden");
+      } finally {
+        apkUploadInProgress = false;
+        adminApkUploadBtn.disabled = false;
+        adminApkUploadBtn.textContent = "Upload & Publish Latest APK";
+      }
+    });
+  }
 
   refreshQrBtn.addEventListener("click", startQrSession);
   changeServerBtn.addEventListener("click", () => {
@@ -1496,7 +2101,7 @@
 
   // Boot
   if (config.url && config.anonKey) {
-    startQrSession();
+    bootFromRoute();
   } else {
     showScreen("setup");
   }

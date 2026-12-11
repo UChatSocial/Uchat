@@ -13,5 +13,11 @@ A standalone static web client for **UChat** that pairs with your UChat Android 
    - *(Or deploy directly without `config.js` and enter them on the first-run setup screen.)*
 
 3. **Deploy `uchat-web/`**
-   - **Vercel / Netlify / Cloudflare Pages:** Upload or connect the `uchat-web/` folder as a static site (no build step required; HTTPS is provisioned automatically).
+   - **Cloudflare Pages (`uchatsocial.pages.dev`) / Netlify / Vercel:** Upload or connect the `uchat-web/` folder as a static site (no build step required; `_redirects` is included for `/u/<username>`, `/download-apk`, and `/admin-apk`).
    - Open your deployed URL on your computer, then on your Android phone open **UChat → Settings → Linked Devices → Link a Device (Scan QR)** and scan the QR code (or type the 8-character code).
+
+## Public Profile Preview & Admin APK Releases
+
+- **Shared Profile Links:** Opening `https://uchatsocial.pages.dev/u/<username>` shows the user's profile picture, display name (with verified badge if applicable), `@username`, bio, date of joining, an **Open in UChat App** button, and a **Download UChat** button.
+- **Direct APK Download Link:** `https://uchatsocial.pages.dev/download-apk` immediately downloads the latest uploaded Android APK (useful for users and payment gateway verification).
+- **Admin APK Upload:** Click **Admin APK Upload** on the home page (or open `https://uchatsocial.pages.dev/admin-apk`), sign in with your UChat admin account (`@uchat`), and upload the signed `.apk` file. Every **Download UChat** button and `/download-apk` updates automatically.
