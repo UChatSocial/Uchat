@@ -864,7 +864,7 @@ private fun AuthenticatedUChatApp(
     val activeCall = remember(allCalls) { allCalls.firstOrNull { it.activeCall() && !it.isStaleRinging() } }
     var lastNotifiedCallId by remember { mutableStateOf<String?>(null) }
     var isCallMinimized by remember(activeCall?.id) { mutableStateOf(false) }
-    var ongoingCallElapsedSec by remember(activeCall?.id) { mutableLongStateOf(0L) }
+    val ongoingCallElapsedSecFlow = remember(activeCall?.id) { MutableStateFlow(0L) }
     var ongoingCallConnected by remember(activeCall?.id) { mutableStateOf(false) }
     var ongoingCallIncomingRinging by remember(activeCall?.id) { mutableStateOf(false) }
     var ongoingCallConnectedAtMs by remember(activeCall?.id) { mutableLongStateOf(0L) }
@@ -877,7 +877,7 @@ private fun AuthenticatedUChatApp(
 
     LaunchedEffect(activeCall?.id, ongoingCallConnected) {
         if (activeCall != null && ongoingCallConnected && ongoingCallConnectedAtMs == 0L) {
-            ongoingCallConnectedAtMs = System.currentTimeMillis() - (ongoingCallElapsedSec * 1000L)
+            ongoingCallConnectedAtMs = System.currentTimeMillis() - (ongoingCallElapsedSecFlow.value * 1000L)
         }
     }
 
@@ -1046,13 +1046,13 @@ private fun AuthenticatedUChatApp(
                                         peerName = liveCallPeerName.ifBlank { runningCall.peerName(currentUserId) },
                                         isVideo = runningCall.callType.equals("video", ignoreCase = true),
                                         isConnected = ongoingCallConnected || runningCall.status == "connected",
-                                        elapsedSec = ongoingCallElapsedSec,
+                                        elapsedSecFlow = ongoingCallElapsedSecFlow,
                                         onReturnToCall = { isCallMinimized = false },
                                         onEndCall = {
                                             NotificationHelper.cancelCallNotification(context, runningCall.id)
                                             NotificationHelper.cancelOngoingCallNotification(context)
                                             val terminal = if (runningCall.status == "ringing") "cancelled" else "ended"
-                                            viewModel.finishCall(runningCall.id, terminal, ongoingCallElapsedSec)
+                                            viewModel.finishCall(runningCall.id, terminal, ongoingCallElapsedSecFlow.value)
                                         }
                                     )
                                 }
@@ -1464,9 +1464,9 @@ private fun AuthenticatedUChatApp(
                 minimized = isCallMinimized,
                 onMinimize = { isCallMinimized = true },
                 onCallStatusSnapshot = { sec, connected, incomingRinging ->
-                    ongoingCallElapsedSec = sec
-                    ongoingCallConnected = connected
-                    ongoingCallIncomingRinging = incomingRinging
+                    ongoingCallElapsedSecFlow.value = sec
+                    if (ongoingCallConnected != connected) ongoingCallConnected = connected
+                    if (ongoingCallIncomingRinging != incomingRinging) ongoingCallIncomingRinging = incomingRinging
                 },
                 onPublishOffer = { offerSdp ->
                     viewModel.publishSdpOffer(activeCall.id, offerSdp)
@@ -1512,10 +1512,11 @@ private fun MinimizedCallGreenTopBar(
     peerName: String,
     isVideo: Boolean,
     isConnected: Boolean,
-    elapsedSec: Long,
+    elapsedSecFlow: StateFlow<Long>,
     onReturnToCall: () -> Unit,
     onEndCall: () -> Unit
 ) {
+    val elapsedSec by elapsedSecFlow.collectAsStateWithLifecycle()
     val mins = elapsedSec / 60L
     val secs = elapsedSec % 60L
     val timerText = if (isConnected) {

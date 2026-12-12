@@ -422,7 +422,8 @@ fun EmptyStateCard(
  */
 private class WebRtcTextureViewRenderer(
     context: Context,
-    rendererName: String
+    rendererName: String,
+    clipRoundedCorners: Boolean = false
 ) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
 
     private val eglRenderer = EglRenderer(rendererName)
@@ -436,10 +437,23 @@ private class WebRtcTextureViewRenderer(
     @Volatile
     private var released = false
     @Volatile
+    private var lastMirror: Boolean? = null
+    @Volatile
     private var onFirstFrameCallback: (() -> Unit)? = null
 
     init {
-        isOpaque = false
+        // Keep TextureView opaque so Android HWUI composites video frames on the fast opaque
+        // hardware layer without re-blending or flickering whenever overlay text updates.
+        isOpaque = true
+        if (clipRoundedCorners) {
+            val radiusPx = 20f * context.resources.displayMetrics.density
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                }
+            }
+            clipToOutline = true
+        }
     }
 
     fun init(eglBaseContext: EglBase.Context, onFirstFrame: () -> Unit) {
@@ -449,6 +463,7 @@ private class WebRtcTextureViewRenderer(
         runCatching {
             eglRenderer.init(eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
             eglRenderer.disableFpsReduction()
+            eglRenderer.clearImage(0.03f, 0.08f, 0.05f, 1.0f)
         }
         surfaceTextureListener = this
         val existingSurface = surfaceTexture
@@ -466,6 +481,8 @@ private class WebRtcTextureViewRenderer(
     }
 
     fun setMirror(mirror: Boolean) {
+        if (lastMirror == mirror) return
+        lastMirror = mirror
         if (!released && initialized) {
             runCatching { eglRenderer.setMirror(mirror) }
         }
@@ -588,7 +605,11 @@ fun WebRtcVideoRenderer(
 
         AndroidView(
             factory = { ctx ->
-                WebRtcTextureViewRenderer(ctx, "UChatVideo_$rendererKey").apply {
+                WebRtcTextureViewRenderer(
+                    context = ctx,
+                    rendererName = "UChatVideo_$rendererKey",
+                    clipRoundedCorners = zOrderMediaOverlay
+                ).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT

@@ -43,16 +43,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 private const val WEBRTC_TAG = "WebRtcEngine"
-private const val TARGET_CAPTURE_WIDTH = 640
-private const val TARGET_CAPTURE_HEIGHT = 480
-private const val TARGET_LANDSCAPE_480P_WIDTH = 854
-private const val TARGET_480P_HEIGHT = 480
+private const val TARGET_CAPTURE_WIDTH = 1280
+private const val TARGET_CAPTURE_HEIGHT = 720
+private const val TARGET_LANDSCAPE_720P_WIDTH = 1280
+private const val TARGET_720P_HEIGHT = 720
 private const val TARGET_MIN_FPS = 24
 private const val TARGET_MAX_FPS = 30
 private const val FIRST_FRAME_WATCHDOG_MS = 2_400L
-private const val VIDEO_MIN_BITRATE_BPS = 150_000
-private const val VIDEO_START_BITRATE_KBPS = 450
-private const val VIDEO_MAX_BITRATE_BPS = 900_000
+private const val VIDEO_MIN_BITRATE_BPS = 450_000
+private const val VIDEO_START_BITRATE_KBPS = 1_500
+private const val VIDEO_MAX_BITRATE_BPS = 2_500_000
 private const val AUDIO_MIN_BITRATE_BPS = 12_000
 private const val AUDIO_MAX_BITRATE_BPS = 32_000
 
@@ -264,9 +264,10 @@ class WebRtcCallEngine(
                 val params = sender.parameters
                 if (params.encodings.isNullOrEmpty()) return@forEach
                 if (track.kind() == "video") {
-                    // Enable WebRTC adaptive bitrate + balanced resolution/FPS adaptation for 480p @ 24-30 FPS
-                    params.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+                    // Maintain crisp 720p HD resolution (no blurry downscaling) with smooth 1.5–2.5 Mbps bitrate
+                    params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
                     params.encodings.forEach { enc ->
+                        enc.scaleResolutionDownBy = 1.0
                         enc.minBitrateBps = VIDEO_MIN_BITRATE_BPS
                         enc.maxBitrateBps = VIDEO_MAX_BITRATE_BPS
                         enc.maxFramerate = TARGET_MAX_FPS
@@ -481,14 +482,14 @@ class WebRtcCallEngine(
 
         if (isVideoCall) {
             val vSource = factory.createVideoSource(false).apply {
-                // Enforce default 480p output (854x480 landscape / 480x854 portrait) capped at 30 FPS
-                // while allowing WebRTC's adaptive controller to scale cleanly under bandwidth changes.
+                // Output full native 16:9 HD 720p (1280x720 landscape / 720x1280 portrait) at 30 FPS
+                // matching our 1280x720 sensor capture so WebRTC never crops or downscales video.
                 runCatching {
                     adaptOutputFormat(
-                        TARGET_LANDSCAPE_480P_WIDTH,
-                        TARGET_480P_HEIGHT,
-                        TARGET_480P_HEIGHT,
-                        TARGET_LANDSCAPE_480P_WIDTH,
+                        TARGET_LANDSCAPE_720P_WIDTH,
+                        TARGET_720P_HEIGHT,
+                        TARGET_720P_HEIGHT,
+                        TARGET_LANDSCAPE_720P_WIDTH,
                         TARGET_MAX_FPS
                     )
                 }
@@ -695,20 +696,25 @@ class WebRtcCallEngine(
             val maxFps = (fmt.framerate.max / 1000).coerceAtLeast(15)
             val shortEdge = minOf(fmt.width, fmt.height)
             val longEdge = maxOf(fmt.width, fmt.height)
-            val shortEdgePenalty = abs(shortEdge - TARGET_480P_HEIGHT) * 3
+            // Strongly prefer native 16:9 HD 720p (1280x720) @ 30fps; penalize blurry <720p or overly heavy >1080p
+            val shortEdgePenalty = abs(shortEdge - TARGET_720P_HEIGHT) * 3
             val longEdgePenalty = abs(longEdge - TARGET_CAPTURE_WIDTH)
+            val lowResPenalty = if (shortEdge < TARGET_720P_HEIGHT) 900 else 0
+            val aspectRatio = longEdge.toFloat() / shortEdge.coerceAtLeast(1).toFloat()
+            val aspectPenalty = (abs(aspectRatio - (16f / 9f)) * 450f).toInt()
             val fpsPenalty = if (maxFps in TARGET_MIN_FPS..TARGET_MAX_FPS) {
                 0
             } else if (maxFps > TARGET_MAX_FPS) {
                 10
             } else {
-                600
+                800
             }
-            shortEdgePenalty + longEdgePenalty + fpsPenalty
+            shortEdgePenalty + longEdgePenalty + lowResPenalty + aspectPenalty + fpsPenalty
         } ?: return Triple(TARGET_CAPTURE_WIDTH, TARGET_CAPTURE_HEIGHT, TARGET_MAX_FPS)
 
         val rawMaxFps = (best.framerate.max / 1000).coerceAtLeast(TARGET_MIN_FPS)
         val chosenFps = rawMaxFps.coerceIn(TARGET_MIN_FPS, TARGET_MAX_FPS)
+        Log.d(WEBRTC_TAG, "Selected camera format: ${best.width}x${best.height}@${chosenFps}fps for $deviceName")
         return Triple(best.width, best.height, chosenFps)
     }
 
@@ -885,8 +891,22 @@ class WebRtcCallEngine(
             }
         }
 
-        // 2. Enable adaptive video bitrate hints for 480p (150–900 kbps, 450 kbps initial) on VP8/VP9/H264
+        // 2. Enable crisp HD 720p adaptive video bitrate hints (450–2500 kbps, 1500 kbps initial) on VP8/VP9/H264
         if (isVideoCall) {
+            val mVideoIdx = lines.indexOfFirst { it.startsWith("m=video ") }
+            if (mVideoIdx >= 0) {
+                val nextMediaIdx = lines.drop(mVideoIdx + 1).indexOfFirst { it.startsWith("m=") }
+                    .let { if (it < 0) lines.size else mVideoIdx + 1 + it }
+                val existingBIdx = (mVideoIdx + 1 until nextMediaIdx).firstOrNull { lines[it].startsWith("b=AS:") }
+                val targetBandLine = "b=AS:${VIDEO_MAX_BITRATE_BPS / 1000}"
+                if (existingBIdx != null) {
+                    lines[existingBIdx] = targetBandLine
+                } else {
+                    val cLineIdx = (mVideoIdx + 1 until nextMediaIdx).firstOrNull { lines[it].startsWith("c=") }
+                    lines.add((cLineIdx ?: mVideoIdx) + 1, targetBandLine)
+                }
+            }
+
             val videoPayloads = lines.mapNotNull { line ->
                 if (line.startsWith("a=rtpmap:") &&
                     (line.contains("VP8/90000", ignoreCase = true) ||
@@ -989,6 +1009,7 @@ class WebRtcCallEngine(
                 if (released) return
                 drainPendingRemoteCandidates()
                 refreshRemoteVideoTrackFromTransceivers()
+                tuneSenderBitrates()
             }
         }, answerDesc)
     }

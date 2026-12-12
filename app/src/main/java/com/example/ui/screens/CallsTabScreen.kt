@@ -118,6 +118,8 @@ import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,7 +586,7 @@ fun ActiveCallOverlay(
     val latestSpeakerOn by rememberUpdatedState(speakerOn)
     var cameraOn by remember(call.id) { mutableStateOf(isVideo) }
     var controlsVisible by remember(call.id) { mutableStateOf(true) }
-    var elapsedSec by remember(call.id) { mutableLongStateOf(0L) }
+    val elapsedSecFlow = remember(call.id) { MutableStateFlow(0L) }
     var calleeAccepted by remember(call.id) {
         mutableStateOf(isOutgoing || call.status != "ringing" || autoAcceptIncoming)
     }
@@ -878,6 +880,12 @@ fun ActiveCallOverlay(
         }
     }
 
+    // Report initial/state transitions upward without recomposing ActiveCallOverlay every second
+    val latestOnCallStatusSnapshot by rememberUpdatedState(onCallStatusSnapshot)
+    LaunchedEffect(call.id, isLiveConnected, isIncomingRinging) {
+        latestOnCallStatusSnapshot(elapsedSecFlow.value, isLiveConnected, isIncomingRinging)
+    }
+
     // Re-apply speaker/earpiece route right after WebRTC audio track connects & count live call duration
     LaunchedEffect(call.id, isLiveConnected) {
         if (isLiveConnected) {
@@ -887,7 +895,9 @@ fun ActiveCallOverlay(
             CallAudioController.setSpeakerphoneOn(context, latestSpeakerOn)
             while (true) {
                 delay(1000L)
-                elapsedSec += 1L
+                val next = elapsedSecFlow.value + 1L
+                elapsedSecFlow.value = next
+                latestOnCallStatusSnapshot(next, true, false)
             }
         }
     }
@@ -904,11 +914,6 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Report live call status & elapsed timer upward for the green top call bar & ongoing call notification
-    LaunchedEffect(call.id, elapsedSec, isLiveConnected, isIncomingRinging) {
-        onCallStatusSnapshot(elapsedSec, isLiveConnected, isIncomingRinging)
-    }
-
     // Pressing Back during a running call minimizes it to the green top call timer bar (like WhatsApp)
     BackHandler(enabled = !minimized) {
         onMinimize()
@@ -917,9 +922,8 @@ fun ActiveCallOverlay(
     // When minimized, keep all WebRTC engine/audio/timer effects alive while hiding full-screen UI
     if (minimized) return
 
-    val statusLabel = when {
+    val staticStatusLabel = when {
         !hasAudioPermission && permissionsChecked -> "Microphone permission required"
-        isLiveConnected -> formatDurationSec(elapsedSec)
         iceNotice != null -> iceNotice!!
         call.status == "ringing" && isOutgoing -> "Ringing..."
         isIncomingRinging -> if (isVideo) "Incoming video call" else "Incoming voice call"
@@ -951,10 +955,24 @@ fun ActiveCallOverlay(
     ) {
         // 1. Full-screen remote video (when connected) or instant full-screen local camera preview (outgoing & incoming ringing)
         if (showRemoteFullScreen && rtcEngine != null && remoteVideoTrack != null) {
+            WebRtcVideoRenderer(
+                videoTrack = remoteVideoTrack,
+                eglBaseContext = rtcEngine.eglBase.eglBaseContext,
+                mirror = false,
+                zOrderMediaOverlay = false,
+                rendererKey = "remote_full_${call.id}",
+                modifier = Modifier.fillMaxSize()
+            )
             if (!rtcState.remoteFirstFrameReady) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
+                            )
+                        )
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         UserAvatar(
@@ -971,14 +989,6 @@ fun ActiveCallOverlay(
                     }
                 }
             }
-            WebRtcVideoRenderer(
-                videoTrack = remoteVideoTrack,
-                eglBaseContext = rtcEngine.eglBase.eglBaseContext,
-                mirror = false,
-                zOrderMediaOverlay = false,
-                rendererKey = "remote_full_${call.id}",
-                modifier = Modifier.fillMaxSize()
-            )
         } else if (showLocalFullScreenPreview && rtcEngine != null && localVideoTrack != null) {
             WebRtcVideoRenderer(
                 videoTrack = localVideoTrack,
@@ -1148,10 +1158,12 @@ fun ActiveCallOverlay(
                             isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
                             else -> ""
                         }
-                        Text(
-                            text = "$routePrefix$statusLabel$transportSuffix",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
+                        CallStatusPillText(
+                            isLiveConnected = isLiveConnected,
+                            elapsedSecFlow = elapsedSecFlow,
+                            staticStatusLabel = staticStatusLabel,
+                            routePrefix = routePrefix,
+                            transportSuffix = transportSuffix
                         )
                     }
                 }
@@ -1322,7 +1334,7 @@ fun ActiveCallOverlay(
                             onClick = {
                                 rtcEngine?.release()
                                 CallAudioController.resetAudioRouting(context)
-                                onEnd(elapsedSec)
+                                onEnd(elapsedSecFlow.value)
                             },
                             testTag = "call_end_button"
                         )
@@ -1331,6 +1343,23 @@ fun ActiveCallOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun CallStatusPillText(
+    isLiveConnected: Boolean,
+    elapsedSecFlow: StateFlow<Long>,
+    staticStatusLabel: String,
+    routePrefix: String,
+    transportSuffix: String
+) {
+    val elapsedSec by elapsedSecFlow.collectAsStateWithLifecycle()
+    val label = if (isLiveConnected) formatDurationSec(elapsedSec) else staticStatusLabel
+    Text(
+        text = "$routePrefix$label$transportSuffix",
+        style = MaterialTheme.typography.labelLarge,
+        color = Color.White
+    )
 }
 
 @Composable
