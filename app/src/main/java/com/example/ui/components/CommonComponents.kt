@@ -54,10 +54,6 @@ import com.example.data.model.AppTimestamp
 import com.example.data.model.UserProfile
 import com.example.media.MediaUtils
 import com.example.ui.theme.LocalUChatColors
-import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
-import org.webrtc.VideoTrack
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -397,101 +393,6 @@ fun EmptyStateCard(
             action()
         }
     }
-}
-
-@Composable
-fun WebRtcVideoRenderer(
-    videoTrack: VideoTrack?,
-    eglBaseContext: EglBase.Context,
-    mirror: Boolean,
-    zOrderMediaOverlay: Boolean = false,
-    onFirstFrameRendered: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val latestOnFirstFrame = androidx.compose.runtime.rememberUpdatedState(onFirstFrameRendered)
-    val attachedTrackHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<VideoTrack>(1) }
-    val rendererHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<SurfaceViewRenderer>(1) }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-
-    DisposableEffect(eglBaseContext, zOrderMediaOverlay) {
-        onDispose {
-            val view = rendererHolder[0]
-            val prevTrack = attachedTrackHolder[0]
-            if (view != null && prevTrack != null) {
-                runCatching { prevTrack.removeSink(view) }
-            }
-            attachedTrackHolder[0] = null
-            if (view != null) {
-                runCatching { view.clearImage() }
-                runCatching { view.release() }
-            }
-            rendererHolder[0] = null
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setZOrderMediaOverlay(zOrderMediaOverlay)
-                if (zOrderMediaOverlay) {
-                    val radiusPx = (18f * ctx.resources.displayMetrics.density)
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                        }
-                    }
-                    clipToOutline = true
-                }
-                init(
-                    eglBaseContext,
-                    object : RendererCommon.RendererEvents {
-                        override fun onFirstFrameRendered() {
-                            mainHandler.post {
-                                latestOnFirstFrame.value?.invoke()
-                            }
-                        }
-
-                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
-                    }
-                )
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                rendererHolder[0] = this
-                if (videoTrack != null) {
-                    runCatching {
-                        videoTrack.setEnabled(true)
-                        videoTrack.addSink(this)
-                        attachedTrackHolder[0] = videoTrack
-                    }
-                }
-            }
-        },
-        update = { view ->
-            view.setMirror(mirror)
-            val currentAttached = attachedTrackHolder[0]
-            if (currentAttached !== videoTrack) {
-                if (currentAttached != null) {
-                    runCatching { currentAttached.removeSink(view) }
-                }
-                runCatching { view.clearImage() }
-                if (videoTrack != null) {
-                    runCatching {
-                        videoTrack.setEnabled(true)
-                        videoTrack.addSink(view)
-                        attachedTrackHolder[0] = videoTrack
-                    }
-                } else {
-                    attachedTrackHolder[0] = null
-                }
-            }
-        },
-        modifier = modifier
-    )
 }
 
 private val URL_REGEX = Regex("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)")

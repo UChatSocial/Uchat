@@ -68,7 +68,6 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -429,7 +428,7 @@ fun ChatContactInfoScreen(
 
                     Spacer(Modifier.height(16.dp))
 
-                    // 4 Quick Action Glass Tiles: Message, Mute, Call, Video
+                    // Quick Action Glass Tiles: Message, Mute, Call
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -455,23 +454,12 @@ fun ChatContactInfoScreen(
                                 icon = Icons.Filled.Call,
                                 label = "Call",
                                 onClick = {
-                                    viewModel.initiateCall(peerProfile, "audio")
+                                    viewModel.initiateCall(peerProfile)
                                     onDismiss()
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("contact_action_call")
-                            )
-                            HeroActionTile(
-                                icon = Icons.Filled.Videocam,
-                                label = "Video",
-                                onClick = {
-                                    viewModel.initiateCall(peerProfile, "video")
-                                    onDismiss()
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("contact_action_video")
                             )
                         }
                     }

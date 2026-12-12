@@ -16,6 +16,6 @@
     <string name="no_channels_title">Explore Channels</string>
     <string name="no_channels_body">Create a broadcast channel or follow public channels for real-time updates.</string>
     <string name="no_calls_title">No recent calls</string>
-    <string name="no_calls_body">Start an audio or video call from any chat or tap the call button below.</string>
+    <string name="no_calls_body">Start a voice call from any chat or tap the call button below.</string>
     <string name="sign_out">Sign out</string>
 </resources>

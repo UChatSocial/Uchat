@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.CallRecord
 import com.example.service.UChatRealtimeService
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.absoluteValue
@@ -125,7 +126,7 @@ object NotificationHelper {
             "Incoming Calls",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Full-screen and top status bar banner alerts for incoming voice and video calls"
+            description = "Full-screen and top status bar banner alerts for incoming voice calls"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -468,14 +469,12 @@ object NotificationHelper {
         callId: String,
         callerName: String,
         callerUsername: String,
-        callType: String,
         soundEnabled: Boolean = true
     ) {
         ensureChannels(context)
 
         val notifId = callNotificationId(callId)
-        val isVideo = callType.equals("video", ignoreCase = true)
-        val label = if (isVideo) "Incoming video call" else "Incoming voice call"
+        val label = "Incoming voice call"
         val displayCaller = callerName.ifBlank {
             callerUsername.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "UChat User"
         }
@@ -529,7 +528,7 @@ object NotificationHelper {
             callerPerson,
             declinePi,
             acceptPi
-        ).setIsVideo(isVideo)
+        ).setIsVideo(false)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_stat_call)
@@ -543,7 +542,7 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(65_000L)
+            .setTimeoutAfter(CallRecord.RING_TIMEOUT_MS)
             .setContentIntent(fullScreenPi)
             .setFullScreenIntent(fullScreenPi, true)
 
@@ -564,13 +563,11 @@ object NotificationHelper {
         context: Context,
         callId: String,
         peerName: String,
-        callType: String,
         isConnected: Boolean,
         connectedSinceMs: Long
     ): Notification {
         ensureChannels(context)
 
-        val isVideo = callType.equals("video", ignoreCase = true)
         val displayPeer = peerName.ifBlank { "UChat Call" }
 
         val reopenIntent = Intent(context, MainActivity::class.java).apply {
@@ -606,14 +603,9 @@ object NotificationHelper {
             .build()
 
         val callStyle = NotificationCompat.CallStyle.forOngoingCall(peerPerson, hangupPi)
-            .setIsVideo(isVideo)
+            .setIsVideo(false)
 
-        val statusText = when {
-            isConnected && isVideo -> "Current video call"
-            isConnected -> "Current call"
-            isVideo -> "Calling video…"
-            else -> "Calling…"
-        }
+        val statusText = if (isConnected) "Current voice call" else "Calling…"
 
         val effectiveWhen = if (connectedSinceMs > 0L) connectedSinceMs else System.currentTimeMillis()
         val promotedExtras = Bundle().apply {
@@ -647,7 +639,6 @@ object NotificationHelper {
         context: Context,
         callId: String,
         peerName: String,
-        callType: String,
         isConnected: Boolean,
         connectedSinceMs: Long
     ) {
@@ -656,7 +647,6 @@ object NotificationHelper {
             context = context,
             callId = callId,
             peerName = peerName,
-            callType = callType,
             isConnected = isConnected,
             connectedSinceMs = connectedSinceMs
         )
@@ -666,7 +656,6 @@ object NotificationHelper {
             context = context,
             callId = callId,
             peerName = peerName,
-            callType = callType,
             isConnected = isConnected,
             connectedSinceMs = connectedSinceMs
         )

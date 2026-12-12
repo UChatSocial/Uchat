@@ -1368,7 +1368,7 @@ fun HelpAndLegalSubpage(
             title = { Text(strings.helpCenter) },
             text = {
                 Text(
-                    text = "UChat stores your conversations locally for fast offline access and syncs messages, voice/video calls, channels, and linked browsers securely. Tap any chat to react, share photos/PDFs/audio/documents, or swipe left in your chat list to trigger your custom swipe gesture.",
+                    text = "UChat stores your conversations locally for fast offline access and syncs messages, voice calls, channels, and linked browsers securely. Tap any chat to react, share photos/PDFs/audio/documents, or swipe left in your chat list to trigger your custom swipe gesture.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

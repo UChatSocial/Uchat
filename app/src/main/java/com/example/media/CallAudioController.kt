@@ -11,20 +11,26 @@ import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import com.example.data.model.CallRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val CALL_AUDIO_TAG = "CallAudio"
+private const val TONE_SAFETY_CAP_MS = CallRecord.RING_TIMEOUT_MS + 1_000L
 
 /**
  * Singleton call ringtone / ringback, earpiece/speaker audio routing, and hardware proximity
- * screen-off controller for UChat voice and video calls.
+ * screen-off controller for UChat voice calls.
  */
 object CallAudioController {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var ringtoneTimeoutRunnable: Runnable? = null
     private var ringtonePlayer: MediaPlayer? = null
     private var ringbackJob: Job? = null
     private var toneGenerator: ToneGenerator? = null
@@ -56,6 +62,14 @@ object CallAudioController {
                 start()
             }
             ringtonePlayer = player
+            // Safety cap: never allow incoming ringtone to loop indefinitely
+            val timeoutTask = Runnable {
+                if (activeCallIdForTone == callId) {
+                    stopAllTones()
+                }
+            }
+            ringtoneTimeoutRunnable = timeoutTask
+            mainHandler.postDelayed(timeoutTask, TONE_SAFETY_CAP_MS)
         } catch (e: Exception) {
             Log.w(CALL_AUDIO_TAG, "Custom/system ringtone fallback: ${e.message}")
             stopAllTones()
@@ -70,12 +84,17 @@ object CallAudioController {
             try {
                 val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 65)
                 toneGenerator = tg
-                while (true) {
+                val deadlineMs = System.currentTimeMillis() + TONE_SAFETY_CAP_MS
+                while (System.currentTimeMillis() < deadlineMs) {
                     tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1400)
                     delay(3400L)
                 }
             } catch (e: Exception) {
                 Log.w(CALL_AUDIO_TAG, "Ringback tone stopped: ${e.message}")
+            } finally {
+                if (activeCallIdForTone == callId) {
+                    stopAllTones()
+                }
             }
         }
     }
@@ -91,6 +110,8 @@ object CallAudioController {
 
     fun stopAllTones() {
         activeCallIdForTone = null
+        ringtoneTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        ringtoneTimeoutRunnable = null
         ringbackJob?.cancel()
         ringbackJob = null
         runCatching {

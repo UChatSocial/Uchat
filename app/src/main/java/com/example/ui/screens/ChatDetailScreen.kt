@@ -680,22 +680,12 @@ fun ChatDetailScreen(
                                 displayName = liveChatTitle
                             )
                             IconButton(
-                                onClick = { viewModel.initiateCall(callTarget, "video") },
-                                modifier = Modifier.testTag("chat_video_call_button")
-                            ) {
-                                Icon(
-                                    Icons.Filled.Videocam,
-                                    contentDescription = "Video call",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.initiateCall(callTarget, "audio") },
+                                onClick = { viewModel.initiateCall(callTarget) },
                                 modifier = Modifier.testTag("chat_audio_call_button")
                             ) {
                                 Icon(
                                     Icons.Filled.Call,
-                                    contentDescription = "Audio call",
+                                    contentDescription = "Voice call",
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
@@ -3139,7 +3129,7 @@ private fun GroupInfoBottomSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Group Calling Note: Large multi-party audio/video calls require a WebRTC SFU media server (e.g., LiveKit or mediasoup). One-to-one calls work directly in UChat.",
+                        text = "Group Calling Note: Large multi-party voice calls require a WebRTC SFU media server (e.g., LiveKit or mediasoup). One-to-one voice calls work directly in UChat.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(10.dp)

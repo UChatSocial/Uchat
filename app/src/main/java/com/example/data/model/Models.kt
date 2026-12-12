@@ -392,6 +392,20 @@ data class CallRecord(
     fun outgoing(myUid: String): Boolean = callerId == myUid
 
     fun activeCall(): Boolean = status == "ringing" || status == "connecting" || status == "connected"
+
+    fun isStaleRinging(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (status != "ringing") return false
+        val createdMs = createdAt?.epochMillis ?: return false
+        val ageMs = nowMs - createdMs
+        return ageMs > STALE_RINGING_CUTOFF_MS
+    }
+
+    companion object {
+        /** Standard voice call ringing duration (45 seconds) before disconnecting as unanswered. */
+        const val RING_TIMEOUT_MS = 45_000L
+        /** Ignore ancient leftover ringing rows from crashed sessions (> 5 minutes old). */
+        const val STALE_RINGING_CUTOFF_MS = 300_000L
+    }
 }
 
 @Keep

@@ -20,6 +20,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.data.cache.LocalChatCache
 import com.example.data.model.AppTimestamp
+import com.example.data.model.CallRecord
 import com.example.data.model.UserProfile
 import com.example.data.security.E2eeCryptoManager
 import com.example.data.supabase.SupabaseClient
@@ -65,7 +66,7 @@ object UChatAppVisibility {
 
 /**
  * Persistent remoteMessaging foreground service that keeps UChat connected over
- * Supabase Realtime so incoming voice/video calls wake even a closed screen and
+ * Supabase Realtime so incoming voice calls wake even a closed screen and
  * ongoing calls display a green status-bar call pill and chronometer card.
  */
 class UChatRealtimeService : Service() {
@@ -81,6 +82,8 @@ class UChatRealtimeService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val activeNotifiedCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val ringStartedAtElapsedMs = ConcurrentHashMap<String, Long>()
+    private val ringTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val notifiedMessageIds = LinkedHashSet<String>()
     private val convMetaCache = ConcurrentHashMap<String, ConvMeta>()
     private val mutedConvIds = ConcurrentHashMap.newKeySet<String>()
@@ -105,7 +108,6 @@ class UChatRealtimeService : Service() {
     private data class OngoingCallSpec(
         val callId: String,
         val peerName: String,
-        val callType: String,
         val isConnected: Boolean,
         val connectedSinceMs: Long
     )
@@ -142,14 +144,13 @@ class UChatRealtimeService : Service() {
             ACTION_START_ONGOING_CALL -> {
                 val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
                 val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
-                val callType = intent.getStringExtra(EXTRA_CALL_TYPE).orEmpty().ifBlank { "voice" }
                 val isConnected = intent.getBooleanExtra(EXTRA_IS_CONNECTED, false)
                 val connectedSinceMs = intent.getLongExtra(EXTRA_CONNECTED_SINCE_MS, System.currentTimeMillis())
                 if (callId.isNotBlank()) {
+                    clearRingTracking(callId)
                     val spec = OngoingCallSpec(
                         callId = callId,
                         peerName = peerName,
-                        callType = callType,
                         isConnected = isConnected,
                         connectedSinceMs = connectedSinceMs
                     )
@@ -160,7 +161,6 @@ class UChatRealtimeService : Service() {
                             context = this,
                             callId = spec.callId,
                             peerName = spec.peerName,
-                            callType = spec.callType,
                             isConnected = spec.isConnected,
                             connectedSinceMs = spec.connectedSinceMs
                         )
@@ -234,7 +234,6 @@ class UChatRealtimeService : Service() {
                 context = this,
                 callId = activeSpec.callId,
                 peerName = activeSpec.peerName,
-                callType = activeSpec.callType,
                 isConnected = activeSpec.isConnected,
                 connectedSinceMs = activeSpec.connectedSinceMs
             )
@@ -392,6 +391,38 @@ class UChatRealtimeService : Service() {
         }
     }
 
+    private fun clearRingTracking(callId: String) {
+        ringStartedAtElapsedMs.remove(callId)
+        ringTimeoutJobs.remove(callId)?.cancel()
+    }
+
+    private fun handleIncomingRingTimeout(callId: String) {
+        clearRingTracking(callId)
+        // Never disconnect a call that has already been answered/promoted to ongoing
+        if (ongoingCallState?.callId == callId) return
+        activeNotifiedCallIds.remove(callId)
+        NotificationHelper.cancelCallNotification(applicationContext, callId)
+        if (ongoingCallState == null && (UChatAppVisibility.activeCallId == null || UChatAppVisibility.activeCallId == callId)) {
+            CallAudioController.stopAllTones()
+        }
+        syncCallWakeLock()
+        serviceScope.launch {
+            runCatching {
+                val now = nowIso(System.currentTimeMillis())
+                supabase.restPatch(
+                    table = "calls",
+                    queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                    body = JSONObject().apply {
+                        put("status", "missed")
+                        put("duration_sec", 0L)
+                        put("updated_at", now)
+                    }
+                )
+                supabase.notifyLocalChange("calls")
+            }
+        }
+    }
+
     private suspend fun pollIncomingCalls(myUid: String) {
         val settings = localCache.getSettings(myUid)
         val rows = supabase.restGet(
@@ -404,6 +435,7 @@ class UChatRealtimeService : Service() {
             )
         )
         val nowMs = System.currentTimeMillis()
+        val elapsedNowMs = SystemClock.elapsedRealtime()
         val liveRingingIds = HashSet<String>()
 
         for (i in 0 until rows.length()) {
@@ -411,19 +443,46 @@ class UChatRealtimeService : Service() {
             val callId = obj.optString("id", "")
             if (callId.isBlank()) continue
             val createdMs = AppTimestamp.parseIso(obj.optString("created_at", ""))?.epochMillis ?: nowMs
-            // Tolerate device clock skew up to 5 minutes while ignoring stale rows
-            if (abs(nowMs - createdMs) > 300_000L) continue
-            liveRingingIds.add(callId)
+            // Ignore ancient stale ringing rows from crashed sessions
+            if (abs(nowMs - createdMs) > CallRecord.STALE_RINGING_CUTOFF_MS) continue
 
             val alreadyInOngoingCall = ongoingCallState?.callId == callId
-            val shouldAlert = settings?.callNotif != false && !alreadyInOngoingCall
+            if (alreadyInOngoingCall) {
+                clearRingTracking(callId)
+                liveRingingIds.add(callId)
+                continue
+            }
+
+            ringStartedAtElapsedMs.putIfAbsent(callId, elapsedNowMs)
+            val localRingAgeMs = elapsedNowMs - (ringStartedAtElapsedMs[callId] ?: elapsedNowMs)
+            val serverAgeMs = nowMs - createdMs
+            val timedOutLocally = localRingAgeMs >= CallRecord.RING_TIMEOUT_MS
+            val timedOutByServer = serverAgeMs in CallRecord.RING_TIMEOUT_MS..CallRecord.STALE_RINGING_CUTOFF_MS
+
+            if (timedOutLocally || timedOutByServer) {
+                handleIncomingRingTimeout(callId)
+                continue
+            }
+
+            liveRingingIds.add(callId)
+            val shouldAlert = settings?.callNotif != false
 
             if (shouldAlert && activeNotifiedCallIds.add(callId)) {
                 val callerName = obj.optString("caller_name", "").ifBlank { "UChat User" }
                 val callerUsername = obj.optString("caller_username", "")
-                val callType = obj.optString("call_type", "voice")
                 val soundEnabled = settings?.soundEnabled != false
                 val ringtoneUri = settings?.ringtoneUri.orEmpty()
+
+                val remainingMs = if (serverAgeMs in 0L until CallRecord.RING_TIMEOUT_MS) {
+                    (CallRecord.RING_TIMEOUT_MS - serverAgeMs).coerceAtLeast(1_000L)
+                } else {
+                    (CallRecord.RING_TIMEOUT_MS - localRingAgeMs).coerceAtLeast(1_000L)
+                }
+                val timeoutJob = serviceScope.launch {
+                    delay(remainingMs)
+                    handleIncomingRingTimeout(callId)
+                }
+                ringTimeoutJobs.put(callId, timeoutJob)?.cancel()
 
                 acquireCallWakeLock()
                 wakeScreenForIncomingCall()
@@ -434,7 +493,6 @@ class UChatRealtimeService : Service() {
                     callId = callId,
                     callerName = callerName,
                     callerUsername = callerUsername,
-                    callType = callType,
                     soundEnabled = soundEnabled
                 )
                 val uiAlreadyRingingSameCall = UChatAppVisibility.isForeground &&
@@ -450,10 +508,11 @@ class UChatRealtimeService : Service() {
             }
         }
 
-        // Cancel notifications & ringtone for calls that were answered, missed, or cancelled
+        // Cancel notifications, timers & ringtone for calls that were answered, missed, or cancelled
         val endedIds = activeNotifiedCallIds.filter { it !in liveRingingIds }
         endedIds.forEach { oldId ->
             activeNotifiedCallIds.remove(oldId)
+            clearRingTracking(oldId)
             NotificationHelper.cancelCallNotification(applicationContext, oldId)
             if (ongoingCallState == null && UChatAppVisibility.activeCallId == null) {
                 CallAudioController.stopAllTones()
@@ -773,6 +832,7 @@ class UChatRealtimeService : Service() {
 
     private fun handleDeclineFromNotification(callId: String) {
         activeNotifiedCallIds.remove(callId)
+        clearRingTracking(callId)
         NotificationHelper.cancelCallNotification(applicationContext, callId)
         CallAudioController.stopAllTones()
         syncCallWakeLock()
@@ -794,6 +854,7 @@ class UChatRealtimeService : Service() {
 
     private fun handleEndCallFromNotification(callId: String) {
         activeNotifiedCallIds.remove(callId)
+        clearRingTracking(callId)
         ongoingCallState = null
         NotificationHelper.cancelCallNotification(applicationContext, callId)
         NotificationHelper.cancelOngoingCallNotification(applicationContext)
@@ -1063,7 +1124,6 @@ class UChatRealtimeService : Service() {
         const val ACTION_INLINE_REPLY = "com.example.action.INLINE_REPLY"
 
         private const val EXTRA_PEER_NAME = "extra_ongoing_peer_name"
-        private const val EXTRA_CALL_TYPE = "extra_ongoing_call_type"
         private const val EXTRA_IS_CONNECTED = "extra_ongoing_is_connected"
         private const val EXTRA_CONNECTED_SINCE_MS = "extra_ongoing_connected_since_ms"
 
@@ -1082,7 +1142,6 @@ class UChatRealtimeService : Service() {
             context: Context,
             callId: String,
             peerName: String,
-            callType: String,
             isConnected: Boolean,
             connectedSinceMs: Long
         ) {
@@ -1091,7 +1150,6 @@ class UChatRealtimeService : Service() {
                 action = ACTION_START_ONGOING_CALL
                 putExtra(NotificationHelper.EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
-                putExtra(EXTRA_CALL_TYPE, callType)
                 putExtra(EXTRA_IS_CONNECTED, isConnected)
                 putExtra(EXTRA_CONNECTED_SINCE_MS, connectedSinceMs)
             }

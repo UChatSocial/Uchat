@@ -1741,7 +1741,7 @@ class UChatViewModel(
                 emit(emptyList())
             }
 
-    fun initiateCall(peer: UserProfile, callType: String) {
+    fun initiateCall(peer: UserProfile) {
         val me = (myProfileState.value as? UiState.Success)?.data ?: return
         if (peer.userId == currentUserId) {
             showStatus("Cannot start a call with yourself")
@@ -1749,7 +1749,7 @@ class UChatViewModel(
         }
         val livePeer = presenceByUidState.value[peer.userId] ?: peer
         if (peer.hidesPresenceAndCalls() || livePeer.hidesPresenceAndCalls()) {
-            showStatus("Voice and video calls are unavailable for this account")
+            showStatus("Voice calls are unavailable for this account")
             return
         }
         if (blockedUsersState.value.any { it.blockedUid == peer.userId }) {
@@ -1757,7 +1757,7 @@ class UChatViewModel(
             return
         }
         viewModelScope.launch {
-            callRepo.startCall(me, livePeer, callType)
+            callRepo.startCall(me, livePeer)
                 .onFailure { showStatus(it.message ?: "Unable to place call") }
         }
     }
@@ -1791,6 +1791,15 @@ class UChatViewModel(
     fun finishCall(callId: String, status: String, durationSec: Long) {
         viewModelScope.launch {
             callRepo.finishCall(callId, status, durationSec)
+        }
+    }
+
+    fun timeoutUnansweredCall(callId: String, isOutgoing: Boolean) {
+        viewModelScope.launch {
+            callRepo.markCallMissedIfRinging(callId)
+            if (isOutgoing) {
+                showStatus("No answer")
+            }
         }
     }
 

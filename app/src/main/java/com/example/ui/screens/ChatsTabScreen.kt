@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Unarchive
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -541,7 +540,7 @@ fun ChatsTabScreen(
         )
     }
 
-    // User Profile Preview Sheet (Message / Audio / Video / Add Contact / Block / Report)
+    // User Profile Preview Sheet (Message / Voice Call / Add Contact / Block / Report)
     previewUser?.let { target ->
         val liveTarget = profileByUid[target.userId] ?: target
         UserProfilePreviewSheet(
@@ -555,11 +554,7 @@ fun ChatsTabScreen(
             },
             onAudioCall = {
                 previewUser = null
-                viewModel.initiateCall(liveTarget, "audio")
-            },
-            onVideoCall = {
-                previewUser = null
-                viewModel.initiateCall(liveTarget, "video")
+                viewModel.initiateCall(liveTarget)
             },
             onAddContact = {
                 viewModel.addContact(liveTarget)
@@ -1061,7 +1056,6 @@ fun UserProfilePreviewSheet(
     onDismiss: () -> Unit,
     onStartChat: () -> Unit,
     onAudioCall: () -> Unit,
-    onVideoCall: () -> Unit,
     onAddContact: () -> Unit,
     onBlock: () -> Unit,
     onReport: () -> Unit
@@ -1178,16 +1172,7 @@ fun UserProfilePreviewSheet(
                         ) {
                             Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Audio")
-                        }
-                        OutlinedButton(
-                            onClick = onVideoCall,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f).testTag("preview_video_call_button")
-                        ) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Video")
+                            Text("Voice Call")
                         }
                     }
                 }

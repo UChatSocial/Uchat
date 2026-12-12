@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Settings
@@ -856,7 +855,7 @@ private fun AuthenticatedUChatApp(
 
     // Real-time incoming call notification trigger, active call minimization & green ongoing-call notification
     val allCalls = (callsState as? UiState.Success)?.data ?: emptyList()
-    val activeCall = remember(allCalls) { allCalls.firstOrNull { it.activeCall() } }
+    val activeCall = remember(allCalls) { allCalls.firstOrNull { it.activeCall() && !it.isStaleRinging() } }
     var lastNotifiedCallId by remember { mutableStateOf<String?>(null) }
     var isCallMinimized by remember(activeCall?.id) { mutableStateOf(false) }
     var ongoingCallElapsedSec by remember(activeCall?.id) { mutableLongStateOf(0L) }
@@ -911,7 +910,6 @@ private fun AuthenticatedUChatApp(
                     callId = activeCall.id,
                     callerName = activeCall.callerName,
                     callerUsername = activeCall.callerUsername,
-                    callType = activeCall.callType,
                     soundEnabled = settings.soundEnabled
                 )
             }
@@ -925,7 +923,6 @@ private fun AuthenticatedUChatApp(
                     context = context,
                     callId = activeCall.id,
                     peerName = liveCallPeerName.ifBlank { activeCall.peerName(currentUserId) },
-                    callType = activeCall.callType,
                     isConnected = ongoingCallConnected || activeCall.status == "connected",
                     connectedSinceMs = ongoingCallConnectedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
                 )
@@ -1039,7 +1036,6 @@ private fun AuthenticatedUChatApp(
                                 if (runningCall != null) {
                                     MinimizedCallGreenTopBar(
                                         peerName = liveCallPeerName.ifBlank { runningCall.peerName(currentUserId) },
-                                        isVideo = runningCall.callType.equals("video", ignoreCase = true),
                                         isConnected = ongoingCallConnected || runningCall.status == "connected",
                                         elapsedSec = ongoingCallElapsedSec,
                                         onReturnToCall = { isCallMinimized = false },
@@ -1481,6 +1477,14 @@ private fun AuthenticatedUChatApp(
                     NotificationHelper.cancelOngoingCallNotification(context)
                     viewModel.finishCall(activeCall.id, "rejected", 0L)
                 },
+                onRingTimeout = {
+                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelOngoingCallNotification(context)
+                    viewModel.timeoutUnansweredCall(
+                        callId = activeCall.id,
+                        isOutgoing = activeCall.outgoing(currentUserId)
+                    )
+                },
                 onEnd = { dur ->
                     NotificationHelper.cancelCallNotification(context, activeCall.id)
                     NotificationHelper.cancelOngoingCallNotification(context)
@@ -1496,7 +1500,6 @@ private fun AuthenticatedUChatApp(
 @Composable
 private fun MinimizedCallGreenTopBar(
     peerName: String,
-    isVideo: Boolean,
     isConnected: Boolean,
     elapsedSec: Long,
     onReturnToCall: () -> Unit,
@@ -1531,8 +1534,8 @@ private fun MinimizedCallGreenTopBar(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                    contentDescription = "Ongoing call",
+                    imageVector = Icons.Filled.Call,
+                    contentDescription = "Ongoing voice call",
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )

@@ -61,11 +61,9 @@ class CallRepository(
 
     suspend fun startCall(
         caller: UserProfile,
-        callee: UserProfile,
-        callType: String
+        callee: UserProfile
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val normalizedType = if (callType == "video") "video" else "audio"
         return try {
             val participants = listOf(uid, callee.userId)
             val now = nowIso()
@@ -77,7 +75,7 @@ class CallRepository(
                 put("callee_name", callee.displayName.take(60).ifBlank { callee.username })
                 put("callee_username", callee.username.take(30))
                 put("participant_uids", listToJsonArray(participants))
-                put("call_type", normalizedType)
+                put("call_type", "audio")
                 put("status", "ringing")
                 put("duration_sec", 0L)
                 put("updated_at", now)
@@ -195,6 +193,31 @@ class CallRepository(
                 put("updated_at", nowIso())
             }
             supabase.restPatch("calls", listOf("id" to "eq.$callId"), body)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Marks an unanswered call as missed ONLY if its current server status is still "ringing",
+     * preventing race conditions if the callee answered right at the timeout boundary.
+     */
+    suspend fun markCallMissedIfRinging(callId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val body = JSONObject().apply {
+                put("status", "missed")
+                put("duration_sec", 0L)
+                put("updated_at", nowIso())
+            }
+            supabase.restPatch(
+                table = "calls",
+                queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                body = body
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
