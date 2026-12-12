@@ -54,14 +54,27 @@ import com.example.data.model.AppTimestamp
 import com.example.data.model.UserProfile
 import com.example.media.MediaUtils
 import com.example.ui.theme.LocalUChatColors
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
+import android.view.TextureView
+import android.view.ViewGroup
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 private val AvatarGradients = listOf(
@@ -399,99 +412,225 @@ fun EmptyStateCard(
     }
 }
 
+/**
+ * Hardware-accelerated TextureView WebRTC VideoSink backed directly by WebRTC's EglRenderer.
+ *
+ * Unlike SurfaceViewRenderer (which renders on a separate SurfaceFlinger plane behind Compose and
+ * frequently displays solid black inside full-screen Jetpack Compose overlays or clipped PiP boxes
+ * on ColorOS/MIUI/OneUI/Android 13-15), TextureView renders natively inside the Compose view tree,
+ * respects RoundedCornerShape clipping automatically, and never punches black Z-order holes.
+ */
+private class WebRtcTextureViewRenderer(
+    context: Context,
+    rendererName: String
+) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
+
+    private val eglRenderer = EglRenderer(rendererName)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val firstFrameNotified = AtomicBoolean(false)
+
+    @Volatile
+    private var initialized = false
+    @Volatile
+    private var surfaceCreated = false
+    @Volatile
+    private var released = false
+    @Volatile
+    private var onFirstFrameCallback: (() -> Unit)? = null
+
+    init {
+        isOpaque = false
+    }
+
+    fun init(eglBaseContext: EglBase.Context, onFirstFrame: () -> Unit) {
+        onFirstFrameCallback = onFirstFrame
+        if (initialized || released) return
+        initialized = true
+        runCatching {
+            eglRenderer.init(eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+            eglRenderer.disableFpsReduction()
+        }
+        surfaceTextureListener = this
+        val existingSurface = surfaceTexture
+        if (isAvailable && existingSurface != null) {
+            bindEglSurface(existingSurface, width, height)
+        }
+    }
+
+    fun updateFirstFrameCallback(onFirstFrame: () -> Unit) {
+        onFirstFrameCallback = onFirstFrame
+    }
+
+    fun resetFirstFrameNotification() {
+        firstFrameNotified.set(false)
+    }
+
+    fun setMirror(mirror: Boolean) {
+        if (!released && initialized) {
+            runCatching { eglRenderer.setMirror(mirror) }
+        }
+    }
+
+    fun clearImage() {
+        if (!released && initialized) {
+            runCatching { eglRenderer.clearImage() }
+        }
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        surfaceTextureListener = null
+        surfaceCreated = false
+        onFirstFrameCallback = null
+        if (initialized) {
+            runCatching { eglRenderer.release() }
+        }
+    }
+
+    private fun bindEglSurface(surface: SurfaceTexture, w: Int, h: Int) {
+        if (released || !initialized) return
+        if (!surfaceCreated) {
+            surfaceCreated = true
+            runCatching {
+                eglRenderer.createEglSurface(surface)
+                eglRenderer.disableFpsReduction()
+            }
+        }
+        if (w > 0 && h > 0) {
+            runCatching { eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat()) }
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        bindEglSurface(surface, width, height)
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        if (!released && initialized && width > 0 && height > 0) {
+            runCatching { eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat()) }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!released && initialized && w > 0 && h > 0) {
+            runCatching { eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat()) }
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        surfaceCreated = false
+        if (!released && initialized) {
+            val latch = CountDownLatch(1)
+            runCatching {
+                eglRenderer.releaseEglSurface { latch.countDown() }
+                latch.await(500L, TimeUnit.MILLISECONDS)
+            }
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    override fun onFrame(frame: VideoFrame) {
+        if (released || !initialized) return
+        if (!surfaceCreated && isAvailable) {
+            surfaceTexture?.let { st ->
+                mainHandler.post {
+                    if (!released && !surfaceCreated && isAvailable) {
+                        bindEglSurface(st, width, height)
+                    }
+                }
+            }
+        }
+        if (firstFrameNotified.compareAndSet(false, true)) {
+            mainHandler.post {
+                if (!released) {
+                    onFirstFrameCallback?.invoke()
+                }
+            }
+        }
+        runCatching { eglRenderer.onFrame(frame) }
+    }
+}
+
 @Composable
 fun WebRtcVideoRenderer(
     videoTrack: VideoTrack?,
     eglBaseContext: EglBase.Context,
     mirror: Boolean,
     zOrderMediaOverlay: Boolean = false,
+    rendererKey: String = if (zOrderMediaOverlay) "pip" else "main",
     onFirstFrameRendered: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val latestOnFirstFrame = androidx.compose.runtime.rememberUpdatedState(onFirstFrameRendered)
-    val attachedTrackHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<VideoTrack>(1) }
-    val rendererHolder = remember(eglBaseContext, zOrderMediaOverlay) { arrayOfNulls<SurfaceViewRenderer>(1) }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    key(eglBaseContext, rendererKey) {
+        val latestOnFirstFrame = rememberUpdatedState(onFirstFrameRendered)
+        val attachedTrackHolder = remember { arrayOfNulls<VideoTrack>(1) }
+        val rendererHolder = remember { arrayOfNulls<WebRtcTextureViewRenderer>(1) }
 
-    DisposableEffect(eglBaseContext, zOrderMediaOverlay) {
-        onDispose {
-            val view = rendererHolder[0]
-            val prevTrack = attachedTrackHolder[0]
-            if (view != null && prevTrack != null) {
-                runCatching { prevTrack.removeSink(view) }
+        DisposableEffect(Unit) {
+            onDispose {
+                val view = rendererHolder[0]
+                val prevTrack = attachedTrackHolder[0]
+                if (view != null && prevTrack != null) {
+                    runCatching { prevTrack.removeSink(view) }
+                }
+                attachedTrackHolder[0] = null
+                if (view != null) {
+                    runCatching { view.clearImage() }
+                    runCatching { view.release() }
+                }
+                rendererHolder[0] = null
             }
-            attachedTrackHolder[0] = null
-            if (view != null) {
-                runCatching { view.clearImage() }
-                runCatching { view.release() }
-            }
-            rendererHolder[0] = null
         }
+
+        AndroidView(
+            factory = { ctx ->
+                WebRtcTextureViewRenderer(ctx, "UChatVideo_$rendererKey").apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    init(eglBaseContext) {
+                        latestOnFirstFrame.value?.invoke()
+                    }
+                    setMirror(mirror)
+                    rendererHolder[0] = this
+                    if (videoTrack != null) {
+                        runCatching {
+                            videoTrack.setEnabled(true)
+                            videoTrack.addSink(this)
+                            attachedTrackHolder[0] = videoTrack
+                        }
+                    }
+                }
+            },
+            update = { view ->
+                view.updateFirstFrameCallback { latestOnFirstFrame.value?.invoke() }
+                view.setMirror(mirror)
+                val currentAttached = attachedTrackHolder[0]
+                if (currentAttached !== videoTrack) {
+                    if (currentAttached != null) {
+                        runCatching { currentAttached.removeSink(view) }
+                    }
+                    view.resetFirstFrameNotification()
+                    runCatching { view.clearImage() }
+                    if (videoTrack != null) {
+                        runCatching {
+                            videoTrack.setEnabled(true)
+                            videoTrack.addSink(view)
+                            attachedTrackHolder[0] = videoTrack
+                        }
+                    } else {
+                        attachedTrackHolder[0] = null
+                    }
+                }
+            },
+            modifier = modifier
+        )
     }
-
-    AndroidView(
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setZOrderMediaOverlay(zOrderMediaOverlay)
-                if (zOrderMediaOverlay) {
-                    val radiusPx = (18f * ctx.resources.displayMetrics.density)
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                        }
-                    }
-                    clipToOutline = true
-                }
-                init(
-                    eglBaseContext,
-                    object : RendererCommon.RendererEvents {
-                        override fun onFirstFrameRendered() {
-                            mainHandler.post {
-                                latestOnFirstFrame.value?.invoke()
-                            }
-                        }
-
-                        override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
-                    }
-                )
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                rendererHolder[0] = this
-                if (videoTrack != null) {
-                    runCatching {
-                        videoTrack.setEnabled(true)
-                        videoTrack.addSink(this)
-                        attachedTrackHolder[0] = videoTrack
-                    }
-                }
-            }
-        },
-        update = { view ->
-            view.setMirror(mirror)
-            val currentAttached = attachedTrackHolder[0]
-            if (currentAttached !== videoTrack) {
-                if (currentAttached != null) {
-                    runCatching { currentAttached.removeSink(view) }
-                }
-                runCatching { view.clearImage() }
-                if (videoTrack != null) {
-                    runCatching {
-                        videoTrack.setEnabled(true)
-                        videoTrack.addSink(view)
-                        attachedTrackHolder[0] = videoTrack
-                    }
-                } else {
-                    attachedTrackHolder[0] = null
-                }
-            }
-        },
-        modifier = modifier
-    )
 }
 
 private val URL_REGEX = Regex("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)")

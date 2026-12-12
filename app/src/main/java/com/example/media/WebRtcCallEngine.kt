@@ -91,7 +91,8 @@ class WebRtcCallEngine(
     private val isVideoCall: Boolean,
     private val canCaptureCamera: Boolean,
     private val iceServers: List<PeerConnection.IceServer> = CloudflareRealtimeClient.FALLBACK_ICE_SERVERS,
-    private val usingCloudflareRealtime: Boolean = false,
+    usingCloudflareRealtime: Boolean = false,
+    startMicMuted: Boolean = false,
     private val onLocalIceCandidate: (IceCandidate) -> Unit,
     private val onIceConnected: () -> Unit,
     private val onRemoteAudioReady: () -> Unit = {},
@@ -105,6 +106,9 @@ class WebRtcCallEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     val eglBase: EglBase = EglBase.create()
+
+    @Volatile
+    private var usingCloudflareRealtimeFlag = usingCloudflareRealtime
 
     private val _state = MutableStateFlow(
         WebRtcCallState(
@@ -133,6 +137,7 @@ class WebRtcCallEngine(
     private val addedCandidateKeys = mutableSetOf<String>()
     private val connectedNotified = AtomicBoolean(false)
     private val isSwitchingCamera = AtomicBoolean(false)
+    private val cameraStartInFlight = AtomicBoolean(false)
     private val captureGeneration = AtomicInteger(0)
 
     @Volatile
@@ -148,7 +153,7 @@ class WebRtcCallEngine(
     @Volatile
     private var desiredFrontCamera = true
     @Volatile
-    private var micMutedState = false
+    private var micMutedState = startMicMuted
     @Volatile
     private var released = false
 
@@ -239,7 +244,7 @@ class WebRtcCallEngine(
                 val isRelay = localType.equals("relay", ignoreCase = true) ||
                     remoteType.equals("relay", ignoreCase = true)
                 val mode = if (isRelay) {
-                    if (usingCloudflareRealtime) "TURN" else "Relay"
+                    if (usingCloudflareRealtimeFlag) "TURN" else "Relay"
                 } else {
                     "P2P"
                 }
@@ -344,11 +349,13 @@ class WebRtcCallEngine(
                     }
                 })
                 .createAudioDeviceModule()
-            runCatching { adm.setMicrophoneMute(false) }
+            runCatching { adm.setMicrophoneMute(micMutedState) }
             runCatching { adm.setSpeakerMute(false) }
             audioDeviceModule = adm
 
-            val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+            // Keep enableH264HighProfile = false so hardware encoders never emit incompatible
+            // High-Profile frames that decode as black on MediaTek/ColorOS/Snapdragon peers.
+            val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, false)
             val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
 
             val factory = PeerConnectionFactory.builder()
@@ -359,18 +366,7 @@ class WebRtcCallEngine(
             peerConnectionFactory = factory
 
             val activeServers = iceServers.ifEmpty { CloudflareRealtimeClient.FALLBACK_ICE_SERVERS }
-            val rtcConfig = PeerConnection.RTCConfiguration(activeServers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-                candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.ALL
-                // Attempt direct P2P first via Cloudflare STUN and automatically fall back to Cloudflare TURN
-                iceTransportsType = PeerConnection.IceTransportsType.ALL
-                enableCpuOveruseDetection = true
-                iceCandidatePoolSize = 4
-            }
+            val rtcConfig = buildRtcConfiguration(activeServers)
 
             peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
                 override fun onIceCandidate(candidate: IceCandidate) {
@@ -383,7 +379,7 @@ class WebRtcCallEngine(
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState) {
                     if (released) return
-                    Log.d(WEBRTC_TAG, "ICE state -> $newState (cf=$usingCloudflareRealtime)")
+                    Log.d(WEBRTC_TAG, "ICE state -> $newState (cf=$usingCloudflareRealtimeFlag)")
                     _state.value = _state.value.copy(iceState = newState.name)
                     when (newState) {
                         PeerConnection.IceConnectionState.CONNECTED,
@@ -516,14 +512,43 @@ class WebRtcCallEngine(
         tuneSenderBitrates()
     }
 
+    private fun buildRtcConfiguration(servers: List<PeerConnection.IceServer>): PeerConnection.RTCConfiguration {
+        val activeServers = servers.ifEmpty { CloudflareRealtimeClient.FALLBACK_ICE_SERVERS }
+        return PeerConnection.RTCConfiguration(activeServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.ALL
+            // Attempt direct P2P first via Cloudflare STUN and automatically fall back to Cloudflare TURN
+            iceTransportsType = PeerConnection.IceTransportsType.ALL
+            enableCpuOveruseDetection = true
+            iceCandidatePoolSize = 4
+        }
+    }
+
+    /**
+     * Dynamically applies newly-fetched Cloudflare Realtime TURN/STUN servers to an already-open
+     * PeerConnection so camera preview starts at 0ms while TURN credentials finish loading in parallel.
+     */
+    fun updateIceServers(servers: List<PeerConnection.IceServer>, isCloudflareRealtime: Boolean) {
+        if (released || servers.isEmpty()) return
+        usingCloudflareRealtimeFlag = isCloudflareRealtime
+        _state.value = _state.value.copy(usingCloudflareRealtime = isCloudflareRealtime)
+        runCatching {
+            peerConnection?.setConfiguration(buildRtcConfiguration(servers))
+        }
+    }
+
     fun enableCameraAfterPermissionGranted() {
         if (released || !isVideoCall) return
         cameraPermissionReady = true
         desiredCameraEnabled = true
         localVideoTrack?.setEnabled(true)
         _state.value = _state.value.copy(isCameraEnabled = true, cameraError = null)
-        if (!cameraCapturing) {
-            startCameraCaptureAsync()
+        if (!cameraCapturing && !cameraStartInFlight.get()) {
+            startCameraCaptureAsync(forceRestart = false)
         }
     }
 
@@ -536,24 +561,33 @@ class WebRtcCallEngine(
             useCamera1Fallback = !useCamera1Fallback
             cameraEnumerator = null
         }
-        startCameraCaptureAsync()
+        startCameraCaptureAsync(forceRestart = true)
     }
 
-    private fun startCameraCaptureAsync() {
+    private fun startCameraCaptureAsync(forceRestart: Boolean = false) {
         if (released || !isVideoCall || !cameraPermissionReady || !desiredCameraEnabled) return
+        if (!forceRestart) {
+            if (cameraCapturing || !cameraStartInFlight.compareAndSet(false, true)) return
+        } else {
+            cameraStartInFlight.set(true)
+        }
         cameraExecutor.execute {
-            if (released || !desiredCameraEnabled) return@execute
-            val enumerator = createCameraEnumerator().also { cameraEnumerator = it }
-            val chosenDevice = pickCameraDevice(enumerator, preferFront = desiredFrontCamera)
-            if (chosenDevice == null) {
-                Log.w(WEBRTC_TAG, "No camera device available on this handset")
-                _state.value = _state.value.copy(
-                    hasLocalCamera = false,
-                    cameraError = "No camera found on this device"
-                )
-                return@execute
+            try {
+                if (released || !desiredCameraEnabled) return@execute
+                val enumerator = createCameraEnumerator().also { cameraEnumerator = it }
+                val chosenDevice = pickCameraDevice(enumerator, preferFront = desiredFrontCamera)
+                if (chosenDevice == null) {
+                    Log.w(WEBRTC_TAG, "No camera device available on this handset")
+                    _state.value = _state.value.copy(
+                        hasLocalCamera = false,
+                        cameraError = "No camera found on this device"
+                    )
+                    return@execute
+                }
+                openAndStartCapturerOnCameraThread(chosenDevice, forceRestart = forceRestart)
+            } finally {
+                cameraStartInFlight.set(false)
             }
-            openAndStartCapturerOnCameraThread(chosenDevice)
         }
     }
 
@@ -575,7 +609,7 @@ class WebRtcCallEngine(
                     if (released || !desiredCameraEnabled) return@execute
                     val enumerator = cameraEnumerator ?: Camera1Enumerator(false).also { cameraEnumerator = it }
                     val targetDevice = pickCameraDevice(enumerator, desiredFrontCamera) ?: return@execute
-                    openAndStartCapturerOnCameraThread(targetDevice)
+                    openAndStartCapturerOnCameraThread(targetDevice, forceRestart = true)
                 }
             } else {
                 Log.w(WEBRTC_TAG, "Camera1 NV21 first-frame timeout — retrying capture")
@@ -678,8 +712,11 @@ class WebRtcCallEngine(
         return Triple(best.width, best.height, chosenFps)
     }
 
-    private fun openAndStartCapturerOnCameraThread(deviceName: String) {
+    private fun openAndStartCapturerOnCameraThread(deviceName: String, forceRestart: Boolean = false) {
         if (released) return
+        if (!forceRestart && cameraCapturing && currentCameraDevice == deviceName && videoCapturer != null) {
+            return
+        }
         val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
         val vSource = videoSource ?: return
 
@@ -799,7 +836,7 @@ class WebRtcCallEngine(
             val targetDevice = pickCameraDevice(enumerator, desiredFrontCamera)
                 ?: currentCameraDevice
                 ?: return@execute
-            openAndStartCapturerOnCameraThread(targetDevice)
+            openAndStartCapturerOnCameraThread(targetDevice, forceRestart = true)
         }
     }
 
@@ -1039,7 +1076,7 @@ class WebRtcCallEngine(
                 val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
                 val targetDevice = pickCameraDevice(enumerator, preferFront = targetFront)
                 if (targetDevice != null) {
-                    openAndStartCapturerOnCameraThread(targetDevice)
+                    openAndStartCapturerOnCameraThread(targetDevice, forceRestart = true)
                 } else {
                     _state.value = _state.value.copy(isSwitchingCamera = false)
                 }

@@ -118,6 +118,7 @@ import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -592,11 +593,24 @@ fun ActiveCallOverlay(
     var lastAppliedAnswer by remember(call.id) { mutableStateOf<String?>(null) }
     var iceRestartCount by remember(call.id) { mutableLongStateOf(0L) }
     var iceNotice by remember(call.id) { mutableStateOf<String?>(null) }
-    var iceBundle by remember(call.id) { mutableStateOf<RealtimeIceBundle?>(null) }
+    val initialCachedBundle = remember(call.id) {
+        if (CloudflareRealtimeClient.hasFreshCloudflareCache()) {
+            CloudflareRealtimeClient.peekCachedOrFallback()
+        } else {
+            null
+        }
+    }
+    var iceBundle by remember(call.id) { mutableStateOf(initialCachedBundle) }
+    var iceBundleReady by remember(call.id) { mutableStateOf(initialCachedBundle != null) }
 
     LaunchedEffect(call.id) {
-        iceBundle = runCatching { loadRealtimeIceBundle() }
-            .getOrElse { CloudflareRealtimeClient.peekCachedOrFallback() }
+        if (iceBundle == null) {
+            val loaded = withTimeoutOrNull(1_500L) {
+                runCatching { loadRealtimeIceBundle() }.getOrNull()
+            } ?: CloudflareRealtimeClient.peekCachedOrFallback()
+            iceBundle = loaded
+            iceBundleReady = true
+        }
     }
 
     LaunchedEffect(call.id, autoAcceptIncoming) {
@@ -696,20 +710,28 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Start Cloudflare Realtime WebRTC engine once mic permission + ICE credentials are ready and call is outgoing/accepted
-    val shouldStartWebRtc = permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted) && iceBundle != null
-    val rtcEngine = remember(call.id, shouldStartWebRtc) {
+    // Start WebRTC engine immediately for video calls (even while incoming is ringing) so the
+    // camera preview opens instantly with zero delay. For voice-only calls, start once outgoing or accepted.
+    val shouldStartWebRtc = if (isVideo) {
+        hasCameraPermission || (permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted))
+    } else {
+        permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted)
+    }
+    val rtcEngine = remember(call.id, shouldStartWebRtc, hasAudioPermission) {
         if (!shouldStartWebRtc) {
             null
         } else {
             val bundle = iceBundle ?: CloudflareRealtimeClient.peekCachedOrFallback()
-            CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
+            if (!isIncomingRinging) {
+                CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
+            }
             WebRtcCallEngine(
                 context = context,
                 isVideoCall = isVideo,
                 canCaptureCamera = isVideo && hasCameraPermission,
                 iceServers = bundle.iceServers,
                 usingCloudflareRealtime = bundle.usingCloudflareTurn,
+                startMicMuted = isIncomingRinging || micMuted,
                 onLocalIceCandidate = { cand ->
                     onSendIceCandidate(cand.sdp, cand.sdpMid ?: "0", cand.sdpMLineIndex)
                 },
@@ -727,14 +749,29 @@ fun ActiveCallOverlay(
         }
     }
 
-    LaunchedEffect(rtcEngine, isVideo, hasCameraPermission) {
-        if (rtcEngine != null && isVideo && hasCameraPermission && cameraOn) {
-            rtcEngine.enableCameraAfterPermissionGranted()
+    // Apply fresh Cloudflare Realtime TURN credentials as soon as the parallel fetch finishes
+    LaunchedEffect(rtcEngine, iceBundle) {
+        val bundle = iceBundle
+        if (rtcEngine != null && bundle != null) {
+            rtcEngine.updateIceServers(bundle.iceServers, bundle.usingCloudflareTurn)
+        }
+    }
+
+    // Keep mic strictly muted during incoming ringing video preview; unmute immediately when accepted
+    LaunchedEffect(rtcEngine, isIncomingRinging, micMuted) {
+        if (rtcEngine != null) {
+            rtcEngine.setMicMuted(if (isIncomingRinging) true else micMuted)
         }
     }
 
     val rtcState by (rtcEngine?.state?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(WebRtcCallState()) })
+
+    LaunchedEffect(rtcEngine, isVideo, hasCameraPermission) {
+        if (rtcEngine != null && isVideo && hasCameraPermission && cameraOn && !rtcState.hasLocalCamera) {
+            rtcEngine.enableCameraAfterPermissionGranted()
+        }
+    }
     val allCandidates by candidatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val isLiveConnected = call.status == "connected" || rtcState.isConnected
 
@@ -756,9 +793,9 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Caller creates & publishes initial WebRTC SDP Offer
-    LaunchedEffect(rtcEngine) {
-        if (rtcEngine != null && isOutgoing && !offerPublished) {
+    // Caller creates & publishes initial WebRTC SDP Offer once mic + Cloudflare ICE credentials are ready
+    LaunchedEffect(rtcEngine, hasAudioPermission, iceBundleReady) {
+        if (rtcEngine != null && isOutgoing && hasAudioPermission && iceBundleReady && !offerPublished) {
             offerPublished = true
             rtcEngine.createOffer(iceRestart = false) { offerSdp ->
                 onPublishOffer(offerSdp)
@@ -776,9 +813,11 @@ fun ActiveCallOverlay(
     }
 
     // Callee applies remote SDP Offer and publishes SDP Answer (also handles caller ICE restart offers)
-    LaunchedEffect(rtcEngine, calleeAccepted, call.sdpOffer) {
+    LaunchedEffect(rtcEngine, calleeAccepted, hasAudioPermission, iceBundleReady, call.sdpOffer) {
         val remoteOffer = call.sdpOffer
-        if (rtcEngine != null && !isOutgoing && calleeAccepted && !remoteOffer.isNullOrBlank() && remoteOffer != lastAppliedOffer) {
+        if (rtcEngine != null && !isOutgoing && calleeAccepted && hasAudioPermission && iceBundleReady &&
+            !remoteOffer.isNullOrBlank() && remoteOffer != lastAppliedOffer
+        ) {
             lastAppliedOffer = remoteOffer
             rtcEngine.handleRemoteOfferAndCreateAnswer(remoteOffer) { answerSdp ->
                 onAcceptWithAnswer(answerSdp)
@@ -910,13 +949,34 @@ fun ActiveCallOverlay(
             }
             .testTag("active_call_overlay")
     ) {
-        // 1. Full-screen remote video or outgoing local video preview
+        // 1. Full-screen remote video (when connected) or instant full-screen local camera preview (outgoing & incoming ringing)
         if (showRemoteFullScreen && rtcEngine != null && remoteVideoTrack != null) {
+            if (!rtcState.remoteFirstFrameReady) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        UserAvatar(
+                            name = peerDisplayName,
+                            avatarBase64 = peerAvatarBase64,
+                            size = 104.dp
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "Connecting video...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+            }
             WebRtcVideoRenderer(
                 videoTrack = remoteVideoTrack,
                 eglBaseContext = rtcEngine.eglBase.eglBaseContext,
                 mirror = false,
                 zOrderMediaOverlay = false,
+                rendererKey = "remote_full_${call.id}",
                 modifier = Modifier.fillMaxSize()
             )
         } else if (showLocalFullScreenPreview && rtcEngine != null && localVideoTrack != null) {
@@ -925,6 +985,7 @@ fun ActiveCallOverlay(
                 eglBaseContext = rtcEngine.eglBase.eglBaseContext,
                 mirror = rtcState.isFrontCamera,
                 zOrderMediaOverlay = false,
+                rendererKey = "local_full_${call.id}",
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -975,6 +1036,7 @@ fun ActiveCallOverlay(
                     eglBaseContext = rtcEngine.eglBase.eglBaseContext,
                     mirror = rtcState.isFrontCamera,
                     zOrderMediaOverlay = true,
+                    rendererKey = "local_pip_${call.id}",
                     modifier = Modifier.fillMaxSize()
                 )
             }

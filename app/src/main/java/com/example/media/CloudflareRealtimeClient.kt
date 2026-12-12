@@ -77,6 +77,12 @@ object CloudflareRealtimeClient {
         }
     }
 
+    fun hasFreshCloudflareCache(): Boolean {
+        val now = System.currentTimeMillis()
+        val cached = cachedServers
+        return cachedIsCloudflareTurn && !cached.isNullOrEmpty() && (now - cachedAtMs) < ICE_CACHE_TTL_MS
+    }
+
     suspend fun getIceServers(
         supabase: SupabaseClient,
         forceRefresh: Boolean = false
