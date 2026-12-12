@@ -126,7 +126,7 @@ object NotificationHelper {
             "Incoming Calls",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Full-screen and top status bar banner alerts for incoming voice calls"
+            description = "Full-screen and top status bar banner alerts for incoming voice and video calls"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -469,12 +469,14 @@ object NotificationHelper {
         callId: String,
         callerName: String,
         callerUsername: String,
+        callType: String = "audio",
         soundEnabled: Boolean = true
     ) {
         ensureChannels(context)
 
         val notifId = callNotificationId(callId)
-        val label = "Incoming voice call"
+        val isVideo = callType.equals("video", ignoreCase = true)
+        val label = if (isVideo) "Incoming video call" else "Incoming voice call"
         val displayCaller = callerName.ifBlank {
             callerUsername.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "UChat User"
         }
@@ -528,7 +530,7 @@ object NotificationHelper {
             callerPerson,
             declinePi,
             acceptPi
-        ).setIsVideo(false)
+        ).setIsVideo(isVideo)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_stat_call)
@@ -563,11 +565,13 @@ object NotificationHelper {
         context: Context,
         callId: String,
         peerName: String,
+        callType: String = "audio",
         isConnected: Boolean,
         connectedSinceMs: Long
     ): Notification {
         ensureChannels(context)
 
+        val isVideo = callType.equals("video", ignoreCase = true)
         val displayPeer = peerName.ifBlank { "UChat Call" }
 
         val reopenIntent = Intent(context, MainActivity::class.java).apply {
@@ -603,9 +607,13 @@ object NotificationHelper {
             .build()
 
         val callStyle = NotificationCompat.CallStyle.forOngoingCall(peerPerson, hangupPi)
-            .setIsVideo(false)
+            .setIsVideo(isVideo)
 
-        val statusText = if (isConnected) "Current voice call" else "Calling…"
+        val statusText = if (isConnected) {
+            if (isVideo) "Current video call" else "Current voice call"
+        } else {
+            "Calling…"
+        }
 
         val effectiveWhen = if (connectedSinceMs > 0L) connectedSinceMs else System.currentTimeMillis()
         val promotedExtras = Bundle().apply {
@@ -639,6 +647,7 @@ object NotificationHelper {
         context: Context,
         callId: String,
         peerName: String,
+        callType: String = "audio",
         isConnected: Boolean,
         connectedSinceMs: Long
     ) {
@@ -647,6 +656,7 @@ object NotificationHelper {
             context = context,
             callId = callId,
             peerName = peerName,
+            callType = callType,
             isConnected = isConnected,
             connectedSinceMs = connectedSinceMs
         )
@@ -656,6 +666,7 @@ object NotificationHelper {
             context = context,
             callId = callId,
             peerName = peerName,
+            callType = callType,
             isConnected = isConnected,
             connectedSinceMs = connectedSinceMs
         )

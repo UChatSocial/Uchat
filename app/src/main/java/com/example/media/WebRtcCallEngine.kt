@@ -12,39 +12,86 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 private const val WEBRTC_TAG = "WebRtcEngine"
+private const val TARGET_CAPTURE_WIDTH = 640
+private const val TARGET_CAPTURE_HEIGHT = 480
+private const val TARGET_LANDSCAPE_480P_WIDTH = 854
+private const val TARGET_480P_HEIGHT = 480
+private const val TARGET_MIN_FPS = 24
+private const val TARGET_MAX_FPS = 30
+private const val FIRST_FRAME_WATCHDOG_MS = 2_400L
+private const val VIDEO_MIN_BITRATE_BPS = 150_000
+private const val VIDEO_START_BITRATE_KBPS = 450
+private const val VIDEO_MAX_BITRATE_BPS = 900_000
+private const val AUDIO_MIN_BITRATE_BPS = 12_000
+private const val AUDIO_MAX_BITRATE_BPS = 32_000
 
 data class WebRtcCallState(
     val iceState: String = "NEW",
     val peerState: String = "NEW",
+    val localVideoTrack: VideoTrack? = null,
+    val remoteVideoTrack: VideoTrack? = null,
+    val hasLocalCamera: Boolean = false,
+    val localFirstFrameReady: Boolean = false,
+    val remoteFirstFrameReady: Boolean = false,
+    val isFrontCamera: Boolean = true,
+    val isCameraEnabled: Boolean = true,
+    val isSwitchingCamera: Boolean = false,
     val localCandidatesSent: Int = 0,
     val remoteCandidatesAdded: Int = 0,
     val isConnected: Boolean = false,
+    val usingCloudflareRealtime: Boolean = false,
+    val transportMode: String = "",
+    val cameraError: String? = null,
     val errorMessage: String? = null
 )
 
 /**
- * Peer-to-peer WebRTC voice call engine tuned for reliable, crisp low-latency audio across Android:
+ * Seamless Audio & Video WebRTC Engine backed by Cloudflare Realtime Global Edge TURN/STUN:
+ * - Uses Cloudflare Realtime dynamic ICE servers (UDP/TCP/TLS anycast edge relays) for fast,
+ *   rock-solid connections across 4G/5G/Wi-Fi and strict carrier NATs.
  * - Explicit USAGE_VOICE_COMMUNICATION AudioAttributes on JavaAudioDeviceModule so earpiece,
  *   speakerphone, and Bluetooth routing work seamlessly on Android 12–15 OEMs.
- * - Opus in-band FEC (useinbandfec=1) & continuous transmission (usedtx=0) for natural voice on 4G/5G.
- * - Multi-STUN + UDP/TCP/TLS TURN relays with continual ICE gathering & multi-attempt ICE restart.
+ * - Opus in-band FEC (useinbandfec=1) & continuous transmission (usedtx=0) for natural voice.
+ * - Hardware + automatic VP8/VP9/H.264 video codec support with smart bitrate control.
+ * - Reliable Camera2 -> Camera1 (NV21) automatic fallback with first-frame watchdog.
  */
 class WebRtcCallEngine(
     context: Context,
+    private val isVideoCall: Boolean,
+    private val canCaptureCamera: Boolean,
+    private val iceServers: List<PeerConnection.IceServer> = CloudflareRealtimeClient.FALLBACK_ICE_SERVERS,
+    private val usingCloudflareRealtime: Boolean = false,
     private val onLocalIceCandidate: (IceCandidate) -> Unit,
     private val onIceConnected: () -> Unit,
     private val onRemoteAudioReady: () -> Unit = {},
@@ -52,37 +99,19 @@ class WebRtcCallEngine(
 ) {
     companion object {
         private val factoryInitialized = AtomicBoolean(false)
-
-        val ICE_SERVERS: List<PeerConnection.IceServer> = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-                .setUsername("openrelayproject")
-                .setPassword("openrelayproject")
-                .createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-                .setUsername("openrelayproject")
-                .setPassword("openrelayproject")
-                .createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-                .setUsername("openrelayproject")
-                .setPassword("openrelayproject")
-                .createIceServer(),
-            PeerConnection.IceServer.builder("turns:openrelay.metered.ca:443?transport=tcp")
-                .setUsername("openrelayproject")
-                .setPassword("openrelayproject")
-                .createIceServer()
-        )
     }
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
+    val eglBase: EglBase = EglBase.create()
 
-    private val _state = MutableStateFlow(WebRtcCallState())
+    private val _state = MutableStateFlow(
+        WebRtcCallState(
+            isCameraEnabled = isVideoCall && canCaptureCamera,
+            usingCloudflareRealtime = usingCloudflareRealtime
+        )
+    )
     val state: StateFlow<WebRtcCallState> = _state.asStateFlow()
 
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -90,17 +119,47 @@ class WebRtcCallEngine(
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var videoSource: VideoSource? = null
+    private var localVideoTrack: VideoTrack? = null
+    private var videoCapturer: CameraVideoCapturer? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var cameraEnumerator: CameraEnumerator? = null
+    private var currentCameraDevice: String? = null
+    private var probedRemoteTrack: VideoTrack? = null
 
     private val iceLock = Any()
     private var remoteDescriptionSet = false
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private val addedCandidateKeys = mutableSetOf<String>()
     private val connectedNotified = AtomicBoolean(false)
+    private val isSwitchingCamera = AtomicBoolean(false)
+    private val captureGeneration = AtomicInteger(0)
 
+    @Volatile
+    private var useCamera1Fallback = false
+    @Volatile
+    private var cameraPermissionReady = canCaptureCamera
+    @Volatile
+    private var cameraCapturing = false
+    @Volatile
+    private var firstFrameSeenForCurrentSession = false
+    @Volatile
+    private var desiredCameraEnabled = isVideoCall && canCaptureCamera
+    @Volatile
+    private var desiredFrontCamera = true
     @Volatile
     private var micMutedState = false
     @Volatile
     private var released = false
+
+    private var firstFrameWatchdog: Runnable? = null
+
+    private val remoteFrameProbeSink = VideoSink {
+        if (!released && !_state.value.remoteFirstFrameReady) {
+            Log.d(WEBRTC_TAG, "First decoded remote video frame received")
+            _state.value = _state.value.copy(remoteFirstFrameReady = true)
+        }
+    }
 
     init {
         initializeEngine()
@@ -117,11 +176,118 @@ class WebRtcCallEngine(
         }
     }
 
+    private fun bindRemoteVideoTrack(track: VideoTrack?) {
+        if (released || track == null) return
+        runCatching {
+            track.setEnabled(true)
+            if (probedRemoteTrack !== track) {
+                probedRemoteTrack?.let { prev ->
+                    runCatching { prev.removeSink(remoteFrameProbeSink) }
+                }
+                track.addSink(remoteFrameProbeSink)
+                probedRemoteTrack = track
+            }
+            if (_state.value.remoteVideoTrack !== track) {
+                _state.value = _state.value.copy(remoteVideoTrack = track)
+            }
+        }
+    }
+
     private fun notifyConnectedOnce() {
         _state.value = _state.value.copy(isConnected = true, errorMessage = null)
+        tuneSenderBitrates()
+        refreshActiveTransportMode()
+        refreshRemoteVideoTrackFromTransceivers()
+        mainHandler.postDelayed({
+            refreshRemoteVideoTrackFromTransceivers()
+            refreshActiveTransportMode()
+        }, 450L)
+        mainHandler.postDelayed({
+            refreshRemoteVideoTrackFromTransceivers()
+            refreshActiveTransportMode()
+        }, 1_800L)
         postMain { onRemoteAudioReady() }
         if (connectedNotified.compareAndSet(false, true)) {
             postMain { onIceConnected() }
+        }
+    }
+
+    /**
+     * Inspects WebRTC ICE stats to report whether media is flowing Direct P2P (host/srflx/prflx)
+     * or automatically relayed over Cloudflare TURN.
+     */
+    private fun refreshActiveTransportMode() {
+        if (released) return
+        val pc = peerConnection ?: return
+        runCatching {
+            pc.getStats { report ->
+                if (released) return@getStats
+                val statsMap = report.statsMap
+                val activePair = statsMap.values.firstOrNull { stat ->
+                    stat.type == "candidate-pair" &&
+                        stat.members["state"]?.toString() == "succeeded" &&
+                        (stat.members["nominated"] == true || stat.members["selected"] == true)
+                } ?: statsMap.values.firstOrNull { stat ->
+                    stat.type == "candidate-pair" &&
+                        stat.members["state"]?.toString() == "succeeded"
+                } ?: return@getStats
+
+                val localId = activePair.members["localCandidateId"]?.toString()
+                val remoteId = activePair.members["remoteCandidateId"]?.toString()
+                val localType = localId?.let { statsMap[it]?.members?.get("candidateType")?.toString() }.orEmpty()
+                val remoteType = remoteId?.let { statsMap[it]?.members?.get("candidateType")?.toString() }.orEmpty()
+                val isRelay = localType.equals("relay", ignoreCase = true) ||
+                    remoteType.equals("relay", ignoreCase = true)
+                val mode = if (isRelay) {
+                    if (usingCloudflareRealtime) "TURN" else "Relay"
+                } else {
+                    "P2P"
+                }
+                if (_state.value.transportMode != mode) {
+                    Log.d(WEBRTC_TAG, "Active ICE transport -> $mode (local=$localType, remote=$remoteType)")
+                    _state.value = _state.value.copy(transportMode = mode)
+                }
+            }
+        }
+    }
+
+    private fun tuneSenderBitrates() {
+        val pc = peerConnection ?: return
+        runCatching {
+            pc.senders.forEach { sender ->
+                val track = sender.track() ?: return@forEach
+                val params = sender.parameters
+                if (params.encodings.isNullOrEmpty()) return@forEach
+                if (track.kind() == "video") {
+                    // Enable WebRTC adaptive bitrate + balanced resolution/FPS adaptation for 480p @ 24-30 FPS
+                    params.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+                    params.encodings.forEach { enc ->
+                        enc.minBitrateBps = VIDEO_MIN_BITRATE_BPS
+                        enc.maxBitrateBps = VIDEO_MAX_BITRATE_BPS
+                        enc.maxFramerate = TARGET_MAX_FPS
+                    }
+                } else if (track.kind() == "audio") {
+                    // Opus 32 kbps target with adaptive VBR floor down to 12 kbps on weak links
+                    params.encodings.forEach { enc ->
+                        enc.minBitrateBps = AUDIO_MIN_BITRATE_BPS
+                        enc.maxBitrateBps = AUDIO_MAX_BITRATE_BPS
+                        enc.adaptiveAudioPacketTime = true
+                    }
+                }
+                sender.parameters = params
+            }
+        }
+    }
+
+    private fun refreshRemoteVideoTrackFromTransceivers() {
+        if (released || !isVideoCall) return
+        runCatching {
+            val remoteVid = peerConnection?.transceivers
+                ?.mapNotNull { it.receiver?.track() as? VideoTrack }
+                ?.firstOrNull()
+            if (remoteVid != null) {
+                bindRemoteVideoTrack(remoteVid)
+            }
         }
     }
 
@@ -178,23 +344,31 @@ class WebRtcCallEngine(
                     }
                 })
                 .createAudioDeviceModule()
-            // Clear any leftover mute flags from a prior call session
             runCatching { adm.setMicrophoneMute(false) }
             runCatching { adm.setSpeakerMute(false) }
             audioDeviceModule = adm
 
+            val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+            val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+
             val factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(adm)
+                .setVideoEncoderFactory(encoderFactory)
+                .setVideoDecoderFactory(decoderFactory)
                 .createPeerConnectionFactory()
             peerConnectionFactory = factory
 
-            val rtcConfig = PeerConnection.RTCConfiguration(ICE_SERVERS).apply {
+            val activeServers = iceServers.ifEmpty { CloudflareRealtimeClient.FALLBACK_ICE_SERVERS }
+            val rtcConfig = PeerConnection.RTCConfiguration(activeServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
                 rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
                 tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.ALL
+                // Attempt direct P2P first via Cloudflare STUN and automatically fall back to Cloudflare TURN
                 iceTransportsType = PeerConnection.IceTransportsType.ALL
+                enableCpuOveruseDetection = true
                 iceCandidatePoolSize = 4
             }
 
@@ -209,7 +383,7 @@ class WebRtcCallEngine(
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState) {
                     if (released) return
-                    Log.d(WEBRTC_TAG, "ICE state -> $newState")
+                    Log.d(WEBRTC_TAG, "ICE state -> $newState (cf=$usingCloudflareRealtime)")
                     _state.value = _state.value.copy(iceState = newState.name)
                     when (newState) {
                         PeerConnection.IceConnectionState.CONNECTED,
@@ -237,7 +411,9 @@ class WebRtcCallEngine(
                 override fun onTrack(transceiver: RtpTransceiver?) {
                     if (released) return
                     val track = transceiver?.receiver?.track()
-                    if (track is AudioTrack) {
+                    if (track is VideoTrack) {
+                        bindRemoteVideoTrack(track)
+                    } else if (track is AudioTrack) {
                         track.setEnabled(true)
                         track.setVolume(1.0)
                         postMain { onRemoteAudioReady() }
@@ -247,7 +423,9 @@ class WebRtcCallEngine(
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                     if (released) return
                     val track = receiver?.track()
-                    if (track is AudioTrack) {
+                    if (track is VideoTrack) {
+                        bindRemoteVideoTrack(track)
+                    } else if (track is AudioTrack) {
                         track.setEnabled(true)
                         track.setVolume(1.0)
                         postMain { onRemoteAudioReady() }
@@ -269,20 +447,24 @@ class WebRtcCallEngine(
                     if (foundAudio) {
                         postMain { onRemoteAudioReady() }
                     }
+                    val remoteVid = stream?.videoTracks?.firstOrNull()
+                    if (remoteVid != null) {
+                        bindRemoteVideoTrack(remoteVid)
+                    }
                 }
                 override fun onRemoveStream(stream: MediaStream?) = Unit
                 override fun onDataChannel(channel: DataChannel?) = Unit
                 override fun onRenegotiationNeeded() = Unit
             })
 
-            setupLocalAudio(factory)
+            setupLocalMedia(factory)
         } catch (e: Exception) {
             Log.e(WEBRTC_TAG, "WebRTC initialization error", e)
             _state.value = _state.value.copy(errorMessage = e.localizedMessage ?: "WebRTC init failed")
         }
     }
 
-    private fun setupLocalAudio(factory: PeerConnectionFactory) {
+    private fun setupLocalMedia(factory: PeerConnectionFactory) {
         val pc = peerConnection ?: return
 
         val audioConstraints = MediaConstraints().apply {
@@ -300,32 +482,406 @@ class WebRtcCallEngine(
         audioSource = aSource
         localAudioTrack = aTrack
         pc.addTrack(aTrack, listOf("uchat_stream"))
+
+        if (isVideoCall) {
+            val vSource = factory.createVideoSource(false).apply {
+                // Enforce default 480p output (854x480 landscape / 480x854 portrait) capped at 30 FPS
+                // while allowing WebRTC's adaptive controller to scale cleanly under bandwidth changes.
+                runCatching {
+                    adaptOutputFormat(
+                        TARGET_LANDSCAPE_480P_WIDTH,
+                        TARGET_480P_HEIGHT,
+                        TARGET_480P_HEIGHT,
+                        TARGET_LANDSCAPE_480P_WIDTH,
+                        TARGET_MAX_FPS
+                    )
+                }
+            }
+            val vTrack = factory.createVideoTrack("uchat_video_0", vSource).apply {
+                setEnabled(true)
+            }
+            videoSource = vSource
+            localVideoTrack = vTrack
+            pc.addTrack(vTrack, listOf("uchat_stream"))
+
+            _state.value = _state.value.copy(
+                localVideoTrack = vTrack,
+                isCameraEnabled = desiredCameraEnabled
+            )
+
+            if (cameraPermissionReady && desiredCameraEnabled) {
+                startCameraCaptureAsync()
+            }
+        }
+        tuneSenderBitrates()
+    }
+
+    fun enableCameraAfterPermissionGranted() {
+        if (released || !isVideoCall) return
+        cameraPermissionReady = true
+        desiredCameraEnabled = true
+        localVideoTrack?.setEnabled(true)
+        _state.value = _state.value.copy(isCameraEnabled = true, cameraError = null)
+        if (!cameraCapturing) {
+            startCameraCaptureAsync()
+        }
+    }
+
+    fun retryCamera() {
+        if (released || !isVideoCall || !cameraPermissionReady) return
+        desiredCameraEnabled = true
+        localVideoTrack?.setEnabled(true)
+        _state.value = _state.value.copy(isCameraEnabled = true, cameraError = null)
+        if (!firstFrameSeenForCurrentSession) {
+            useCamera1Fallback = !useCamera1Fallback
+            cameraEnumerator = null
+        }
+        startCameraCaptureAsync()
+    }
+
+    private fun startCameraCaptureAsync() {
+        if (released || !isVideoCall || !cameraPermissionReady || !desiredCameraEnabled) return
+        cameraExecutor.execute {
+            if (released || !desiredCameraEnabled) return@execute
+            val enumerator = createCameraEnumerator().also { cameraEnumerator = it }
+            val chosenDevice = pickCameraDevice(enumerator, preferFront = desiredFrontCamera)
+            if (chosenDevice == null) {
+                Log.w(WEBRTC_TAG, "No camera device available on this handset")
+                _state.value = _state.value.copy(
+                    hasLocalCamera = false,
+                    cameraError = "No camera found on this device"
+                )
+                return@execute
+            }
+            openAndStartCapturerOnCameraThread(chosenDevice)
+        }
+    }
+
+    private fun cancelFirstFrameWatchdog() {
+        firstFrameWatchdog?.let { mainHandler.removeCallbacks(it) }
+        firstFrameWatchdog = null
+    }
+
+    private fun scheduleFirstFrameWatchdog(gen: Int) {
+        cancelFirstFrameWatchdog()
+        val runnable = Runnable {
+            if (released || !desiredCameraEnabled) return@Runnable
+            if (captureGeneration.get() != gen || firstFrameSeenForCurrentSession) return@Runnable
+            if (!useCamera1Fallback) {
+                Log.w(WEBRTC_TAG, "Camera2 produced 0 frames within ${FIRST_FRAME_WATCHDOG_MS}ms — switching to Camera1 NV21 fallback")
+                useCamera1Fallback = true
+                cameraEnumerator = Camera1Enumerator(false)
+                cameraExecutor.execute {
+                    if (released || !desiredCameraEnabled) return@execute
+                    val enumerator = cameraEnumerator ?: Camera1Enumerator(false).also { cameraEnumerator = it }
+                    val targetDevice = pickCameraDevice(enumerator, desiredFrontCamera) ?: return@execute
+                    openAndStartCapturerOnCameraThread(targetDevice)
+                }
+            } else {
+                Log.w(WEBRTC_TAG, "Camera1 NV21 first-frame timeout — retrying capture")
+                _state.value = _state.value.copy(cameraError = "Camera starting slowly — tap to retry")
+                recoverCameraAsync()
+            }
+        }
+        firstFrameWatchdog = runnable
+        mainHandler.postDelayed(runnable, FIRST_FRAME_WATCHDOG_MS)
+    }
+
+    private fun buildCameraEventsHandler(gen: Int): CameraVideoCapturer.CameraEventsHandler =
+        object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(errorDescription: String?) {
+                Log.w(WEBRTC_TAG, "Camera error: $errorDescription — falling back")
+                if (!useCamera1Fallback) {
+                    useCamera1Fallback = true
+                    cameraEnumerator = Camera1Enumerator(false)
+                }
+                recoverCameraAsync()
+            }
+            override fun onCameraDisconnected() {
+                Log.w(WEBRTC_TAG, "Camera disconnected — recovering")
+                recoverCameraAsync()
+            }
+            override fun onCameraFreezed(errorDescription: String?) {
+                Log.w(WEBRTC_TAG, "Camera freezed: $errorDescription — falling back")
+                if (!useCamera1Fallback) {
+                    useCamera1Fallback = true
+                    cameraEnumerator = Camera1Enumerator(false)
+                }
+                recoverCameraAsync()
+            }
+            override fun onCameraOpening(cameraName: String?) {
+                Log.d(WEBRTC_TAG, "Camera opening: $cameraName (cam1=$useCamera1Fallback)")
+            }
+            override fun onFirstFrameAvailable() {
+                markLocalFrameCaptured(gen)
+            }
+            override fun onCameraClosed() {
+                Log.d(WEBRTC_TAG, "Camera closed")
+            }
+        }
+
+    private fun markLocalFrameCaptured(gen: Int) {
+        if (released || captureGeneration.get() != gen) return
+        if (!firstFrameSeenForCurrentSession) {
+            firstFrameSeenForCurrentSession = true
+            cancelFirstFrameWatchdog()
+            _state.value = _state.value.copy(
+                localFirstFrameReady = true,
+                hasLocalCamera = true,
+                isSwitchingCamera = false,
+                cameraError = null
+            )
+        }
+    }
+
+    private fun createCameraEnumerator(): CameraEnumerator =
+        if (!useCamera1Fallback && Camera2Enumerator.isSupported(appContext)) {
+            Camera2Enumerator(appContext)
+        } else {
+            useCamera1Fallback = true
+            Camera1Enumerator(false)
+        }
+
+    private fun pickCameraDevice(enumerator: CameraEnumerator, preferFront: Boolean): String? {
+        val devices = enumerator.deviceNames
+        if (devices.isEmpty()) return null
+        return if (preferFront) {
+            devices.firstOrNull { enumerator.isFrontFacing(it) } ?: devices.firstOrNull()
+        } else {
+            devices.firstOrNull { enumerator.isBackFacing(it) } ?: devices.firstOrNull()
+        }
+    }
+
+    private fun pickBestCaptureParams(enumerator: CameraEnumerator, deviceName: String): Triple<Int, Int, Int> {
+        val formats = runCatching { enumerator.getSupportedFormats(deviceName) }.getOrNull()
+        if (formats.isNullOrEmpty()) {
+            return Triple(TARGET_CAPTURE_WIDTH, TARGET_CAPTURE_HEIGHT, TARGET_MAX_FPS)
+        }
+        val best = formats.minByOrNull { fmt ->
+            val maxFps = (fmt.framerate.max / 1000).coerceAtLeast(15)
+            val shortEdge = minOf(fmt.width, fmt.height)
+            val longEdge = maxOf(fmt.width, fmt.height)
+            val shortEdgePenalty = abs(shortEdge - TARGET_480P_HEIGHT) * 3
+            val longEdgePenalty = abs(longEdge - TARGET_CAPTURE_WIDTH)
+            val fpsPenalty = if (maxFps in TARGET_MIN_FPS..TARGET_MAX_FPS) {
+                0
+            } else if (maxFps > TARGET_MAX_FPS) {
+                10
+            } else {
+                600
+            }
+            shortEdgePenalty + longEdgePenalty + fpsPenalty
+        } ?: return Triple(TARGET_CAPTURE_WIDTH, TARGET_CAPTURE_HEIGHT, TARGET_MAX_FPS)
+
+        val rawMaxFps = (best.framerate.max / 1000).coerceAtLeast(TARGET_MIN_FPS)
+        val chosenFps = rawMaxFps.coerceIn(TARGET_MIN_FPS, TARGET_MAX_FPS)
+        return Triple(best.width, best.height, chosenFps)
+    }
+
+    private fun openAndStartCapturerOnCameraThread(deviceName: String) {
+        if (released) return
+        val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
+        val vSource = videoSource ?: return
+
+        cancelFirstFrameWatchdog()
+        val gen = captureGeneration.incrementAndGet()
+        firstFrameSeenForCurrentSession = false
+
+        runCatching {
+            if (cameraCapturing) {
+                videoCapturer?.stopCapture()
+            }
+        }
+        runCatching { videoCapturer?.dispose() }
+        videoCapturer = null
+        cameraCapturing = false
+
+        runCatching { surfaceTextureHelper?.stopListening() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        surfaceTextureHelper = null
+
+        val freshTextureHelper = SurfaceTextureHelper.create("UChatCaptureThread_$gen", eglBase.eglBaseContext)
+        if (freshTextureHelper == null) {
+            _state.value = _state.value.copy(
+                isSwitchingCamera = false,
+                cameraError = "Unable to initialize camera graphics context"
+            )
+            return
+        }
+        surfaceTextureHelper = freshTextureHelper
+
+        try {
+            val capturer = enumerator.createCapturer(deviceName, buildCameraEventsHandler(gen))
+                ?: run {
+                    if (!useCamera1Fallback) {
+                        useCamera1Fallback = true
+                        val cam1 = Camera1Enumerator(false).also { cameraEnumerator = it }
+                        val fallbackDev = pickCameraDevice(cam1, desiredFrontCamera) ?: return
+                        openAndStartCapturerOnCameraThread(fallbackDev)
+                    }
+                    return
+                }
+
+            val delegateObserver = vSource.capturerObserver
+            val monitoredObserver = object : CapturerObserver {
+                override fun onCapturerStarted(success: Boolean) {
+                    delegateObserver.onCapturerStarted(success)
+                    if (!success && !released && captureGeneration.get() == gen) {
+                        if (!useCamera1Fallback) {
+                            useCamera1Fallback = true
+                            cameraEnumerator = Camera1Enumerator(false)
+                        }
+                        recoverCameraAsync()
+                    }
+                }
+
+                override fun onCapturerStopped() {
+                    delegateObserver.onCapturerStopped()
+                }
+
+                override fun onFrameCaptured(frame: VideoFrame) {
+                    markLocalFrameCaptured(gen)
+                    delegateObserver.onFrameCaptured(frame)
+                }
+            }
+
+            capturer.initialize(freshTextureHelper, appContext, monitoredObserver)
+
+            val (w, h, fps) = pickBestCaptureParams(enumerator, deviceName)
+            try {
+                capturer.startCapture(w, h, fps)
+            } catch (_: Exception) {
+                capturer.startCapture(640, 480, 30)
+            }
+
+            videoCapturer = capturer
+            currentCameraDevice = deviceName
+            cameraCapturing = true
+            val isFront = enumerator.isFrontFacing(deviceName)
+            desiredFrontCamera = isFront
+            localVideoTrack?.setEnabled(desiredCameraEnabled)
+            _state.value = _state.value.copy(
+                isFrontCamera = isFront,
+                hasLocalCamera = true,
+                isSwitchingCamera = false,
+                cameraError = null
+            )
+            scheduleFirstFrameWatchdog(gen)
+        } catch (e: Exception) {
+            Log.e(WEBRTC_TAG, "Failed starting camera $deviceName: ${e.message}", e)
+            cameraCapturing = false
+            if (!useCamera1Fallback) {
+                useCamera1Fallback = true
+                val cam1 = Camera1Enumerator(false).also { cameraEnumerator = it }
+                val fallbackDev = pickCameraDevice(cam1, desiredFrontCamera)
+                if (fallbackDev != null) {
+                    openAndStartCapturerOnCameraThread(fallbackDev)
+                    return
+                }
+            }
+            _state.value = _state.value.copy(
+                isSwitchingCamera = false,
+                cameraError = "Camera failed to start — tap to retry"
+            )
+        }
+    }
+
+    private fun recoverCameraAsync() {
+        if (released || !desiredCameraEnabled || !cameraPermissionReady) return
+        cameraExecutor.execute {
+            if (released || !desiredCameraEnabled) return@execute
+            try {
+                Thread.sleep(300L)
+            } catch (_: InterruptedException) {
+                return@execute
+            }
+            val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
+            val targetDevice = pickCameraDevice(enumerator, desiredFrontCamera)
+                ?: currentCameraDevice
+                ?: return@execute
+            openAndStartCapturerOnCameraThread(targetDevice)
+        }
     }
 
     /**
-     * Enhances Opus voice SDP parameters for cellular resilience:
-     * enables in-band FEC (packet loss recovery) and disables aggressive DTX cutouts.
+     * Configures SDP for:
+     * - Audio: Opus preferred first, 32 kbps maxaveragebitrate, VBR/adaptive bitrate (cbr=0), in-band FEC.
+     * - Video: Adaptive bitrate bounds (150–900 kbps, 450 kbps start) tuned for 480p @ 24–30 FPS.
      */
-    private fun tuneOpusVoiceSdp(sdp: String): String {
+    private fun tuneMediaSdp(sdp: String): String {
         val lines = sdp.split("\r\n").toMutableList()
+
+        // 1. Prioritize Opus first on the m=audio line and enforce 32 kbps VBR adaptive Opus parameters
         val opusPayload = lines.firstOrNull {
             it.startsWith("a=rtpmap:") && it.contains("opus/48000", ignoreCase = true)
-        }?.substringAfter("a=rtpmap:")?.substringBefore(" ") ?: return sdp
+        }?.substringAfter("a=rtpmap:")?.substringBefore(" ")
 
-        val fmtpPrefix = "a=fmtp:$opusPayload "
-        val fmtpIdx = lines.indexOfFirst { it.startsWith(fmtpPrefix) }
-        if (fmtpIdx >= 0) {
-            var line = lines[fmtpIdx]
-            if (!line.contains("useinbandfec=")) line += ";useinbandfec=1"
-            if (!line.contains("usedtx=")) line += ";usedtx=0"
-            if (!line.contains("maxaveragebitrate=")) line += ";maxaveragebitrate=32000"
-            lines[fmtpIdx] = line
-        } else {
-            val rtpmapIdx = lines.indexOfFirst { it.startsWith("a=rtpmap:$opusPayload ") }
-            if (rtpmapIdx >= 0) {
-                lines.add(rtpmapIdx + 1, "a=fmtp:$opusPayload minptime=10;useinbandfec=1;usedtx=0;maxaveragebitrate=32000")
+        if (opusPayload != null) {
+            val mAudioIdx = lines.indexOfFirst { it.startsWith("m=audio ") }
+            if (mAudioIdx >= 0) {
+                val parts = lines[mAudioIdx].split(" ").toMutableList()
+                if (parts.size > 4 && parts.contains(opusPayload)) {
+                    val header = parts.subList(0, 3)
+                    val payloads = parts.subList(3, parts.size).filter { it != opusPayload }
+                    lines[mAudioIdx] = (header + listOf(opusPayload) + payloads).joinToString(" ")
+                }
+            }
+
+            val fmtpPrefix = "a=fmtp:$opusPayload "
+            val fmtpIdx = lines.indexOfFirst { it.startsWith(fmtpPrefix) }
+            if (fmtpIdx >= 0) {
+                var line = lines[fmtpIdx]
+                if (!line.contains("useinbandfec=")) line += ";useinbandfec=1"
+                if (!line.contains("usedtx=")) line += ";usedtx=0"
+                if (!line.contains("cbr=")) line += ";cbr=0"
+                if (!line.contains("stereo=")) line += ";stereo=0;sprop-stereo=0"
+                if (!line.contains("maxaveragebitrate=")) line += ";maxaveragebitrate=$AUDIO_MAX_BITRATE_BPS"
+                lines[fmtpIdx] = line
+            } else {
+                val rtpmapIdx = lines.indexOfFirst { it.startsWith("a=rtpmap:$opusPayload ") }
+                if (rtpmapIdx >= 0) {
+                    lines.add(
+                        rtpmapIdx + 1,
+                        "a=fmtp:$opusPayload minptime=10;useinbandfec=1;usedtx=0;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=$AUDIO_MAX_BITRATE_BPS"
+                    )
+                }
             }
         }
+
+        // 2. Enable adaptive video bitrate hints for 480p (150–900 kbps, 450 kbps initial) on VP8/VP9/H264
+        if (isVideoCall) {
+            val videoPayloads = lines.mapNotNull { line ->
+                if (line.startsWith("a=rtpmap:") &&
+                    (line.contains("VP8/90000", ignoreCase = true) ||
+                        line.contains("VP9/90000", ignoreCase = true) ||
+                        line.contains("H264/90000", ignoreCase = true))
+                ) {
+                    line.substringAfter("a=rtpmap:").substringBefore(" ")
+                } else {
+                    null
+                }
+            }
+            val adaptiveParams =
+                "x-google-min-bitrate=${VIDEO_MIN_BITRATE_BPS / 1000};" +
+                    "x-google-start-bitrate=$VIDEO_START_BITRATE_KBPS;" +
+                    "x-google-max-bitrate=${VIDEO_MAX_BITRATE_BPS / 1000}"
+
+            videoPayloads.forEach { pt ->
+                val prefix = "a=fmtp:$pt "
+                val idx = lines.indexOfFirst { it.startsWith(prefix) }
+                if (idx >= 0) {
+                    if (!lines[idx].contains("x-google-max-bitrate=")) {
+                        lines[idx] = "${lines[idx]};$adaptiveParams"
+                    }
+                } else {
+                    val rtpmapIdx = lines.indexOfFirst { it.startsWith("a=rtpmap:$pt ") }
+                    if (rtpmapIdx >= 0) {
+                        lines.add(rtpmapIdx + 1, "a=fmtp:$pt $adaptiveParams")
+                    }
+                }
+            }
+        }
+
         return lines.joinToString("\r\n")
     }
 
@@ -333,7 +889,7 @@ class WebRtcCallEngine(
         val pc = peerConnection ?: return
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoCall) "true" else "false"))
             if (iceRestart) {
                 mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
             }
@@ -341,10 +897,13 @@ class WebRtcCallEngine(
         pc.createOffer(object : SimpleSdpObserver("createOffer") {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (released || desc == null) return
-                val tuned = SessionDescription(desc.type, tuneOpusVoiceSdp(desc.description))
+                val tuned = SessionDescription(desc.type, tuneMediaSdp(desc.description))
                 pc.setLocalDescription(object : SimpleSdpObserver("setLocalOffer") {
                     override fun onSetSuccess() {
-                        if (!released) postMain { onOfferCreated(tuned.description) }
+                        if (!released) {
+                            tuneSenderBitrates()
+                            postMain { onOfferCreated(tuned.description) }
+                        }
                     }
                 }, tuned)
             }
@@ -361,17 +920,21 @@ class WebRtcCallEngine(
             override fun onSetSuccess() {
                 if (released) return
                 drainPendingRemoteCandidates()
+                refreshRemoteVideoTrackFromTransceivers()
                 val constraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoCall) "true" else "false"))
                 }
                 pc.createAnswer(object : SimpleSdpObserver("createAnswer") {
                     override fun onCreateSuccess(answerDesc: SessionDescription?) {
                         if (released || answerDesc == null) return
-                        val tuned = SessionDescription(answerDesc.type, tuneOpusVoiceSdp(answerDesc.description))
+                        val tuned = SessionDescription(answerDesc.type, tuneMediaSdp(answerDesc.description))
                         pc.setLocalDescription(object : SimpleSdpObserver("setLocalAnswer") {
                             override fun onSetSuccess() {
-                                if (!released) postMain { onAnswerCreated(tuned.description) }
+                                if (!released) {
+                                    tuneSenderBitrates()
+                                    postMain { onAnswerCreated(tuned.description) }
+                                }
                             }
                         }, tuned)
                     }
@@ -388,6 +951,7 @@ class WebRtcCallEngine(
             override fun onSetSuccess() {
                 if (released) return
                 drainPendingRemoteCandidates()
+                refreshRemoteVideoTrackFromTransceivers()
             }
         }, answerDesc)
     }
@@ -439,10 +1003,79 @@ class WebRtcCallEngine(
         runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
     }
 
+    fun setCameraEnabled(enabled: Boolean) {
+        if (released || !isVideoCall) return
+        desiredCameraEnabled = enabled
+        runCatching { localVideoTrack?.setEnabled(enabled) }
+        _state.value = _state.value.copy(isCameraEnabled = enabled)
+        cameraExecutor.execute {
+            if (released) return@execute
+            if (enabled) {
+                if (!cameraPermissionReady) return@execute
+                val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
+                val dev = pickCameraDevice(enumerator, desiredFrontCamera) ?: currentCameraDevice
+                if (dev != null) openAndStartCapturerOnCameraThread(dev)
+            } else {
+                cancelFirstFrameWatchdog()
+                if (cameraCapturing) {
+                    runCatching { videoCapturer?.stopCapture() }
+                    cameraCapturing = false
+                }
+            }
+        }
+    }
+
+    fun switchCamera() {
+        if (released || !isVideoCall || !desiredCameraEnabled || !cameraPermissionReady) return
+        if (!isSwitchingCamera.compareAndSet(false, true)) return
+
+        _state.value = _state.value.copy(isSwitchingCamera = true)
+        val targetFront = !desiredFrontCamera
+        desiredFrontCamera = targetFront
+
+        cameraExecutor.execute {
+            try {
+                if (released) return@execute
+                val enumerator = cameraEnumerator ?: createCameraEnumerator().also { cameraEnumerator = it }
+                val targetDevice = pickCameraDevice(enumerator, preferFront = targetFront)
+                if (targetDevice != null) {
+                    openAndStartCapturerOnCameraThread(targetDevice)
+                } else {
+                    _state.value = _state.value.copy(isSwitchingCamera = false)
+                }
+            } finally {
+                isSwitchingCamera.set(false)
+                _state.value = _state.value.copy(isSwitchingCamera = false)
+            }
+        }
+    }
+
     fun release() {
         if (released) return
         released = true
+        cancelFirstFrameWatchdog()
         mainHandler.removeCallbacksAndMessages(null)
+        probedRemoteTrack?.let { track ->
+            runCatching { track.removeSink(remoteFrameProbeSink) }
+        }
+        probedRemoteTrack = null
+        _state.value = _state.value.copy(
+            localVideoTrack = null,
+            remoteVideoTrack = null,
+            isSwitchingCamera = false
+        )
+        runCatching { cameraExecutor.shutdownNow() }
+        runCatching { if (cameraCapturing) videoCapturer?.stopCapture() }
+        cameraCapturing = false
+        runCatching { videoCapturer?.dispose() }
+        videoCapturer = null
+        runCatching { localVideoTrack?.dispose() }
+        localVideoTrack = null
+        runCatching { videoSource?.dispose() }
+        videoSource = null
+        runCatching { surfaceTextureHelper?.stopListening() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        surfaceTextureHelper = null
         runCatching { localAudioTrack?.dispose() }
         localAudioTrack = null
         runCatching { audioSource?.dispose() }
@@ -454,6 +1087,7 @@ class WebRtcCallEngine(
         peerConnectionFactory = null
         runCatching { audioDeviceModule?.release() }
         audioDeviceModule = null
+        runCatching { eglBase.release() }
     }
 
     private open class SimpleSdpObserver(private val label: String) : SdpObserver {

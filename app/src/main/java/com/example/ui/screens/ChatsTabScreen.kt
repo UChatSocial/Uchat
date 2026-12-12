@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -554,7 +555,11 @@ fun ChatsTabScreen(
             },
             onAudioCall = {
                 previewUser = null
-                viewModel.initiateCall(liveTarget)
+                viewModel.initiateCall(liveTarget, "audio")
+            },
+            onVideoCall = {
+                previewUser = null
+                viewModel.initiateCall(liveTarget, "video")
             },
             onAddContact = {
                 viewModel.addContact(liveTarget)
@@ -1056,6 +1061,7 @@ fun UserProfilePreviewSheet(
     onDismiss: () -> Unit,
     onStartChat: () -> Unit,
     onAudioCall: () -> Unit,
+    onVideoCall: () -> Unit,
     onAddContact: () -> Unit,
     onBlock: () -> Unit,
     onReport: () -> Unit
@@ -1153,26 +1159,38 @@ fun UserProfilePreviewSheet(
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = onStartChat,
                         shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f).testTag("preview_message_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isSelf) "Message Self" else "Chat")
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (isSelf) "Message Self" else "Chat", maxLines = 1)
                     }
                     if (!isSelf && !hidePresenceAndCalls) {
                         OutlinedButton(
                             onClick = onAudioCall,
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f).testTag("preview_audio_call_button")
                         ) {
                             Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Voice Call")
+                            Spacer(Modifier.width(5.dp))
+                            Text("Audio", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onVideoCall,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).testTag("preview_video_call_button")
+                        ) {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Video", maxLines = 1)
                         }
                     }
                 }

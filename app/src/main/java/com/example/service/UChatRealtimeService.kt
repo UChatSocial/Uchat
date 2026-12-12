@@ -66,7 +66,7 @@ object UChatAppVisibility {
 
 /**
  * Persistent remoteMessaging foreground service that keeps UChat connected over
- * Supabase Realtime so incoming voice calls wake even a closed screen and
+ * Supabase Realtime so incoming voice and video calls wake even a closed screen and
  * ongoing calls display a green status-bar call pill and chronometer card.
  */
 class UChatRealtimeService : Service() {
@@ -108,6 +108,7 @@ class UChatRealtimeService : Service() {
     private data class OngoingCallSpec(
         val callId: String,
         val peerName: String,
+        val callType: String = "audio",
         val isConnected: Boolean,
         val connectedSinceMs: Long
     )
@@ -144,6 +145,7 @@ class UChatRealtimeService : Service() {
             ACTION_START_ONGOING_CALL -> {
                 val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID).orEmpty()
                 val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
+                val callType = intent.getStringExtra(EXTRA_CALL_TYPE).orEmpty().ifBlank { "audio" }
                 val isConnected = intent.getBooleanExtra(EXTRA_IS_CONNECTED, false)
                 val connectedSinceMs = intent.getLongExtra(EXTRA_CONNECTED_SINCE_MS, System.currentTimeMillis())
                 if (callId.isNotBlank()) {
@@ -151,6 +153,7 @@ class UChatRealtimeService : Service() {
                     val spec = OngoingCallSpec(
                         callId = callId,
                         peerName = peerName,
+                        callType = callType,
                         isConnected = isConnected,
                         connectedSinceMs = connectedSinceMs
                     )
@@ -161,6 +164,7 @@ class UChatRealtimeService : Service() {
                             context = this,
                             callId = spec.callId,
                             peerName = spec.peerName,
+                            callType = spec.callType,
                             isConnected = spec.isConnected,
                             connectedSinceMs = spec.connectedSinceMs
                         )
@@ -234,6 +238,7 @@ class UChatRealtimeService : Service() {
                 context = this,
                 callId = activeSpec.callId,
                 peerName = activeSpec.peerName,
+                callType = activeSpec.callType,
                 isConnected = activeSpec.isConnected,
                 connectedSinceMs = activeSpec.connectedSinceMs
             )
@@ -470,6 +475,7 @@ class UChatRealtimeService : Service() {
             if (shouldAlert && activeNotifiedCallIds.add(callId)) {
                 val callerName = obj.optString("caller_name", "").ifBlank { "UChat User" }
                 val callerUsername = obj.optString("caller_username", "")
+                val callType = obj.optString("call_type", "audio")
                 val soundEnabled = settings?.soundEnabled != false
                 val ringtoneUri = settings?.ringtoneUri.orEmpty()
 
@@ -493,6 +499,7 @@ class UChatRealtimeService : Service() {
                     callId = callId,
                     callerName = callerName,
                     callerUsername = callerUsername,
+                    callType = callType,
                     soundEnabled = soundEnabled
                 )
                 val uiAlreadyRingingSameCall = UChatAppVisibility.isForeground &&
@@ -1124,6 +1131,7 @@ class UChatRealtimeService : Service() {
         const val ACTION_INLINE_REPLY = "com.example.action.INLINE_REPLY"
 
         private const val EXTRA_PEER_NAME = "extra_ongoing_peer_name"
+        private const val EXTRA_CALL_TYPE = "extra_ongoing_call_type"
         private const val EXTRA_IS_CONNECTED = "extra_ongoing_is_connected"
         private const val EXTRA_CONNECTED_SINCE_MS = "extra_ongoing_connected_since_ms"
 
@@ -1142,6 +1150,7 @@ class UChatRealtimeService : Service() {
             context: Context,
             callId: String,
             peerName: String,
+            callType: String = "audio",
             isConnected: Boolean,
             connectedSinceMs: Long
         ) {
@@ -1150,6 +1159,7 @@ class UChatRealtimeService : Service() {
                 action = ACTION_START_ONGOING_CALL
                 putExtra(NotificationHelper.EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
+                putExtra(EXTRA_CALL_TYPE, callType)
                 putExtra(EXTRA_IS_CONNECTED, isConnected)
                 putExtra(EXTRA_CONNECTED_SINCE_MS, connectedSinceMs)
             }

@@ -9,11 +9,15 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -52,6 +57,8 @@ import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,10 +104,13 @@ import com.example.data.model.IceCandidateRecord
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.media.CallAudioController
+import com.example.media.CloudflareRealtimeClient
+import com.example.media.RealtimeIceBundle
 import com.example.media.WebRtcCallEngine
 import com.example.media.WebRtcCallState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.WebRtcVideoRenderer
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.theme.LocalAppStrings
@@ -252,7 +262,7 @@ fun CallsTabScreen(
                         EmptyStateCard(
                             icon = Icons.Filled.Call,
                             title = "No recent calls",
-                            body = "Place a real-time voice call with any UChat user.",
+                            body = "Place a real-time audio or video call with any UChat user.",
                             action = {
                                 TextButton(onClick = { showNewCallSheet = true }) {
                                     Icon(Icons.Filled.AddIcCall, contentDescription = null)
@@ -283,14 +293,14 @@ fun CallsTabScreen(
                                     inSelectionMode = inSelectionMode,
                                     onLongPress = { toggleCallSelection(call) },
                                     onToggleSelect = { toggleCallSelection(call) },
-                                    onCallback = {
+                                    onCallback = { callType ->
                                         if (!canCallback) return@CallHistoryRow
                                         val target = peerProfile ?: UserProfile(
                                             userId = call.peerUid(myUid),
                                             username = livePeerUsername,
                                             displayName = livePeerName
                                         )
-                                        viewModel.initiateCall(target)
+                                        viewModel.initiateCall(target, callType)
                                     }
                                 )
                                 HorizontalDivider(
@@ -315,7 +325,7 @@ fun CallsTabScreen(
                     .padding(20.dp)
                     .testTag("fab_new_call")
             ) {
-                Icon(Icons.Filled.AddIcCall, contentDescription = "Start new voice call")
+                Icon(Icons.Filled.AddIcCall, contentDescription = "Start new call")
             }
         }
     }
@@ -382,7 +392,7 @@ fun CallsTabScreen(
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
                 Text(
-                    text = "Start Voice Call",
+                    text = "Start Audio or Video Call",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
@@ -401,18 +411,30 @@ fun CallsTabScreen(
                                 presenceNowMs = presenceNowMs,
                                 onClick = {
                                     showNewCallSheet = false
-                                    viewModel.initiateCall(user)
+                                    viewModel.initiateCall(user, "audio")
                                 },
                                 trailing = {
-                                    IconButton(onClick = {
-                                        showNewCallSheet = false
-                                        viewModel.initiateCall(user)
-                                    }) {
-                                        Icon(
-                                            Icons.Filled.Call,
-                                            contentDescription = "Voice call ${user.displayName}",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = {
+                                            showNewCallSheet = false
+                                            viewModel.initiateCall(user, "audio")
+                                        }) {
+                                            Icon(
+                                                Icons.Filled.Call,
+                                                contentDescription = "Voice call ${user.displayName}",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            showNewCallSheet = false
+                                            viewModel.initiateCall(user, "video")
+                                        }) {
+                                            Icon(
+                                                Icons.Filled.Videocam,
+                                                contentDescription = "Video call ${user.displayName}",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             )
@@ -436,9 +458,10 @@ private fun CallHistoryRow(
     inSelectionMode: Boolean,
     onLongPress: () -> Unit,
     onToggleSelect: () -> Unit,
-    onCallback: () -> Unit
+    onCallback: (String) -> Unit
 ) {
     val extended = LocalUChatColors.current
+    val isVideo = call.callType.equals("video", ignoreCase = true)
     val outgoing = call.outgoing(myUid)
     val missed = !outgoing && (call.status == "missed" || call.status == "rejected" || call.status == "cancelled")
     val directionIcon = when {
@@ -458,7 +481,7 @@ private fun CallHistoryRow(
             .combinedClickable(
                 onClick = {
                     if (inSelectionMode) onToggleSelect()
-                    else if (canCallback) onCallback()
+                    else if (canCallback) onCallback(if (isVideo) "video" else "audio")
                 },
                 onLongClick = onLongPress
             )
@@ -497,17 +520,23 @@ private fun CallHistoryRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(directionIcon, contentDescription = null, tint = statusTint, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
+                val typePrefix = if (isVideo) "Video • " else ""
                 val durLabel = if (call.durationSec > 0L) " • ${formatDurationSec(call.durationSec)}" else " • ${call.status}"
                 Text(
-                    text = "${formatTimestampShort(call.createdAt)}$durLabel",
+                    text = "$typePrefix${formatTimestampShort(call.createdAt)}$durLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
         if (!inSelectionMode && canCallback) {
-            IconButton(onClick = onCallback) {
-                Icon(Icons.Filled.Call, contentDescription = "Voice callback", tint = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { onCallback("audio") }) {
+                    Icon(Icons.Filled.Call, contentDescription = "Voice callback", tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(onClick = { onCallback("video") }) {
+                    Icon(Icons.Filled.Videocam, contentDescription = "Video callback", tint = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
@@ -531,6 +560,7 @@ fun ActiveCallOverlay(
     customRingtoneUri: String?,
     soundEnabled: Boolean,
     candidatesFlow: Flow<List<IceCandidateRecord>>,
+    loadRealtimeIceBundle: suspend () -> RealtimeIceBundle = { CloudflareRealtimeClient.peekCachedOrFallback() },
     autoAcceptIncoming: Boolean = false,
     minimized: Boolean = false,
     onMinimize: () -> Unit = {},
@@ -546,10 +576,13 @@ fun ActiveCallOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isOutgoing = call.outgoing(myUid)
+    val isVideo = call.callType.equals("video", ignoreCase = true)
 
     var micMuted by remember(call.id) { mutableStateOf(false) }
-    var speakerOn by remember(call.id) { mutableStateOf(false) }
+    var speakerOn by remember(call.id) { mutableStateOf(isVideo) }
     val latestSpeakerOn by rememberUpdatedState(speakerOn)
+    var cameraOn by remember(call.id) { mutableStateOf(isVideo) }
+    var controlsVisible by remember(call.id) { mutableStateOf(true) }
     var elapsedSec by remember(call.id) { mutableLongStateOf(0L) }
     var calleeAccepted by remember(call.id) {
         mutableStateOf(isOutgoing || call.status != "ringing" || autoAcceptIncoming)
@@ -559,6 +592,12 @@ fun ActiveCallOverlay(
     var lastAppliedAnswer by remember(call.id) { mutableStateOf<String?>(null) }
     var iceRestartCount by remember(call.id) { mutableLongStateOf(0L) }
     var iceNotice by remember(call.id) { mutableStateOf<String?>(null) }
+    var iceBundle by remember(call.id) { mutableStateOf<RealtimeIceBundle?>(null) }
+
+    LaunchedEffect(call.id) {
+        iceBundle = runCatching { loadRealtimeIceBundle() }
+            .getOrElse { CloudflareRealtimeClient.peekCachedOrFallback() }
+    }
 
     LaunchedEffect(call.id, autoAcceptIncoming) {
         if (autoAcceptIncoming && !isOutgoing && !calleeAccepted) {
@@ -572,20 +611,32 @@ fun ActiveCallOverlay(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     var permissionsChecked by remember(call.id) {
-        mutableStateOf(hasAudioPermission)
+        mutableStateOf(hasAudioPermission && (!isVideo || hasCameraPermission))
     }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasAudioPermission = granted || hasAudioPermission
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        hasAudioPermission = results[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
+        if (isVideo) {
+            hasCameraPermission = results[Manifest.permission.CAMERA] == true || hasCameraPermission
+        }
         permissionsChecked = true
     }
 
     fun requestMissingCallPermissions() {
-        if (!hasAudioPermission) {
-            permissionsLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        val missing = buildList {
+            if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+            if (isVideo && !hasCameraPermission) add(Manifest.permission.CAMERA)
+        }
+        if (missing.isNotEmpty()) {
+            permissionsLauncher.launch(missing.toTypedArray())
         } else {
             permissionsChecked = true
         }
@@ -596,7 +647,9 @@ fun ActiveCallOverlay(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val audioNow = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val camNow = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 if (audioNow) hasAudioPermission = true
+                if (camNow) hasCameraPermission = true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -612,7 +665,7 @@ fun ActiveCallOverlay(
     // Enter voice-communication audio mode once when call becomes outgoing or accepted
     LaunchedEffect(call.id, isIncomingRinging) {
         if (!isIncomingRinging) {
-            CallAudioController.prepareVoiceCallAudio(context, speakerOn)
+            CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
         }
     }
 
@@ -623,14 +676,14 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Hardware proximity sensor: turn screen off when held near ear in earpiece mode, wake when removed
-    val useProximitySensor = !isIncomingRinging && !speakerOn
+    // Hardware proximity sensor: turn screen off when held near ear in voice earpiece mode
+    val useProximitySensor = !isIncomingRinging && !isVideo && !speakerOn
     LaunchedEffect(call.id, useProximitySensor) {
         CallAudioController.setProximityScreenOffEnabled(context, useProximitySensor)
     }
 
-    // Keep screen awake while active voice call UI is visible on speakerphone
-    val keepScreenOn = !minimized && speakerOn
+    // Keep screen awake during active video calls or speakerphone calls
+    val keepScreenOn = !minimized && (isVideo || speakerOn)
     DisposableEffect(call.id, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -643,15 +696,20 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Start WebRTC voice engine once microphone permission is granted and (caller OR callee accepted)
-    val shouldStartWebRtc = permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted)
+    // Start Cloudflare Realtime WebRTC engine once mic permission + ICE credentials are ready and call is outgoing/accepted
+    val shouldStartWebRtc = permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted) && iceBundle != null
     val rtcEngine = remember(call.id, shouldStartWebRtc) {
         if (!shouldStartWebRtc) {
             null
         } else {
-            CallAudioController.prepareVoiceCallAudio(context, speakerOn)
+            val bundle = iceBundle ?: CloudflareRealtimeClient.peekCachedOrFallback()
+            CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
             WebRtcCallEngine(
                 context = context,
+                isVideoCall = isVideo,
+                canCaptureCamera = isVideo && hasCameraPermission,
+                iceServers = bundle.iceServers,
+                usingCloudflareRealtime = bundle.usingCloudflareTurn,
                 onLocalIceCandidate = { cand ->
                     onSendIceCandidate(cand.sdp, cand.sdpMid ?: "0", cand.sdpMLineIndex)
                 },
@@ -669,12 +727,18 @@ fun ActiveCallOverlay(
         }
     }
 
+    LaunchedEffect(rtcEngine, isVideo, hasCameraPermission) {
+        if (rtcEngine != null && isVideo && hasCameraPermission && cameraOn) {
+            rtcEngine.enableCameraAfterPermissionGranted()
+        }
+    }
+
     val rtcState by (rtcEngine?.state?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(WebRtcCallState()) })
     val allCandidates by candidatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val isLiveConnected = call.status == "connected" || rtcState.isConnected
 
-    // Standard voice call ringing timeout (45s): automatically disconnect unanswered calls
+    // Standard call ringing timeout (45s): automatically disconnect unanswered calls
     LaunchedEffect(call.id, call.status, calleeAccepted, isLiveConnected) {
         val isStillRinging = call.status == "ringing" && !isLiveConnected && (isOutgoing || !calleeAccepted)
         if (isStillRinging) {
@@ -739,7 +803,7 @@ fun ActiveCallOverlay(
                 !rtcState.isConnected
             if (stillBroken && iceRestartCount < 3L) {
                 iceRestartCount += 1L
-                iceNotice = "Reconnecting voice..."
+                iceNotice = if (isVideo) "Reconnecting video..." else "Reconnecting voice..."
                 rtcEngine.createOffer(iceRestart = true) { newOfferSdp ->
                     onPublishOffer(newOfferSdp)
                 }
@@ -766,7 +830,7 @@ fun ActiveCallOverlay(
     LaunchedEffect(call.id, call.status, calleeAccepted, soundEnabled) {
         if (call.status == "ringing" && !(!isOutgoing && calleeAccepted) && soundEnabled) {
             if (isOutgoing) {
-                CallAudioController.startOutgoingRingback(context, call.id, scope, speakerOn)
+                CallAudioController.startOutgoingRingback(context, call.id, scope, latestSpeakerOn)
             } else {
                 CallAudioController.startIncomingRingtone(context, call.id, customRingtoneUri)
             }
@@ -819,9 +883,15 @@ fun ActiveCallOverlay(
         isLiveConnected -> formatDurationSec(elapsedSec)
         iceNotice != null -> iceNotice!!
         call.status == "ringing" && isOutgoing -> "Ringing..."
-        isIncomingRinging -> "Incoming voice call"
+        isIncomingRinging -> if (isVideo) "Incoming video call" else "Incoming voice call"
         else -> "Connecting..."
     }
+
+    val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
+    val localVideoTrack = if (isVideo && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
+    val showRemoteFullScreen = isVideo && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
+    val showLocalFullScreenPreview = isVideo && !showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
+    val showLocalPiP = isVideo && showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
 
     Box(
         modifier = Modifier
@@ -831,119 +901,245 @@ fun ActiveCallOverlay(
                     listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
                 )
             )
+            .clickable(
+                enabled = showRemoteFullScreen,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                controlsVisible = !controlsVisible
+            }
             .testTag("active_call_overlay")
     ) {
-        // Top-left Minimize / Back button so users can collapse the running call into the green top bar
-        Surface(
-            color = Color.Black.copy(alpha = 0.42f),
-            shape = CircleShape,
+        // 1. Full-screen remote video or outgoing local video preview
+        if (showRemoteFullScreen && rtcEngine != null && remoteVideoTrack != null) {
+            WebRtcVideoRenderer(
+                videoTrack = remoteVideoTrack,
+                eglBaseContext = rtcEngine.eglBase.eglBaseContext,
+                mirror = false,
+                zOrderMediaOverlay = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (showLocalFullScreenPreview && rtcEngine != null && localVideoTrack != null) {
+            WebRtcVideoRenderer(
+                videoTrack = localVideoTrack,
+                eglBaseContext = rtcEngine.eglBase.eglBaseContext,
+                mirror = rtcState.isFrontCamera,
+                zOrderMediaOverlay = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Subtle legibility scrims over live video
+        if (showRemoteFullScreen || showLocalFullScreenPreview) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(240.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                        )
+                    )
+            )
+        }
+
+        // 2. Floating Picture-in-Picture local camera preview (tap to switch front/back camera)
+        if (showLocalPiP && rtcEngine != null && localVideoTrack != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 16.dp)
+                    .width(110.dp)
+                    .height(158.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF101316))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                    .clickable { rtcEngine.switchCamera() }
+                    .testTag("call_local_pip_preview")
+            ) {
+                WebRtcVideoRenderer(
+                    videoTrack = localVideoTrack,
+                    eglBaseContext = rtcEngine.eglBase.eglBaseContext,
+                    mirror = rtcState.isFrontCamera,
+                    zOrderMediaOverlay = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // 3. Top-left Minimize / Back button so users can collapse the running call into the green top bar
+        AnimatedVisibility(
+            visible = !showRemoteFullScreen || controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
                 .padding(start = 16.dp, top = 12.dp)
-                .size(48.dp)
-                .clip(CircleShape)
-                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                .clickable(onClick = onMinimize)
-                .testTag("call_minimize_button")
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Minimize call",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+            Surface(
+                color = Color.Black.copy(alpha = 0.46f),
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable(onClick = onMinimize)
+                    .testTag("call_minimize_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Minimize call",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
-        Column(
+        // 4. Caller / Peer header identity & live status pill
+        AnimatedVisibility(
+            visible = !showRemoteFullScreen || controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 72.dp, start = 24.dp, end = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(
+                    top = if (showRemoteFullScreen) 18.dp else 72.dp,
+                    start = if (showRemoteFullScreen) 72.dp else 24.dp,
+                    end = if (showLocalPiP) 136.dp else 24.dp
+                )
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(116.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
-            ) {
-                UserAvatar(
-                    name = peerDisplayName,
-                    avatarBase64 = peerAvatarBase64,
-                    size = 96.dp
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = peerDisplayName,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "@${call.peerUsername(myUid)}",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(14.dp))
-            Surface(
-                color = Color.Black.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!showRemoteFullScreen) {
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(116.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isLiveConnected) Color(0xFF25D366) else MaterialTheme.colorScheme.primary
-                            )
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isLiveConnected) {
-                            "${if (speakerOn) "Speaker" else "Earpiece"} • $statusLabel"
-                        } else {
-                            statusLabel
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
-                    )
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                    ) {
+                        UserAvatar(
+                            name = peerDisplayName,
+                            avatarBase64 = peerAvatarBase64,
+                            size = 96.dp
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
                 }
-            }
-            if (!hasAudioPermission && permissionsChecked) {
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { requestMissingCallPermissions() },
-                    modifier = Modifier.testTag("call_allow_mic_button")
-                ) {
-                    Text("Allow Microphone")
-                }
-            }
-            if (rtcState.errorMessage != null) {
-                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = rtcState.errorMessage ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center
+                    text = peerDisplayName,
+                    style = if (showRemoteFullScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
                 )
+                if (!showRemoteFullScreen) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "@${call.peerUsername(myUid)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(Modifier.height(if (showRemoteFullScreen) 6.dp else 14.dp))
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isLiveConnected) Color(0xFF25D366) else MaterialTheme.colorScheme.primary
+                                )
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val routePrefix = if (isLiveConnected) {
+                            if (speakerOn) "Speaker • " else "Earpiece • "
+                        } else ""
+                        val transportSuffix = when {
+                            isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
+                            isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
+                            else -> ""
+                        }
+                        Text(
+                            text = "$routePrefix$statusLabel$transportSuffix",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                    }
+                }
+                if (!hasAudioPermission && permissionsChecked) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { requestMissingCallPermissions() },
+                        modifier = Modifier.testTag("call_allow_mic_button")
+                    ) {
+                        Text("Allow Microphone")
+                    }
+                } else if (isVideo && !hasCameraPermission && permissionsChecked) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { requestMissingCallPermissions() },
+                        modifier = Modifier.testTag("call_allow_camera_button")
+                    ) {
+                        Text("Allow Camera")
+                    }
+                }
+                if (isVideo && rtcState.cameraError != null && hasCameraPermission) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = { rtcEngine?.retryCamera() },
+                        modifier = Modifier.testTag("call_retry_camera_button")
+                    ) {
+                        Text(
+                            text = rtcState.cameraError ?: "Retry Camera",
+                            color = Color(0xFFFFD60A),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                if (rtcState.errorMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = rtcState.errorMessage ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
 
-        // Bottom Floating Voice Call Controls Dock
-        Box(
+        // 5. Bottom Floating Call Controls Dock
+        AnimatedVisibility(
+            visible = !showRemoteFullScreen || controlsVisible || isIncomingRinging,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -951,7 +1147,7 @@ fun ActiveCallOverlay(
                 .fillMaxWidth()
         ) {
             Surface(
-                color = Color(0xFF121417).copy(alpha = 0.92f),
+                color = Color(0xFF121417).copy(alpha = 0.90f),
                 shape = RoundedCornerShape(32.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -976,7 +1172,7 @@ fun ActiveCallOverlay(
                             testTag = "call_reject_button"
                         )
                         CallCircleButton(
-                            icon = Icons.Filled.Call,
+                            icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
                             label = "Accept",
                             bg = Color(0xFF25D366),
                             iconTint = Color.Black,
@@ -992,7 +1188,7 @@ fun ActiveCallOverlay(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 20.dp, horizontal = 20.dp),
+                            .padding(vertical = 18.dp, horizontal = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
@@ -1004,6 +1200,7 @@ fun ActiveCallOverlay(
                                 label = if (micMuted) "Unmute" else "Mute",
                                 bg = if (micMuted) Color.White else Color.White.copy(alpha = 0.16f),
                                 iconTint = if (micMuted) Color.Black else Color.White,
+                                buttonSizeDp = if (isVideo) 54 else 58,
                                 onClick = {
                                     micMuted = !micMuted
                                     rtcEngine?.setMicMuted(micMuted)
@@ -1011,18 +1208,50 @@ fun ActiveCallOverlay(
                                 },
                                 testTag = "call_mute_button"
                             )
+                            if (isVideo) {
+                                CallCircleButton(
+                                    icon = if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                                    label = if (cameraOn) "Video" else "Cam Off",
+                                    bg = if (!cameraOn) Color.White else Color.White.copy(alpha = 0.16f),
+                                    iconTint = if (!cameraOn) Color.Black else Color.White,
+                                    buttonSizeDp = 54,
+                                    onClick = {
+                                        if (!hasCameraPermission) {
+                                            requestMissingCallPermissions()
+                                        } else {
+                                            cameraOn = !cameraOn
+                                            rtcEngine?.setCameraEnabled(cameraOn)
+                                        }
+                                    },
+                                    testTag = "call_camera_toggle_button"
+                                )
+                                CallCircleButton(
+                                    icon = Icons.Filled.Cameraswitch,
+                                    label = "Flip",
+                                    bg = Color.White.copy(alpha = 0.16f),
+                                    iconTint = Color.White,
+                                    buttonSizeDp = 54,
+                                    onClick = {
+                                        if (hasCameraPermission && cameraOn) {
+                                            rtcEngine?.switchCamera()
+                                        }
+                                    },
+                                    testTag = "call_flip_camera_button"
+                                )
+                            }
                             CallCircleButton(
                                 icon = if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
                                 label = if (speakerOn) "Speaker" else "Earpiece",
                                 bg = if (speakerOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
                                 iconTint = if (speakerOn) Color.Black else Color.White,
+                                buttonSizeDp = if (isVideo) 54 else 58,
                                 onClick = {
                                     speakerOn = !speakerOn
                                 },
                                 testTag = "call_speaker_button"
                             )
                         }
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(18.dp))
                         CallCircleButton(
                             icon = Icons.Filled.CallEnd,
                             label = if (call.status == "ringing" && isOutgoing) "Cancel" else "End Call",

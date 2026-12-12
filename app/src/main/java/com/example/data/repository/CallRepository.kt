@@ -9,8 +9,12 @@ import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseClient.Companion.jsonArrayToStringList
 import com.example.data.supabase.SupabaseClient.Companion.listToJsonArray
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
+import com.example.media.CloudflareRealtimeClient
+import com.example.media.RealtimeIceBundle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,8 +50,36 @@ class CallRepository(
             }
         }
 
-    fun observeIceCandidates(callId: String, userId: String): Flow<List<IceCandidateRecord>> =
-        supabase.observeTable(setOf("call_ice_candidates"), fallbackPollMs = 1_500L) {
+    fun observeIceCandidates(callId: String, userId: String): Flow<List<IceCandidateRecord>> = channelFlow {
+        val merged = linkedMapOf<String, IceCandidateRecord>()
+        val lock = Any()
+
+        fun addAndSnapshot(incoming: List<IceCandidateRecord>): List<IceCandidateRecord>? {
+            var changed = false
+            val snapshot = synchronized(lock) {
+                incoming.forEach { rec ->
+                    val key = "${rec.senderId}|${rec.sdpMid}|${rec.sdpMLineIndex}|${rec.candidate}"
+                    if (!merged.containsKey(key)) {
+                        merged[key] = rec
+                        changed = true
+                    }
+                }
+                if (changed) merged.values.toList() else null
+            }
+            return snapshot
+        }
+
+        // Fast path: receive ICE candidates immediately via Supabase Realtime broadcast (<80ms)
+        val liveJob = launch {
+            supabase.liveIceCandidates.collect { rec ->
+                if (rec.callId == callId && (rec.participantUids.isEmpty() || userId in rec.participantUids)) {
+                    addAndSnapshot(listOf(rec))?.let { send(it) }
+                }
+            }
+        }
+
+        // Durable path: replay & sync persisted call_ice_candidates rows for late-joining peers
+        val dbFlow = supabase.observeTable(setOf("call_ice_candidates"), fallbackPollMs = 1_500L) {
             val rows = supabase.restGet(
                 table = "call_ice_candidates",
                 queryParams = listOf(
@@ -58,12 +90,26 @@ class CallRepository(
             )
             List(rows.length()) { idx -> parseCandidate(rows.getJSONObject(idx)) }
         }
+        dbFlow.collect { rows ->
+            addAndSnapshot(rows)?.let { send(it) }
+        }
+        liveJob.cancel()
+    }
+
+    suspend fun getRealtimeIceBundle(forceRefresh: Boolean = false): RealtimeIceBundle =
+        CloudflareRealtimeClient.getIceServers(supabase, forceRefresh)
+
+    fun clearRealtimeIceCache() {
+        CloudflareRealtimeClient.clearCache()
+    }
 
     suspend fun startCall(
         caller: UserProfile,
-        callee: UserProfile
+        callee: UserProfile,
+        callType: String = "audio"
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val normalizedType = if (callType.equals("video", ignoreCase = true)) "video" else "audio"
         return try {
             val participants = listOf(uid, callee.userId)
             val now = nowIso()
@@ -75,7 +121,7 @@ class CallRepository(
                 put("callee_name", callee.displayName.take(60).ifBlank { callee.username })
                 put("callee_username", callee.username.take(30))
                 put("participant_uids", listToJsonArray(participants))
-                put("call_type", "audio")
+                put("call_type", normalizedType)
                 put("status", "ringing")
                 put("duration_sec", 0L)
                 put("updated_at", now)
@@ -162,14 +208,26 @@ class CallRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCandidate = sdp.take(2000)
         if (cleanCandidate.isBlank()) return Result.success(Unit)
+        val cleanMid = sdpMid.take(64)
+        val cleanIndex = sdpMLineIndex.coerceIn(0, 32)
+        val participants = call.participantUids.take(2)
+        // Broadcast immediately over Supabase Realtime WebSocket for instant ICE exchange
+        supabase.broadcastIceCandidate(
+            callId = call.id,
+            senderId = uid,
+            participantUids = participants,
+            candidate = cleanCandidate,
+            sdpMid = cleanMid,
+            sdpMLineIndex = cleanIndex
+        )
         return try {
             val payload = JSONObject().apply {
                 put("call_id", call.id)
                 put("sender_id", uid)
-                put("participant_uids", listToJsonArray(call.participantUids.take(2)))
+                put("participant_uids", listToJsonArray(participants))
                 put("candidate", cleanCandidate)
-                put("sdp_mid", sdpMid.take(64))
-                put("sdp_mline_index", sdpMLineIndex.coerceIn(0, 32))
+                put("sdp_mid", cleanMid)
+                put("sdp_mline_index", cleanIndex)
             }
             supabase.restPost("call_ice_candidates", payload)
             Result.success(Unit)

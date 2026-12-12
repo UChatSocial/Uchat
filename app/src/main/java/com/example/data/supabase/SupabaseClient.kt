@@ -3,6 +3,7 @@ package com.example.data.supabase
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.model.IceCandidateRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,9 @@ class SupabaseClient(
     private val _tableChanges = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val tableChanges: kotlinx.coroutines.flow.SharedFlow<String> get() = _tableChanges
 
+    private val _liveIceCandidates = MutableSharedFlow<IceCandidateRecord>(extraBufferCapacity = 128)
+    val liveIceCandidates: kotlinx.coroutines.flow.SharedFlow<IceCandidateRecord> get() = _liveIceCandidates
+
     @Volatile
     private var realtimeSocket: WebSocket? = null
 
@@ -141,6 +145,42 @@ class SupabaseClient(
                         .put("type", "broadcast")
                         .put("event", "table_changed")
                         .put("payload", JSONObject().put("table", table))
+                )
+                .put("ref", refCounter.getAndIncrement().toString())
+            ws.send(frame.toString())
+        }
+    }
+
+    /**
+     * Broadcasts a WebRTC ICE candidate directly over the active Supabase Realtime WebSocket
+     * for sub-100ms P2P/TURN hole-punching, complementing durable Postgres storage.
+     */
+    fun broadcastIceCandidate(
+        callId: String,
+        senderId: String,
+        participantUids: List<String>,
+        candidate: String,
+        sdpMid: String,
+        sdpMLineIndex: Int
+    ) {
+        val ws = realtimeSocket ?: return
+        runCatching {
+            val data = JSONObject()
+                .put("call_id", callId)
+                .put("sender_id", senderId)
+                .put("participant_uids", listToJsonArray(participantUids))
+                .put("candidate", candidate)
+                .put("sdp_mid", sdpMid)
+                .put("sdp_mline_index", sdpMLineIndex)
+            val frame = JSONObject()
+                .put("topic", REALTIME_TOPIC)
+                .put("event", "broadcast")
+                .put(
+                    "payload",
+                    JSONObject()
+                        .put("type", "broadcast")
+                        .put("event", "webrtc_ice")
+                        .put("payload", data)
                 )
                 .put("ref", refCounter.getAndIncrement().toString())
             ws.send(frame.toString())
@@ -225,9 +265,29 @@ class SupabaseClient(
                     when (event) {
                         "broadcast" -> {
                             val outer = msg.optJSONObject("payload")
+                            val broadcastEvent = outer?.optString("event", "").orEmpty()
                             val inner = outer?.optJSONObject("payload")
-                            val table = inner?.optString("table", "").orEmpty()
-                            _tableChanges.tryEmit(table.ifBlank { "*" })
+                            if (broadcastEvent == "webrtc_ice" && inner != null) {
+                                val candStr = inner.optString("candidate", "")
+                                val cid = inner.optString("call_id", "")
+                                val sid = inner.optString("sender_id", "")
+                                if (cid.isNotBlank() && candStr.isNotBlank()) {
+                                    _liveIceCandidates.tryEmit(
+                                        IceCandidateRecord(
+                                            id = "rt_${cid}_${candStr.hashCode()}",
+                                            callId = cid,
+                                            senderId = sid,
+                                            participantUids = jsonArrayToStringList(inner.optJSONArray("participant_uids")),
+                                            candidate = candStr,
+                                            sdpMid = inner.optString("sdp_mid", "0"),
+                                            sdpMLineIndex = inner.optLong("sdp_mline_index", 0L)
+                                        )
+                                    )
+                                }
+                            } else {
+                                val table = inner?.optString("table", "").orEmpty()
+                                _tableChanges.tryEmit(table.ifBlank { "*" })
+                            }
                         }
                         "postgres_changes" -> {
                             val data = msg.optJSONObject("payload")?.optJSONObject("data")

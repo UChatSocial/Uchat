@@ -45,6 +45,7 @@ import com.example.media.AttachmentPolicy
 import com.example.media.IncomingShareHelper
 import com.example.media.IncomingSharePayload
 import com.example.media.MediaUtils
+import com.example.media.RealtimeIceBundle
 import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -136,6 +137,9 @@ class UChatViewModel(
     private var launchedViaSystemInstaller: Boolean = false
 
     init {
+        viewModelScope.launch {
+            runCatching { callRepo.getRealtimeIceBundle() }
+        }
         viewModelScope.launch {
             AppUpdateInstallReceiver.events.collect { event ->
                 val release = pendingInstallRelease
@@ -1741,7 +1745,10 @@ class UChatViewModel(
                 emit(emptyList())
             }
 
-    fun initiateCall(peer: UserProfile) {
+    suspend fun loadRealtimeIceBundle(forceRefresh: Boolean = false): RealtimeIceBundle =
+        callRepo.getRealtimeIceBundle(forceRefresh)
+
+    fun initiateCall(peer: UserProfile, callType: String = "audio") {
         val me = (myProfileState.value as? UiState.Success)?.data ?: return
         if (peer.userId == currentUserId) {
             showStatus("Cannot start a call with yourself")
@@ -1749,15 +1756,17 @@ class UChatViewModel(
         }
         val livePeer = presenceByUidState.value[peer.userId] ?: peer
         if (peer.hidesPresenceAndCalls() || livePeer.hidesPresenceAndCalls()) {
-            showStatus("Voice calls are unavailable for this account")
+            showStatus("Voice and video calls are unavailable for this account")
             return
         }
         if (blockedUsersState.value.any { it.blockedUid == peer.userId }) {
             showStatus("You blocked this user. Unblock them before calling.")
             return
         }
+        val normalizedType = if (callType.equals("video", ignoreCase = true)) "video" else "audio"
         viewModelScope.launch {
-            callRepo.startCall(me, livePeer)
+            launch { runCatching { callRepo.getRealtimeIceBundle() } }
+            callRepo.startCall(me, livePeer, normalizedType)
                 .onFailure { showStatus(it.message ?: "Unable to place call") }
         }
     }

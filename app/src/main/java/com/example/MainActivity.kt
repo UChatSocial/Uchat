@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Settings
@@ -122,6 +123,7 @@ import com.example.data.supabase.UChatAuthManager
 import com.example.data.update.AppUpdateChecker
 import com.example.data.update.AppUpdateState
 import com.example.media.AttachmentPolicy
+import com.example.media.CloudflareRealtimeClient
 import com.example.media.IncomingShareHelper
 import com.example.media.IncomingSharePayload
 import com.example.media.NotificationHelper
@@ -404,6 +406,7 @@ fun UChatAppRoot(
                     savedAccounts = savedAccounts,
                     onSwitchAccount = { target ->
                         rootScope.launch {
+                            CloudflareRealtimeClient.clearCache()
                             authManager.switchAccount(target)
                         }
                     },
@@ -413,6 +416,7 @@ fun UChatAppRoot(
                             UChatRealtimeService.stop(context)
                             UChatAppVisibility.activeConversationId = null
                             UChatAppVisibility.activeCallId = null
+                            CloudflareRealtimeClient.clearCache()
                             supabase.disconnectRealtime()
                             authManager.signOutCurrentAccount(
                                 switchToNextIfAvailable = true,
@@ -426,6 +430,7 @@ fun UChatAppRoot(
                                 UChatRealtimeService.stop(context)
                                 UChatAppVisibility.activeConversationId = null
                                 UChatAppVisibility.activeCallId = null
+                                CloudflareRealtimeClient.clearCache()
                                 supabase.disconnectRealtime()
                             }
                             authManager.signOutSpecificAccount(target, beforeCleanupIfCurrent)
@@ -436,6 +441,7 @@ fun UChatAppRoot(
                             UChatRealtimeService.stop(context)
                             UChatAppVisibility.activeConversationId = null
                             UChatAppVisibility.activeCallId = null
+                            CloudflareRealtimeClient.clearCache()
                             supabase.disconnectRealtime()
                             authManager.signOutAllAccounts(beforeCleanup)
                         }
@@ -910,6 +916,7 @@ private fun AuthenticatedUChatApp(
                     callId = activeCall.id,
                     callerName = activeCall.callerName,
                     callerUsername = activeCall.callerUsername,
+                    callType = activeCall.callType,
                     soundEnabled = settings.soundEnabled
                 )
             }
@@ -923,6 +930,7 @@ private fun AuthenticatedUChatApp(
                     context = context,
                     callId = activeCall.id,
                     peerName = liveCallPeerName.ifBlank { activeCall.peerName(currentUserId) },
+                    callType = activeCall.callType,
                     isConnected = ongoingCallConnected || activeCall.status == "connected",
                     connectedSinceMs = ongoingCallConnectedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
                 )
@@ -1036,6 +1044,7 @@ private fun AuthenticatedUChatApp(
                                 if (runningCall != null) {
                                     MinimizedCallGreenTopBar(
                                         peerName = liveCallPeerName.ifBlank { runningCall.peerName(currentUserId) },
+                                        isVideo = runningCall.callType.equals("video", ignoreCase = true),
                                         isConnected = ongoingCallConnected || runningCall.status == "connected",
                                         elapsedSec = ongoingCallElapsedSec,
                                         onReturnToCall = { isCallMinimized = false },
@@ -1450,6 +1459,7 @@ private fun AuthenticatedUChatApp(
                 customRingtoneUri = settings.ringtoneUri,
                 soundEnabled = settings.soundEnabled,
                 candidatesFlow = candidatesFlow,
+                loadRealtimeIceBundle = { viewModel.loadRealtimeIceBundle() },
                 autoAcceptIncoming = pendingAutoAcceptCallId == activeCall.id,
                 minimized = isCallMinimized,
                 onMinimize = { isCallMinimized = true },
@@ -1500,6 +1510,7 @@ private fun AuthenticatedUChatApp(
 @Composable
 private fun MinimizedCallGreenTopBar(
     peerName: String,
+    isVideo: Boolean,
     isConnected: Boolean,
     elapsedSec: Long,
     onReturnToCall: () -> Unit,
@@ -1534,8 +1545,8 @@ private fun MinimizedCallGreenTopBar(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Call,
-                    contentDescription = "Ongoing voice call",
+                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                    contentDescription = if (isVideo) "Ongoing video call" else "Ongoing voice call",
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
