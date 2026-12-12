@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -548,6 +549,7 @@ fun ActiveCallOverlay(
 
     var micMuted by remember(call.id) { mutableStateOf(false) }
     var speakerOn by remember(call.id) { mutableStateOf(false) }
+    val latestSpeakerOn by rememberUpdatedState(speakerOn)
     var elapsedSec by remember(call.id) { mutableLongStateOf(0L) }
     var calleeAccepted by remember(call.id) {
         mutableStateOf(isOutgoing || call.status != "ringing" || autoAcceptIncoming)
@@ -555,7 +557,7 @@ fun ActiveCallOverlay(
     var offerPublished by remember(call.id) { mutableStateOf(false) }
     var lastAppliedOffer by remember(call.id) { mutableStateOf<String?>(null) }
     var lastAppliedAnswer by remember(call.id) { mutableStateOf<String?>(null) }
-    var iceRestartAttempted by remember(call.id) { mutableStateOf(false) }
+    var iceRestartCount by remember(call.id) { mutableLongStateOf(0L) }
     var iceNotice by remember(call.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(call.id, autoAcceptIncoming) {
@@ -607,10 +609,17 @@ fun ActiveCallOverlay(
 
     val isIncomingRinging = call.status == "ringing" && !isOutgoing && !calleeAccepted
 
-    // Prepare voice communication audio mode + earpiece/speaker route as soon as call is active
-    LaunchedEffect(call.id, isIncomingRinging, speakerOn) {
+    // Enter voice-communication audio mode once when call becomes outgoing or accepted
+    LaunchedEffect(call.id, isIncomingRinging) {
         if (!isIncomingRinging) {
             CallAudioController.prepareVoiceCallAudio(context, speakerOn)
+        }
+    }
+
+    // Single source of truth for earpiece / speakerphone routing toggles (no double-thrashing)
+    LaunchedEffect(call.id, isIncomingRinging, speakerOn) {
+        if (!isIncomingRinging) {
+            CallAudioController.setSpeakerphoneOn(context, speakerOn)
         }
     }
 
@@ -649,6 +658,9 @@ fun ActiveCallOverlay(
                 onIceConnected = {
                     iceNotice = null
                     onMarkConnected()
+                },
+                onRemoteAudioReady = {
+                    CallAudioController.setSpeakerphoneOn(context, latestSpeakerOn)
                 },
                 onIceDisconnectedOrFailed = { reason ->
                     iceNotice = reason
@@ -710,14 +722,24 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Automatic ICE restart if caller stays stuck connecting/failed for 12s after answer arrives
-    LaunchedEffect(rtcEngine, isOutgoing, lastAppliedAnswer, rtcState.isConnected, rtcState.iceState) {
-        if (rtcEngine != null && isOutgoing && !lastAppliedAnswer.isNullOrBlank() && !rtcState.isConnected && !iceRestartAttempted) {
-            val waitMs = if (rtcState.iceState == "FAILED") 2_000L else 12_000L
+    // Multi-attempt automatic ICE restart if caller stays stuck connecting/disconnected/failed (handles Wi-Fi <-> 5G switches)
+    LaunchedEffect(rtcEngine, isOutgoing, lastAppliedAnswer, rtcState.iceState, iceRestartCount) {
+        val needsRecovery = rtcState.iceState == "FAILED" ||
+            rtcState.iceState == "DISCONNECTED" ||
+            (!rtcState.isConnected && !lastAppliedAnswer.isNullOrBlank())
+        if (rtcEngine != null && isOutgoing && !lastAppliedAnswer.isNullOrBlank() && needsRecovery && iceRestartCount < 3L) {
+            val waitMs = when (rtcState.iceState) {
+                "FAILED" -> 2_000L
+                "DISCONNECTED" -> 4_500L
+                else -> 9_000L
+            }
             delay(waitMs)
-            if (!rtcState.isConnected && !iceRestartAttempted) {
-                iceRestartAttempted = true
-                iceNotice = "Switching to relay connection..."
+            val stillBroken = rtcState.iceState == "FAILED" ||
+                rtcState.iceState == "DISCONNECTED" ||
+                !rtcState.isConnected
+            if (stillBroken && iceRestartCount < 3L) {
+                iceRestartCount += 1L
+                iceNotice = "Reconnecting voice..."
                 rtcEngine.createOffer(iceRestart = true) { newOfferSdp ->
                     onPublishOffer(newOfferSdp)
                 }
@@ -740,11 +762,11 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Ringtone / Ringback lifecycle
+    // Ringtone / Ringback lifecycle (continuous PCM AudioTrack ringback for outgoing, resilient looped ringtone for incoming)
     LaunchedEffect(call.id, call.status, calleeAccepted, soundEnabled) {
         if (call.status == "ringing" && !(!isOutgoing && calleeAccepted) && soundEnabled) {
             if (isOutgoing) {
-                CallAudioController.startOutgoingRingback(call.id, scope)
+                CallAudioController.startOutgoingRingback(context, call.id, scope, speakerOn)
             } else {
                 CallAudioController.startIncomingRingtone(context, call.id, customRingtoneUri)
             }
@@ -753,10 +775,13 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Re-apply speaker/earpiece route right after WebRTC audio track starts & count live call duration
+    // Re-apply speaker/earpiece route right after WebRTC audio track connects & count live call duration
     LaunchedEffect(call.id, isLiveConnected) {
         if (isLiveConnected) {
-            CallAudioController.setSpeakerphoneOn(context, speakerOn)
+            CallAudioController.stopAllTones()
+            CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
+            delay(350L)
+            CallAudioController.setSpeakerphoneOn(context, latestSpeakerOn)
             while (true) {
                 delay(1000L)
                 elapsedSec += 1L
@@ -993,7 +1018,6 @@ fun ActiveCallOverlay(
                                 iconTint = if (speakerOn) Color.Black else Color.White,
                                 onClick = {
                                     speakerOn = !speakerOn
-                                    CallAudioController.setSpeakerphoneOn(context, speakerOn)
                                 },
                                 testTag = "call_speaker_button"
                             )

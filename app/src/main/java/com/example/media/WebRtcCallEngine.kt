@@ -1,6 +1,7 @@
 package com.example.media
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.MediaRecorder
 import android.os.Handler
@@ -36,12 +37,17 @@ data class WebRtcCallState(
 )
 
 /**
- * Peer-to-peer WebRTC voice call engine tuned for reliable low-latency audio across Android devices.
+ * Peer-to-peer WebRTC voice call engine tuned for reliable, crisp low-latency audio across Android:
+ * - Explicit USAGE_VOICE_COMMUNICATION AudioAttributes on JavaAudioDeviceModule so earpiece,
+ *   speakerphone, and Bluetooth routing work seamlessly on Android 12–15 OEMs.
+ * - Opus in-band FEC (useinbandfec=1) & continuous transmission (usedtx=0) for natural voice on 4G/5G.
+ * - Multi-STUN + UDP/TCP/TLS TURN relays with continual ICE gathering & multi-attempt ICE restart.
  */
 class WebRtcCallEngine(
     context: Context,
     private val onLocalIceCandidate: (IceCandidate) -> Unit,
     private val onIceConnected: () -> Unit,
+    private val onRemoteAudioReady: () -> Unit = {},
     private val onIceDisconnectedOrFailed: (String) -> Unit
 ) {
     companion object {
@@ -50,6 +56,8 @@ class WebRtcCallEngine(
         val ICE_SERVERS: List<PeerConnection.IceServer> = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
             PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
@@ -90,6 +98,8 @@ class WebRtcCallEngine(
     private val connectedNotified = AtomicBoolean(false)
 
     @Volatile
+    private var micMutedState = false
+    @Volatile
     private var released = false
 
     init {
@@ -109,6 +119,7 @@ class WebRtcCallEngine(
 
     private fun notifyConnectedOnce() {
         _state.value = _state.value.copy(isConnected = true, errorMessage = null)
+        postMain { onRemoteAudioReady() }
         if (connectedNotified.compareAndSet(false, true)) {
             postMain { onIceConnected() }
         }
@@ -123,9 +134,15 @@ class WebRtcCallEngine(
                 PeerConnectionFactory.initialize(initOptions)
             }
 
+            val callAudioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+
             val adm = JavaAudioDeviceModule.builder(appContext)
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(AudioFormat.ENCODING_PCM_16BIT)
+                .setAudioAttributes(callAudioAttributes)
                 .setUseHardwareAcousticEchoCanceler(
                     JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
                 )
@@ -161,6 +178,9 @@ class WebRtcCallEngine(
                     }
                 })
                 .createAudioDeviceModule()
+            // Clear any leftover mute flags from a prior call session
+            runCatching { adm.setMicrophoneMute(false) }
+            runCatching { adm.setSpeakerMute(false) }
             audioDeviceModule = adm
 
             val factory = PeerConnectionFactory.builder()
@@ -220,6 +240,7 @@ class WebRtcCallEngine(
                     if (track is AudioTrack) {
                         track.setEnabled(true)
                         track.setVolume(1.0)
+                        postMain { onRemoteAudioReady() }
                     }
                 }
 
@@ -229,6 +250,7 @@ class WebRtcCallEngine(
                     if (track is AudioTrack) {
                         track.setEnabled(true)
                         track.setVolume(1.0)
+                        postMain { onRemoteAudioReady() }
                     }
                 }
 
@@ -238,9 +260,14 @@ class WebRtcCallEngine(
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
                 override fun onAddStream(stream: MediaStream?) {
                     if (released) return
+                    var foundAudio = false
                     stream?.audioTracks?.forEach {
                         it.setEnabled(true)
                         it.setVolume(1.0)
+                        foundAudio = true
+                    }
+                    if (foundAudio) {
+                        postMain { onRemoteAudioReady() }
                     }
                 }
                 override fun onRemoveStream(stream: MediaStream?) = Unit
@@ -263,15 +290,43 @@ class WebRtcCallEngine(
             mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
         }
         val aSource = factory.createAudioSource(audioConstraints)
         val aTrack = factory.createAudioTrack("uchat_audio_0", aSource).apply {
-            setEnabled(true)
+            setEnabled(!micMutedState)
             setVolume(1.0)
         }
         audioSource = aSource
         localAudioTrack = aTrack
         pc.addTrack(aTrack, listOf("uchat_stream"))
+    }
+
+    /**
+     * Enhances Opus voice SDP parameters for cellular resilience:
+     * enables in-band FEC (packet loss recovery) and disables aggressive DTX cutouts.
+     */
+    private fun tuneOpusVoiceSdp(sdp: String): String {
+        val lines = sdp.split("\r\n").toMutableList()
+        val opusPayload = lines.firstOrNull {
+            it.startsWith("a=rtpmap:") && it.contains("opus/48000", ignoreCase = true)
+        }?.substringAfter("a=rtpmap:")?.substringBefore(" ") ?: return sdp
+
+        val fmtpPrefix = "a=fmtp:$opusPayload "
+        val fmtpIdx = lines.indexOfFirst { it.startsWith(fmtpPrefix) }
+        if (fmtpIdx >= 0) {
+            var line = lines[fmtpIdx]
+            if (!line.contains("useinbandfec=")) line += ";useinbandfec=1"
+            if (!line.contains("usedtx=")) line += ";usedtx=0"
+            if (!line.contains("maxaveragebitrate=")) line += ";maxaveragebitrate=32000"
+            lines[fmtpIdx] = line
+        } else {
+            val rtpmapIdx = lines.indexOfFirst { it.startsWith("a=rtpmap:$opusPayload ") }
+            if (rtpmapIdx >= 0) {
+                lines.add(rtpmapIdx + 1, "a=fmtp:$opusPayload minptime=10;useinbandfec=1;usedtx=0;maxaveragebitrate=32000")
+            }
+        }
+        return lines.joinToString("\r\n")
     }
 
     fun createOffer(iceRestart: Boolean = false, onOfferCreated: (String) -> Unit) {
@@ -286,11 +341,12 @@ class WebRtcCallEngine(
         pc.createOffer(object : SimpleSdpObserver("createOffer") {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (released || desc == null) return
+                val tuned = SessionDescription(desc.type, tuneOpusVoiceSdp(desc.description))
                 pc.setLocalDescription(object : SimpleSdpObserver("setLocalOffer") {
                     override fun onSetSuccess() {
-                        if (!released) postMain { onOfferCreated(desc.description) }
+                        if (!released) postMain { onOfferCreated(tuned.description) }
                     }
-                }, desc)
+                }, tuned)
             }
         }, constraints)
     }
@@ -312,11 +368,12 @@ class WebRtcCallEngine(
                 pc.createAnswer(object : SimpleSdpObserver("createAnswer") {
                     override fun onCreateSuccess(answerDesc: SessionDescription?) {
                         if (released || answerDesc == null) return
+                        val tuned = SessionDescription(answerDesc.type, tuneOpusVoiceSdp(answerDesc.description))
                         pc.setLocalDescription(object : SimpleSdpObserver("setLocalAnswer") {
                             override fun onSetSuccess() {
-                                if (!released) postMain { onAnswerCreated(answerDesc.description) }
+                                if (!released) postMain { onAnswerCreated(tuned.description) }
                             }
-                        }, answerDesc)
+                        }, tuned)
                     }
                 }, constraints)
             }
@@ -377,6 +434,7 @@ class WebRtcCallEngine(
     }
 
     fun setMicMuted(muted: Boolean) {
+        micMutedState = muted
         runCatching { localAudioTrack?.setEnabled(!muted) }
         runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
     }

@@ -286,7 +286,8 @@ fun ChatContactInfoScreen(
         visibleAvatar != UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
 
     val listState = rememberLazyListState()
-    val collapseRangePx = with(LocalDensity.current) { 185.dp.toPx() }
+    val collapseRangeDp = 172.dp
+    val collapseRangePx = with(LocalDensity.current) { collapseRangeDp.toPx() }
     val collapseProgress by remember(collapseRangePx) {
         derivedStateOf {
             when {
@@ -295,21 +296,44 @@ fun ChatContactInfoScreen(
             }
         }
     }
-    val collapsedHeaderAlpha = ((collapseProgress - 0.35f) / 0.55f).coerceIn(0f, 1f)
-    val heroAvatarScale = (1f - 0.48f * collapseProgress).coerceIn(0.52f, 1f)
-    val heroAvatarAlpha = (1f - collapseProgress * 1.35f).coerceIn(0f, 1f)
+    // Non-overlapping fade curves so the big center avatar completely vanishes before the compact top bar appears
+    val heroAvatarScale = (1f - 0.42f * collapseProgress).coerceIn(0.58f, 1f)
+    val heroAvatarAlpha = (1f - (collapseProgress / 0.46f)).coerceIn(0f, 1f)
+    val collapsedHeaderAlpha = ((collapseProgress - 0.54f) / 0.36f).coerceIn(0f, 1f)
+
+    // Smoothly snap to fully expanded or fully collapsed when the user releases mid-transition
+    LaunchedEffect(listState.isScrollInProgress, collapseRangePx) {
+        if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
+            val offset = listState.firstVisibleItemScrollOffset
+            val progress = (offset / collapseRangePx).coerceIn(0f, 1f)
+            if (progress in 0.03f..0.97f) {
+                val targetOffset = if (progress >= 0.48f) collapseRangePx.toInt() else 0
+                listState.animateScrollToItem(index = 0, scrollOffset = targetOffset)
+            }
+        }
+    }
 
     GlassAmbientBackdrop(
         modifier = Modifier
             .fillMaxSize()
             .testTag("chat_contact_info_screen")
     ) {
+        androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val viewportHeight = maxHeight
+            val isSparseContent = (selectedTab == ContactInfoTab.MEDIA && totalMediaCount <= 3) ||
+                (selectedTab == ContactInfoTab.LINKS && sharedLinks.size <= 3)
+            val tailClearanceHeight = if (isSparseContent) {
+                (viewportHeight * 0.40f).coerceAtLeast(240.dp)
+            } else {
+                56.dp
+            }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(bottom = 32.dp)
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             // 1. Contact Header Section (matches Settings page ambient glass background, photo shrinks smoothly on scroll)
             item(key = "contact_hero") {
@@ -753,6 +777,12 @@ fun ChatContactInfoScreen(
                     }
                 }
             }
+
+            // Adaptive bottom runway so tall phones can always complete the full header collapse cleanly
+            item(key = "scroll_tail_clearance") {
+                Spacer(Modifier.height(tailClearanceHeight))
+            }
+        }
         }
 
         // Sticky Pinned Top Navigation Bar with smooth collapsing circular avatar + name on scroll
