@@ -140,6 +140,7 @@ import com.example.data.supabase.UChatSession
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.components.StatusBarBlurOverlay
+import com.example.ui.components.StatusBarUpdateLoadingBar
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AdminPasscodeScreen
@@ -1504,6 +1505,12 @@ private fun AuthenticatedUChatApp(
                 }
             )
         }
+
+        // Thin Green -> Blue -> Violet status-bar top loading line while app update is in progress
+        StatusBarUpdateLoadingBar(
+            updateState = updateState,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
         }
     }
 }
