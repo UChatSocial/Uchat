@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -210,6 +211,7 @@ private fun SettingsMainOverview(
     val isDark = LocalUChatColors.current.isDarkTheme
     val currentLanguage by AppLanguageManager.language.collectAsStateWithLifecycle()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -217,7 +219,7 @@ private fun SettingsMainOverview(
     val quickAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && profile != null) {
             scope.launch {
-                val compressed = MediaUtils.compressUriToBase64(context, uri, 320, 140_000)
+                val compressed = MediaUtils.compressProfilePhotoToBase64(context, uri)
                 if (compressed != null) {
                     viewModel.updateMyProfile(
                         currentUsername = profile.username,
@@ -316,7 +318,7 @@ private fun SettingsMainOverview(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 12.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

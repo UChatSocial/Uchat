@@ -1425,7 +1425,14 @@ fun ChatDetailScreen(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
                 Text("Share in Chat", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -1553,7 +1560,13 @@ fun ChatDetailScreen(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(modifier = Modifier.padding(bottom = 28.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 28.dp)
+            ) {
                 if (!disallowEmojiReactions) {
                     Box(
                         modifier = Modifier
@@ -1674,16 +1687,20 @@ fun ChatDetailScreen(
                 composerText = reviewDraft
                 pendingPrivilegedSendDraft = null
             },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .statusBarsPadding()
+                    .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                contentAlignment = Alignment.TopCenter
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1703,7 +1720,6 @@ fun ChatDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1746,66 +1762,74 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        // Higher preview box showing the written message above the editor
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Message Written (Recipient View):",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Surface(
-                                color = LocalUChatColors.current.outgoingBubble,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                        RoundedCornerShape(16.dp)
-                                    )
-                                    .testTag("privileged_send_confirm_preview")
-                            ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // Higher preview box showing the written message above the editor
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = previewAnnotated,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    text = "Message Written (Recipient View):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Surface(
+                                    color = LocalUChatColors.current.outgoingBubble,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .testTag("privileged_send_confirm_preview")
+                                ) {
+                                    Text(
+                                        text = previewAnnotated,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    )
+                                }
+                            }
+
+                            // Editable box with rich text formatting right inside the confirmation popup
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Edit Before Sending (Optional):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                RichTextFormattingToolbar(
+                                    value = reviewDraft,
+                                    onValueChange = { updated ->
+                                        reviewDraft = updated
+                                        composerText = updated
+                                    }
+                                )
+                                OutlinedTextField(
+                                    value = reviewDraft,
+                                    onValueChange = { next ->
+                                        val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 4000)
+                                        reviewDraft = cleaned
+                                        composerText = cleaned
+                                    },
+                                    visualTransformation = RichTextVisualTransformation,
+                                    placeholder = { Text("Edit your message...") },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("privileged_send_confirm_editor")
                                 )
                             }
-                        }
-
-                        // Editable box with rich text formatting right inside the confirmation popup
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Edit Before Sending (Optional):",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            RichTextFormattingToolbar(
-                                value = reviewDraft,
-                                onValueChange = { updated ->
-                                    reviewDraft = updated
-                                    composerText = updated
-                                }
-                            )
-                            OutlinedTextField(
-                                value = reviewDraft,
-                                onValueChange = { next ->
-                                    val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 4000)
-                                    reviewDraft = cleaned
-                                    composerText = cleaned
-                                },
-                                visualTransformation = RichTextVisualTransformation,
-                                placeholder = { Text("Edit your message...") },
-                                minLines = 2,
-                                maxLines = 6,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("privileged_send_confirm_editor")
-                            )
                         }
 
                         Row(
@@ -1820,7 +1844,7 @@ fun ChatDetailScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("privileged_send_cancel_button")
                             ) {
                                 Text("Cancel", fontWeight = FontWeight.SemiBold)
@@ -1844,7 +1868,7 @@ fun ChatDetailScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("privileged_send_confirm_button")
                             ) {
                                 Icon(
@@ -3041,6 +3065,9 @@ private fun GroupInfoBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {

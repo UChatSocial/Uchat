@@ -5,7 +5,9 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -160,11 +162,13 @@ import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatTheme
 import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,6 +187,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Immediately hand off to our single theme-aware UChat splash screen (no double splash)
+            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+        }
+        ThemeModeManager.initialize(this)
+        val systemNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val darkLaunch = when (ThemeModeManager.themeMode.value) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> systemNight
+        }
+        window.setBackgroundDrawable(ColorDrawable(if (darkLaunch) AndroidColor.BLACK else AndroidColor.WHITE))
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -197,14 +215,16 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
-        ThemeModeManager.initialize(this)
         AppIconManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
         AppLockManager.init(this)
         AppLanguageManager.init(this)
         com.example.data.security.E2eeCryptoManager.init(this)
-        NotificationHelper.ensureChannels(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            NotificationHelper.ensureChannels(this@MainActivity)
+            AppIconManager.syncFromPackageManager(this@MainActivity)
+        }
         applyCallLockscreenFlags(intent)
         captureIncomingIntent(intent)
         setContent {
@@ -357,8 +377,9 @@ fun UChatAppRoot(
             }
         } else if (initializing) {
             UChatTheme {
+                val initBg = if (LocalUChatColors.current.isDarkTheme) Color.Black else Color.White
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0xFFECEEF1)),
+                    modifier = Modifier.fillMaxSize().background(initBg),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -1298,7 +1319,7 @@ private fun AuthenticatedUChatApp(
                                 ) {
                                     HorizontalPager(
                                         state = pagerState,
-                                        beyondViewportPageCount = 1,
+                                        beyondViewportPageCount = 0,
                                         flingBehavior = PagerDefaults.flingBehavior(
                                             state = pagerState,
                                             snapPositionalThreshold = 0.20f

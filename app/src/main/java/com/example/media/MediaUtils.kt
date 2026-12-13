@@ -74,6 +74,63 @@ object MediaUtils {
         }
     }
 
+    /**
+     * High-quality profile photo encoder that preserves original clarity & detail:
+     * keeps resolution up to 1280px and encodes gently at 93%..80% JPEG quality (up to ~1.2 MB raw).
+     */
+    suspend fun compressProfilePhotoToBase64(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int = 1280,
+        maxBase64Chars: Int = 1_600_000
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            var sampleSize = 1
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            while (longest / sampleSize > maxDimension * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@withContext null
+
+            val ratio = maxDimension.toFloat() / max(rawBitmap.width, rawBitmap.height).coerceAtLeast(1)
+            val scaled = if (ratio < 1f) {
+                Bitmap.createScaledBitmap(
+                    rawBitmap,
+                    (rawBitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (rawBitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                rawBitmap
+            }
+            try {
+                var quality = 93
+                val baos = ByteArrayOutputStream()
+                var encoded: String
+                do {
+                    baos.reset()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                    encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                    quality -= 4
+                } while (encoded.length > maxBase64Chars && quality >= 78)
+
+                if (encoded.length <= maxBase64Chars) encoded else null
+            } finally {
+                if (scaled !== rawBitmap) scaled.recycle()
+                rawBitmap.recycle()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun compressBitmapToBase64(
         bitmap: Bitmap,
         maxDimension: Int = 720,

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,17 +41,18 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.AppIconManager
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatAppIcon
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val SplashGreyBackground = Color(0xFFECEEF1)
-private val SplashTitleColor = Color(0xFF14181F)
 private val SplashLogoBgDefault = Color(0xFF0B2418)
 
 /**
- * Universal branded splash screen rendered consistently across every Android device & OEM:
- * soft slight-grey full-bleed background with centered UChat logo and "UChat" wordmark text.
+ * Single universal branded splash screen rendered consistently across every Android device:
+ * pure Black background in Dark app theme or pure White background in Light app theme,
+ * with centered UChat logo and bold "UChat" wordmark text.
  */
 @Composable
 fun UChatSplashOverlay(
@@ -58,16 +60,32 @@ fun UChatSplashOverlay(
     onFinished: () -> Unit
 ) {
     val activeAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
+    val themeMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val isDarkTheme = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+    }
+
+    val backgroundColor = if (isDarkTheme) Color.Black else Color.White
+    val titleColor = if (isDarkTheme) Color.White else Color.Black
+    val logoBorderColor = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
+
     val view = LocalView.current
 
-    // Keep status and navigation bar icons dark & legible while slight-grey splash is visible
-    DisposableEffect(view) {
+    // Keep status and navigation bar icons cleanly contrasted against pure Black/White splash
+    DisposableEffect(view, isDarkTheme) {
         val window = (view.context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val prevLightStatus = controller?.isAppearanceLightStatusBars
         val prevLightNav = controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = true
-        controller?.isAppearanceLightNavigationBars = true
+        controller?.isAppearanceLightStatusBars = !isDarkTheme
+        controller?.isAppearanceLightNavigationBars = !isDarkTheme
         onDispose {
             if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
             if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
@@ -76,36 +94,29 @@ fun UChatSplashOverlay(
 
     val containerAlpha = remember { Animatable(1f) }
     val contentAlpha = remember { Animatable(0f) }
-    val logoScale = remember { Animatable(0.90f) }
-    val textOffsetY = remember { Animatable(10f) }
+    val logoScale = remember { Animatable(0.92f) }
 
     LaunchedEffect(Unit) {
         launch {
             contentAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
         launch {
             logoScale.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
-            )
-        }
-        launch {
-            textOffsetY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 380, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                animationSpec = tween(durationMillis = 280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
             )
         }
     }
 
     LaunchedEffect(isAppReady) {
         if (!isAppReady) return@LaunchedEffect
-        delay(1_050L)
+        delay(420L)
         containerAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
         )
         onFinished()
     }
@@ -114,7 +125,7 @@ fun UChatSplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = containerAlpha.value }
-            .background(SplashGreyBackground)
+            .background(backgroundColor)
             .testTag("uchat_splash_screen"),
         contentAlignment = Alignment.Center
     ) {
@@ -132,7 +143,7 @@ fun UChatSplashOverlay(
                         scaleY = logoScale.value
                     }
                     .shadow(
-                        elevation = 14.dp,
+                        elevation = if (isDarkTheme) 0.dp else 12.dp,
                         shape = RoundedCornerShape(28.dp),
                         ambientColor = Color.Black.copy(alpha = 0.14f),
                         spotColor = Color.Black.copy(alpha = 0.14f)
@@ -141,7 +152,7 @@ fun UChatSplashOverlay(
                     .background(SplashLogoBgDefault)
                     .border(
                         width = 1.dp,
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = logoBorderColor,
                         shape = RoundedCornerShape(28.dp)
                     )
             ) {
@@ -166,13 +177,10 @@ fun UChatSplashOverlay(
 
             Text(
                 text = stringResource(R.string.app_name),
-                color = SplashTitleColor,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.4).sp,
-                modifier = Modifier.graphicsLayer {
-                    translationY = textOffsetY.value.dp.toPx()
-                }
+                color = titleColor,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp
             )
         }
     }

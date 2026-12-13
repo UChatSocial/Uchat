@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -158,6 +159,7 @@ fun PrivacyAndSafetySubpage(
         )
     }
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     GlassAmbientBackdrop {
         LazyColumn(
             modifier = Modifier
@@ -167,7 +169,7 @@ fun PrivacyAndSafetySubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -681,6 +683,7 @@ fun AlertsAndSoundsSubpage(
         }
     }
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     GlassAmbientBackdrop {
         LazyColumn(
             modifier = Modifier
@@ -690,7 +693,7 @@ fun AlertsAndSoundsSubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -864,6 +867,7 @@ fun MediaAndStorageSubpage(
 
     val totalDataUsageBytes = networkBytes + storageSummary.totalMediaBytes
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     GlassAmbientBackdrop {
         LazyColumn(
             modifier = Modifier
@@ -873,7 +877,7 @@ fun MediaAndStorageSubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1163,6 +1167,7 @@ fun AppLanguageSubpage(
     val strings = LocalAppStrings.current
     val currentLanguage by AppLanguageManager.language.collectAsStateWithLifecycle()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     GlassAmbientBackdrop {
         LazyColumn(
@@ -1173,7 +1178,7 @@ fun AppLanguageSubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1264,6 +1269,7 @@ fun HelpAndLegalSubpage(
         }
     }
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     GlassAmbientBackdrop {
         LazyColumn(
             modifier = Modifier
@@ -1273,7 +1279,7 @@ fun HelpAndLegalSubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

@@ -192,7 +192,7 @@ class ProfileRepository(
         val cleanName = displayName.trim().take(60)
         if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("Display name is required."))
         val cleanAbout = about.trim().take(160).ifBlank { "Hey there! I am using UChat." }
-        if (avatarBase64 != null && avatarBase64.length > 2_000_000) {
+        if (avatarBase64 != null && avatarBase64.length > 3_000_000) {
             return Result.failure(IllegalArgumentException("Profile photo is too large."))
         }
 
@@ -265,7 +265,7 @@ class ProfileRepository(
         if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("Display name cannot be empty."))
         val cleanAbout = about.trim().take(160)
         val cleanBirthday = birthday?.trim()?.take(40)
-        if (avatarBase64 != null && avatarBase64.length > 2_000_000) {
+        if (avatarBase64 != null && avatarBase64.length > 3_000_000) {
             return Result.failure(IllegalArgumentException("Profile photo is too large."))
         }
 

@@ -923,7 +923,7 @@ fun ProfileSetupScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val compressed = MediaUtils.compressUriToBase64(context, uri, maxDimension = 420, maxBase64Chars = 240_000)
+                val compressed = MediaUtils.compressProfilePhotoToBase64(context, uri)
                 if (compressed != null) avatarBase64 = compressed
             }
         }

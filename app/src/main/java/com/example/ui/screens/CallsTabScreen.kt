@@ -413,7 +413,12 @@ fun CallsTabScreen(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 28.dp)
+            ) {
                 Text(
                     text = "Start Audio or Video Call",
                     style = MaterialTheme.typography.titleLarge,

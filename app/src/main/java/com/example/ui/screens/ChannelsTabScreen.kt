@@ -838,6 +838,8 @@ fun ChannelDetailScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -940,16 +942,20 @@ fun ChannelDetailScreen(
                 postText = reviewDraft
                 pendingChannelPostDraft = null
             },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .statusBarsPadding()
+                    .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                contentAlignment = Alignment.TopCenter
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -969,7 +975,6 @@ fun ChannelDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1012,63 +1017,71 @@ fun ChannelDetailScreen(
                             }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Message Written (Follower View):",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Surface(
-                                color = LocalUChatColors.current.outgoingBubble,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                        RoundedCornerShape(16.dp)
-                                    )
-                            ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = previewAnnotated,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    text = "Message Written (Follower View):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Surface(
+                                    color = LocalUChatColors.current.outgoingBubble,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                ) {
+                                    Text(
+                                        text = previewAnnotated,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Edit Before Sending (Optional):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                RichTextFormattingToolbar(
+                                    value = reviewDraft,
+                                    onValueChange = { updated ->
+                                        reviewDraft = updated
+                                        postText = updated
+                                    }
+                                )
+                                OutlinedTextField(
+                                    value = reviewDraft,
+                                    onValueChange = { next ->
+                                        val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 2000)
+                                        reviewDraft = cleaned
+                                        postText = cleaned
+                                    },
+                                    visualTransformation = RichTextVisualTransformation,
+                                    placeholder = { Text("Edit your channel update...") },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("channel_publish_confirm_editor")
                                 )
                             }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Edit Before Sending (Optional):",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            RichTextFormattingToolbar(
-                                value = reviewDraft,
-                                onValueChange = { updated ->
-                                    reviewDraft = updated
-                                    postText = updated
-                                }
-                            )
-                            OutlinedTextField(
-                                value = reviewDraft,
-                                onValueChange = { next ->
-                                    val cleaned = cleanupEmptyRichTagsOnDelete(reviewDraft, next, maxLength = 2000)
-                                    reviewDraft = cleaned
-                                    postText = cleaned
-                                },
-                                visualTransformation = RichTextVisualTransformation,
-                                placeholder = { Text("Edit your channel update...") },
-                                minLines = 2,
-                                maxLines = 6,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("channel_publish_confirm_editor")
-                            )
                         }
 
                         Row(
@@ -1083,7 +1096,7 @@ fun ChannelDetailScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("channel_publish_cancel_button")
                             ) {
                                 Text("Cancel", fontWeight = FontWeight.SemiBold)
@@ -1102,7 +1115,7 @@ fun ChannelDetailScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("channel_publish_confirm_button")
                             ) {
                                 Icon(
@@ -1379,7 +1392,7 @@ private fun CreateChannelSheet(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                avatarBase64 = MediaUtils.compressUriToBase64(context, uri, 320, 140_000)
+                avatarBase64 = MediaUtils.compressProfilePhotoToBase64(context, uri)
             }
         }
     }
@@ -1392,6 +1405,9 @@ private fun CreateChannelSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {

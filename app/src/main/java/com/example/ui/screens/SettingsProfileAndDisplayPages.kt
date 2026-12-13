@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -133,6 +135,7 @@ fun MyProfileSubpage(
     val savedBirthday by UChatUiPreferences.birthday.collectAsStateWithLifecycle()
     val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var displayName by remember(profile?.userId, profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
     var username by remember(profile?.userId, profile?.username) { mutableStateOf(profile?.username.orEmpty()) }
@@ -147,7 +150,7 @@ fun MyProfileSubpage(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                val compressed = MediaUtils.compressUriToBase64(context, uri, 320, 140_000)
+                val compressed = MediaUtils.compressProfilePhotoToBase64(context, uri)
                 if (compressed != null) {
                     avatarBase64 = compressed
                     profile?.let { current ->
@@ -171,12 +174,13 @@ fun MyProfileSubpage(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .testTag("settings_my_profile_page"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -791,6 +795,7 @@ fun ChatAndDisplaySubpage(
     val extended = LocalUChatColors.current
     val isDark = extended.isDarkTheme
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val currentThemeMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
     val selectedAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
@@ -817,7 +822,7 @@ fun ChatAndDisplaySubpage(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + 78.dp,
-                bottom = 36.dp
+                bottom = navBarBottom + 36.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

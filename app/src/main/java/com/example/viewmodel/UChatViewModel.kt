@@ -277,8 +277,7 @@ class UChatViewModel(
         _profileRetryTick.value += 1
     }
 
-    private val initialDiscoverable: UiState<List<UserProfile>> =
-        localCache?.getDiscoverableProfiles(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
+    private val initialDiscoverable: UiState<List<UserProfile>> = UiState.Loading
 
     val discoverableProfilesState: StateFlow<UiState<List<UserProfile>>> =
         combine(
@@ -321,7 +320,7 @@ class UChatViewModel(
             remote.forEach { if (it.contactUid !in removed) merged[it.contactUid] = it }
             added.forEach { (uid, entry) -> if (uid !in removed) merged[uid] = entry }
             merged.values.toList()
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     private val initialConversations: UiState<List<Conversation>> =
         localCache?.getConversations(currentUserId)?.let { UiState.Success(it) } ?: UiState.Loading
@@ -343,7 +342,7 @@ class UChatViewModel(
             remote.forEach { if (it.blockedUid !in removed) merged[it.blockedUid] = it }
             added.forEach { (uid, entry) -> if (uid !in removed) merged[uid] = entry }
             merged.values.toList()
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val presenceByUidState: StateFlow<Map<String, UserProfile>> =
         combine(

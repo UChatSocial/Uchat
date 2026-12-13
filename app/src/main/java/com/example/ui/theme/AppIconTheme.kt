@@ -104,7 +104,16 @@ object AppIconManager {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _syncAccentWithIcon.value = prefs.getBoolean(KEY_SYNC_ACCENT, true)
+        val savedId = prefs.getString(KEY_SELECTED_ICON, null)
+        _currentIcon.value = UChatAppIcon.fromId(savedId)
+    }
 
+    /**
+     * Reconciles the active launcher alias with PackageManager off the main thread
+     * so cold launch stays fast on older devices.
+     */
+    fun syncFromPackageManager(context: Context) {
+        val appContext = context.applicationContext
         val pm = appContext.packageManager
         val pkg = appContext.packageName
         val enabledFromSystem = UChatAppIcon.entries.firstOrNull { icon ->
@@ -113,8 +122,13 @@ object AppIconManager {
             }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
             state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
         }
-        val savedId = prefs.getString(KEY_SELECTED_ICON, null)
-        _currentIcon.value = enabledFromSystem ?: UChatAppIcon.fromId(savedId)
+        if (enabledFromSystem != null && enabledFromSystem != _currentIcon.value) {
+            _currentIcon.value = enabledFromSystem
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SELECTED_ICON, enabledFromSystem.id)
+                .apply()
+        }
     }
 
     fun setSyncAccentWithIcon(context: Context, enabled: Boolean) {
