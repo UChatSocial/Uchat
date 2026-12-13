@@ -370,6 +370,7 @@ data class CallRecord(
     val status: String = "ringing",
     val sdpOffer: String? = null,
     val sdpAnswer: String? = null,
+    val signalingEncrypted: Boolean = false,
     val durationSec: Long = 0L,
     val createdAt: AppTimestamp? = null,
     val updatedAt: AppTimestamp? = null

@@ -565,6 +565,150 @@ object E2eeCryptoManager {
         }
     }
 
+    data class CallSecurityVerification(
+        val isMediaEncrypted: Boolean = true,
+        val isSignalingEncrypted: Boolean = false,
+        val isEcdhIdentityBound: Boolean = false,
+        val isVerifiedReady: Boolean = false,
+        val emojis: List<String> = emptyList(),
+        val shortHexCode: String = "",
+        val mediaCipherLabel: String = "DTLS-SRTP (AES-GCM)",
+        val signalingCipherLabel: String = "ECDH P-256 + AES-256-GCM",
+        val localFingerprintShort: String = "",
+        val remoteFingerprintShort: String = ""
+    ) {
+        val emojiStrip: String
+            get() = emojis.joinToString(" ")
+    }
+
+    private val CALL_VERIFICATION_EMOJIS = listOf(
+        "\uD83D\uDD10", "\uD83D\uDEE1\uFE0F", "\uD83D\uDD25", "\u2B50",
+        "\uD83C\uDF3F", "\uD83E\uDD8A", "\uD83D\uDC2C", "\uD83E\uDD85",
+        "\uD83C\uDF19", "\u2600\uFE0F", "\u26A1", "\uD83D\uDC8E",
+        "\uD83C\uDFAF", "\uD83D\uDE80", "\uD83C\uDFB8", "\uD83E\uDDED",
+        "\uD83C\uDFD4\uFE0F", "\uD83C\uDF0A", "\uD83C\uDF40", "\uD83E\uDD8B",
+        "\uD83E\uDD81", "\uD83D\uDC3C", "\uD83E\uDD89", "\uD83D\uDC19",
+        "\uD83C\uDF4E", "\uD83C\uDF4B", "\uD83C\uDF49", "\uD83C\uDF47",
+        "\uD83C\uDF36\uFE0F", "\uD83E\uDD51", "\u2615", "\uD83C\uDF88",
+        "\uD83C\uDF81", "\uD83D\uDC51", "\uD83C\uDFC6", "\u2693",
+        "\uD83D\uDD11", "\uD83D\uDD14", "\uD83E\uDDF2", "\uD83D\uDEF0\uFE0F",
+        "\uD83C\uDF08", "\u2744\uFE0F", "\uD83C\uDF38", "\uD83C\uDF35",
+        "\uD83C\uDF44", "\uD83D\uDC1D", "\uD83D\uDC22", "\uD83D\uDC33",
+        "\uD83E\uDD84", "\uD83C\uDFB2", "\u265F\uFE0F", "\uD83E\uDDE9",
+        "\uD83C\uDFB9", "\uD83C\uDFBA", "\uD83D\uDCF7", "\uD83D\uDCA1",
+        "\u23F3", "\uD83D\uDD2C", "\uD83E\uDE99", "\uD83E\uDE81",
+        "\uD83C\uDF0B", "\uD83C\uDFDD\uFE0F", "\uD83E\uDE90", "\u2728"
+    )
+
+    private val DTLS_FINGERPRINT_REGEX =
+        Regex("a=fingerprint:sha-256\\s+([0-9A-Fa-f:]{32,})", RegexOption.IGNORE_CASE)
+
+    /**
+     * Derives the per-call AES-256-GCM key bundle used to end-to-end encrypt SDP offers,
+     * SDP answers, DTLS fingerprints, and ICE candidates in transit through signaling.
+     */
+    fun deriveCallKeyBundle(
+        myUid: String,
+        peerUid: String,
+        callId: String,
+        peerPublicKeyBase64: String?
+    ): DerivedConversationKey? {
+        if (myUid.isBlank() || peerUid.isBlank() || callId.isBlank()) return null
+        return deriveDirectKeyBundle(
+            myUid = myUid,
+            peerUid = peerUid,
+            conversationId = "call:$callId",
+            peerPublicKeyBase64 = peerPublicKeyBase64
+        )
+    }
+
+    /**
+     * Extracts the normalized uppercase SHA-256 DTLS certificate fingerprint from a WebRTC SDP.
+     */
+    fun extractDtlsFingerprint(sdp: String?): String? {
+        if (sdp.isNullOrBlank()) return null
+        val match = DTLS_FINGERPRINT_REGEX.find(sdp) ?: return null
+        return match.groupValues.getOrNull(1)?.trim()?.uppercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Computes a Short Authentication String (4 verification emojis + hex digest) bound to both
+     * peers' live WebRTC DTLS-SRTP certificates and ECDH identity shared secret.
+     * Both caller and callee compute the exact same 4 emojis when there is no MITM.
+     */
+    fun computeCallVerification(
+        myUid: String,
+        peerUid: String,
+        callId: String,
+        peerPublicKeyBase64: String?,
+        localDtlsFingerprint: String?,
+        remoteDtlsFingerprint: String?,
+        signalingEncrypted: Boolean
+    ): CallSecurityVerification {
+        val bundle = deriveCallKeyBundle(myUid, peerUid, callId, peerPublicKeyBase64)
+        val isEcdh = bundle?.isEcdh == true
+        val signalingLabel = if (isEcdh) {
+            "ECDH P-256 + HKDF-SHA256 + AES-256-GCM"
+        } else {
+            "HKDF-SHA256 + AES-256-GCM"
+        }
+        val cleanLocal = localDtlsFingerprint?.trim()?.uppercase(java.util.Locale.US).orEmpty()
+        val cleanRemote = remoteDtlsFingerprint?.trim()?.uppercase(java.util.Locale.US).orEmpty()
+        if (cleanLocal.isBlank() || cleanRemote.isBlank() || callId.isBlank()) {
+            return CallSecurityVerification(
+                isMediaEncrypted = true,
+                isSignalingEncrypted = signalingEncrypted || bundle != null,
+                isEcdhIdentityBound = isEcdh,
+                isVerifiedReady = false,
+                signalingCipherLabel = signalingLabel,
+                localFingerprintShort = cleanLocal.take(23),
+                remoteFingerprintShort = cleanRemote.take(23)
+            )
+        }
+        return try {
+            val sortedFps = listOf(cleanLocal, cleanRemote).sorted()
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.update("uchat-call-e2ee-sas-v1|".toByteArray(Charsets.UTF_8))
+            md.update(callId.toByteArray(Charsets.UTF_8))
+            md.update("|fp0:".toByteArray(Charsets.UTF_8))
+            md.update(sortedFps[0].toByteArray(Charsets.UTF_8))
+            md.update("|fp1:".toByteArray(Charsets.UTF_8))
+            md.update(sortedFps[1].toByteArray(Charsets.UTF_8))
+            if (bundle != null) {
+                md.update("|key:".toByteArray(Charsets.UTF_8))
+                md.update(bundle.secretKey.encoded)
+            }
+            val digest = md.digest()
+            val emojis = (0 until 4).map { idx ->
+                val slot = (digest[idx].toInt() and 0xFF) % CALL_VERIFICATION_EMOJIS.size
+                CALL_VERIFICATION_EMOJIS[slot]
+            }
+            val shortHex = (4 until 8).joinToString("") { "%02X".format(digest[it]) }
+                .chunked(4)
+                .joinToString(" ")
+            CallSecurityVerification(
+                isMediaEncrypted = true,
+                isSignalingEncrypted = signalingEncrypted || bundle != null,
+                isEcdhIdentityBound = isEcdh,
+                isVerifiedReady = true,
+                emojis = emojis,
+                shortHexCode = shortHex,
+                signalingCipherLabel = signalingLabel,
+                localFingerprintShort = cleanLocal.take(23),
+                remoteFingerprintShort = cleanRemote.take(23)
+            )
+        } catch (e: Exception) {
+            Log.w(E2EE_TAG, "Failed computing call verification SAS: ${e.message}")
+            CallSecurityVerification(
+                isMediaEncrypted = true,
+                isSignalingEncrypted = signalingEncrypted || bundle != null,
+                isEcdhIdentityBound = isEcdh,
+                isVerifiedReady = false,
+                signalingCipherLabel = signalingLabel
+            )
+        }
+    }
+
     fun clearUserKeys(userId: String) {
         if (userId.isBlank()) return
         privateKeyCache.remove(userId)

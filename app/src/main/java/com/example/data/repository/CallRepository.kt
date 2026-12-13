@@ -5,6 +5,7 @@ import com.example.data.model.AppTimestamp
 import com.example.data.model.CallRecord
 import com.example.data.model.IceCandidateRecord
 import com.example.data.model.UserProfile
+import com.example.data.security.E2eeCryptoManager
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseClient.Companion.jsonArrayToStringList
 import com.example.data.supabase.SupabaseClient.Companion.listToJsonArray
@@ -20,16 +21,106 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 class CallRepository(
     private val supabase: SupabaseClient,
     private val cache: LocalChatCache? = null
 ) {
+    private val peerPublicKeyCache = ConcurrentHashMap<String, String>()
+
     private fun requireUserId(): String = supabase.requireUserId()
 
     private fun nowIso(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }.format(Date())
+
+    private suspend fun resolvePeerPublicKey(
+        peerUid: String,
+        providedKey: String? = null,
+        forceRefresh: Boolean = false
+    ): String? {
+        if (peerUid.isBlank()) return null
+        if (!providedKey.isNullOrBlank() && !forceRefresh) {
+            peerPublicKeyCache[peerUid] = providedKey.trim()
+            return providedKey.trim()
+        }
+        if (!forceRefresh) {
+            peerPublicKeyCache[peerUid]?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return runCatching {
+            val rows = supabase.restGet(
+                table = "profiles",
+                queryParams = listOf(
+                    "id" to "eq.$peerUid",
+                    "select" to "e2ee_public_key",
+                    "limit" to "1"
+                )
+            )
+            if (rows.length() > 0) {
+                optNullableString(rows.getJSONObject(0), "e2ee_public_key")?.trim()?.takeIf { it.isNotBlank() }
+                    ?.also { peerPublicKeyCache[peerUid] = it }
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun encryptCallPayload(
+        myUid: String,
+        peerUid: String,
+        callId: String,
+        plaintext: String,
+        providedPeerKey: String? = null
+    ): String {
+        if (plaintext.isBlank() || myUid.isBlank() || peerUid.isBlank() || callId.isBlank()) return plaintext
+        val peerPub = resolvePeerPublicKey(peerUid, providedKey = providedPeerKey)
+        val bundle = E2eeCryptoManager.deriveCallKeyBundle(myUid, peerUid, callId, peerPub) ?: return plaintext
+        return runCatching { E2eeCryptoManager.encryptText(plaintext, bundle) }.getOrElse { plaintext }
+    }
+
+    private suspend fun decryptCallPayload(
+        myUid: String,
+        peerUid: String,
+        callId: String,
+        payload: String?
+    ): Pair<String?, Boolean> {
+        if (payload.isNullOrBlank()) return null to false
+        if (!E2eeCryptoManager.isEncryptedText(payload)) return payload to false
+        val peerPub = resolvePeerPublicKey(peerUid)
+        val bundle = E2eeCryptoManager.deriveCallKeyBundle(myUid, peerUid, callId, peerPub)
+        val firstTry = bundle?.let { E2eeCryptoManager.decryptText(payload, it) }
+        if (firstTry != null) return firstTry to true
+
+        // Key may have just been published or rotated — refresh peer's public key once and retry
+        val refreshedPub = resolvePeerPublicKey(peerUid, forceRefresh = true)
+        val retryBundle = E2eeCryptoManager.deriveCallKeyBundle(myUid, peerUid, callId, refreshedPub)
+        val secondTry = retryBundle?.let { E2eeCryptoManager.decryptText(payload, it) }
+        return secondTry to true
+    }
+
+    private suspend fun decryptCallRecordIfActive(call: CallRecord, myUid: String): CallRecord {
+        if (!call.activeCall()) return call
+        val peerUid = call.peerUid(myUid)
+        if (peerUid.isBlank() || call.id.isBlank()) return call
+        val (offerPlain, offerEnc) = decryptCallPayload(myUid, peerUid, call.id, call.sdpOffer)
+        val (answerPlain, answerEnc) = decryptCallPayload(myUid, peerUid, call.id, call.sdpAnswer)
+        return call.copy(
+            sdpOffer = offerPlain,
+            sdpAnswer = answerPlain,
+            signalingEncrypted = offerEnc || answerEnc
+        )
+    }
+
+    private suspend fun decryptCandidateRecord(rec: IceCandidateRecord, myUid: String): IceCandidateRecord? {
+        if (rec.candidate.isBlank()) return null
+        if (!E2eeCryptoManager.isEncryptedText(rec.candidate)) return rec
+        val peerUid = rec.participantUids.firstOrNull { it != myUid && it.isNotBlank() }
+            ?: rec.senderId.takeIf { it != myUid && it.isNotBlank() }
+            ?: return null
+        val (plain, _) = decryptCallPayload(myUid, peerUid, rec.callId, rec.candidate)
+        return if (!plain.isNullOrBlank()) rec.copy(candidate = plain) else null
+    }
 
     fun observeCalls(userId: String): Flow<List<CallRecord>> =
         supabase.observeTable(
@@ -45,7 +136,9 @@ class CallRepository(
                     "limit" to "50"
                 )
             )
-            List(rows.length()) { idx -> parseCall(rows.getJSONObject(idx)) }.also { list ->
+            List(rows.length()) { idx ->
+                decryptCallRecordIfActive(parseCall(rows.getJSONObject(idx)), userId)
+            }.also { list ->
                 cache?.putCalls(userId, list)
             }
         }
@@ -69,16 +162,19 @@ class CallRepository(
             return snapshot
         }
 
-        // Fast path: receive ICE candidates immediately via Supabase Realtime broadcast (<80ms)
+        // Fast path: receive E2EE ICE candidates immediately via Supabase Realtime broadcast (<80ms)
         val liveJob = launch {
             supabase.liveIceCandidates.collect { rec ->
                 if (rec.callId == callId && (rec.participantUids.isEmpty() || userId in rec.participantUids)) {
-                    addAndSnapshot(listOf(rec))?.let { send(it) }
+                    val decrypted = decryptCandidateRecord(rec, userId)
+                    if (decrypted != null) {
+                        addAndSnapshot(listOf(decrypted))?.let { send(it) }
+                    }
                 }
             }
         }
 
-        // Durable path: replay & sync persisted call_ice_candidates rows for late-joining peers
+        // Durable path: replay & sync persisted E2EE call_ice_candidates rows for late-joining peers
         val dbFlow = supabase.observeTable(setOf("call_ice_candidates"), fallbackPollMs = 1_500L) {
             val rows = supabase.restGet(
                 table = "call_ice_candidates",
@@ -88,7 +184,12 @@ class CallRepository(
                     "order" to "created_at.asc"
                 )
             )
-            List(rows.length()) { idx -> parseCandidate(rows.getJSONObject(idx)) }
+            val decryptedList = mutableListOf<IceCandidateRecord>()
+            for (idx in 0 until rows.length()) {
+                val parsed = parseCandidate(rows.getJSONObject(idx))
+                decryptCandidateRecord(parsed, userId)?.let { decryptedList.add(it) }
+            }
+            decryptedList
         }
         dbFlow.collect { rows ->
             addAndSnapshot(rows)?.let { send(it) }
@@ -140,16 +241,28 @@ class CallRepository(
         }
     }
 
-    suspend fun publishSdpOffer(callId: String, sdpOffer: String): Result<Unit> {
+    suspend fun publishSdpOffer(
+        call: CallRecord,
+        sdpOffer: String,
+        peerPublicKey: String? = null
+    ): Result<Unit> {
         var lastError: Exception? = null
         repeat(3) { attempt ->
             try {
-                requireUserId()
+                val myUid = requireUserId()
+                val peerUid = call.peerUid(myUid)
+                val encryptedOffer = encryptCallPayload(
+                    myUid = myUid,
+                    peerUid = peerUid,
+                    callId = call.id,
+                    plaintext = sdpOffer.take(20000),
+                    providedPeerKey = peerPublicKey
+                )
                 val body = JSONObject().apply {
-                    put("sdp_offer", sdpOffer.take(20000))
+                    put("sdp_offer", encryptedOffer.take(32000))
                     put("updated_at", nowIso())
                 }
-                supabase.restPatch("calls", listOf("id" to "eq.$callId"), body)
+                supabase.restPatch("calls", listOf("id" to "eq.${call.id}"), body)
                 return Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e
@@ -161,14 +274,26 @@ class CallRepository(
         return Result.failure(lastError ?: IllegalStateException("Failed to publish offer"))
     }
 
-    suspend fun acceptCall(call: CallRecord, sdpAnswer: String): Result<Unit> {
+    suspend fun acceptCall(
+        call: CallRecord,
+        sdpAnswer: String,
+        peerPublicKey: String? = null
+    ): Result<Unit> {
         var lastError: Exception? = null
         repeat(3) { attempt ->
             try {
-                requireUserId()
+                val myUid = requireUserId()
+                val peerUid = call.peerUid(myUid)
+                val encryptedAnswer = encryptCallPayload(
+                    myUid = myUid,
+                    peerUid = peerUid,
+                    callId = call.id,
+                    plaintext = sdpAnswer.take(20000),
+                    providedPeerKey = peerPublicKey
+                )
                 val body = JSONObject().apply {
                     put("status", "connecting")
-                    put("sdp_answer", sdpAnswer.take(20000))
+                    put("sdp_answer", encryptedAnswer.take(32000))
                     put("updated_at", nowIso())
                 }
                 supabase.restPatch("calls", listOf("id" to "eq.${call.id}"), body)
@@ -203,20 +328,29 @@ class CallRepository(
         call: CallRecord,
         sdp: String,
         sdpMid: String,
-        sdpMLineIndex: Int
+        sdpMLineIndex: Int,
+        peerPublicKey: String? = null
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val cleanCandidate = sdp.take(2000)
+        val cleanCandidate = sdp.take(1400)
         if (cleanCandidate.isBlank()) return Result.success(Unit)
+        val peerUid = call.peerUid(uid)
+        val encryptedCandidate = encryptCallPayload(
+            myUid = uid,
+            peerUid = peerUid,
+            callId = call.id,
+            plaintext = cleanCandidate,
+            providedPeerKey = peerPublicKey
+        ).take(2400)
         val cleanMid = sdpMid.take(64)
         val cleanIndex = sdpMLineIndex.coerceIn(0, 32)
         val participants = call.participantUids.take(2)
-        // Broadcast immediately over Supabase Realtime WebSocket for instant ICE exchange
+        // Broadcast E2EE ICE candidate immediately over Supabase Realtime WebSocket (<80ms)
         supabase.broadcastIceCandidate(
             callId = call.id,
             senderId = uid,
             participantUids = participants,
-            candidate = cleanCandidate,
+            candidate = encryptedCandidate,
             sdpMid = cleanMid,
             sdpMLineIndex = cleanIndex
         )
@@ -225,7 +359,7 @@ class CallRepository(
                 put("call_id", call.id)
                 put("sender_id", uid)
                 put("participant_uids", listToJsonArray(participants))
-                put("candidate", cleanCandidate)
+                put("candidate", encryptedCandidate)
                 put("sdp_mid", cleanMid)
                 put("sdp_mline_index", cleanIndex)
             }

@@ -1771,16 +1771,25 @@ class UChatViewModel(
         }
     }
 
-    fun publishSdpOffer(callId: String, sdpOffer: String) {
+    private fun resolvePeerE2eeKey(peerUid: String): String? {
+        if (peerUid.isBlank()) return null
+        presenceByUidState.value[peerUid]?.e2eePublicKey?.takeIf { it.isNotBlank() }?.let { return it }
+        val allProfiles = (discoverableProfilesState.value as? UiState.Success)?.data ?: emptyList()
+        return allProfiles.firstOrNull { it.userId == peerUid }?.e2eePublicKey?.takeIf { it.isNotBlank() }
+    }
+
+    fun publishSdpOffer(call: CallRecord, sdpOffer: String) {
+        val peerKey = resolvePeerE2eeKey(call.peerUid(currentUserId))
         viewModelScope.launch {
-            callRepo.publishSdpOffer(callId, sdpOffer)
+            callRepo.publishSdpOffer(call, sdpOffer, peerKey)
                 .onFailure { showStatus(it.message ?: "Unable to send WebRTC offer") }
         }
     }
 
     fun acceptCall(call: CallRecord, sdpAnswer: String) {
+        val peerKey = resolvePeerE2eeKey(call.peerUid(currentUserId))
         viewModelScope.launch {
-            callRepo.acceptCall(call, sdpAnswer)
+            callRepo.acceptCall(call, sdpAnswer, peerKey)
                 .onFailure { showStatus(it.message ?: "Unable to send WebRTC answer") }
         }
     }
@@ -1792,8 +1801,9 @@ class UChatViewModel(
     }
 
     fun sendIceCandidate(call: CallRecord, sdp: String, sdpMid: String, sdpMLineIndex: Int) {
+        val peerKey = resolvePeerE2eeKey(call.peerUid(currentUserId))
         viewModelScope.launch {
-            callRepo.addIceCandidate(call, sdp, sdpMid, sdpMLineIndex)
+            callRepo.addIceCandidate(call, sdp, sdpMid, sdpMLineIndex, peerKey)
         }
     }
 

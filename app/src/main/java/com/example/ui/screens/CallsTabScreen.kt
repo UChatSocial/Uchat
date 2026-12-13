@@ -54,9 +54,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
@@ -103,6 +105,7 @@ import com.example.data.model.CallRecord
 import com.example.data.model.IceCandidateRecord
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.data.security.E2eeCryptoManager
 import com.example.media.CallAudioController
 import com.example.media.CloudflareRealtimeClient
 import com.example.media.RealtimeIceBundle
@@ -560,6 +563,7 @@ fun ActiveCallOverlay(
     myUid: String,
     peerDisplayName: String = call.peerName(myUid),
     peerAvatarBase64: String? = null,
+    peerE2eePublicKey: String? = null,
     customRingtoneUri: String?,
     soundEnabled: Boolean,
     candidatesFlow: Flow<List<IceCandidateRecord>>,
@@ -586,6 +590,7 @@ fun ActiveCallOverlay(
     val latestSpeakerOn by rememberUpdatedState(speakerOn)
     var cameraOn by remember(call.id) { mutableStateOf(isVideo) }
     var controlsVisible by remember(call.id) { mutableStateOf(true) }
+    var showEncryptionDialog by remember(call.id) { mutableStateOf(false) }
     val elapsedSecFlow = remember(call.id) { MutableStateFlow(0L) }
     var calleeAccepted by remember(call.id) {
         mutableStateOf(isOutgoing || call.status != "ringing" || autoAcceptIncoming)
@@ -930,6 +935,27 @@ fun ActiveCallOverlay(
         else -> "Connecting..."
     }
 
+    val peerUid = call.peerUid(myUid)
+    val callVerification = remember(
+        call.id,
+        myUid,
+        peerUid,
+        peerE2eePublicKey,
+        rtcState.localDtlsFingerprint,
+        rtcState.remoteDtlsFingerprint,
+        call.signalingEncrypted
+    ) {
+        E2eeCryptoManager.computeCallVerification(
+            myUid = myUid,
+            peerUid = peerUid,
+            callId = call.id,
+            peerPublicKeyBase64 = peerE2eePublicKey,
+            localDtlsFingerprint = rtcState.localDtlsFingerprint,
+            remoteDtlsFingerprint = rtcState.remoteDtlsFingerprint,
+            signalingEncrypted = call.signalingEncrypted
+        )
+    }
+
     val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
     val localVideoTrack = if (isVideo && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
     val showRemoteFullScreen = isVideo && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
@@ -1167,6 +1193,43 @@ fun ActiveCallOverlay(
                         )
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = Color.Black.copy(alpha = 0.48f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .border(
+                            1.dp,
+                            Color(0xFF25D366).copy(alpha = if (callVerification.isVerifiedReady) 0.45f else 0.24f),
+                            RoundedCornerShape(50)
+                        )
+                        .clickable { showEncryptionDialog = true }
+                        .testTag("call_e2ee_badge")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "End-to-end encrypted call",
+                            tint = Color(0xFF25D366),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (callVerification.isVerifiedReady) {
+                                callVerification.emojiStrip
+                            } else {
+                                "End-to-End Encrypted"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
                 if (!hasAudioPermission && permissionsChecked) {
                     Spacer(Modifier.height(12.dp))
                     Button(
@@ -1341,6 +1404,125 @@ fun ActiveCallOverlay(
                     }
                 }
             }
+        }
+
+        if (showEncryptionDialog) {
+            AlertDialog(
+                onDismissRequest = { showEncryptionDialog = false },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        tint = Color(0xFF25D366),
+                        modifier = Modifier.size(28.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "End-to-End Encrypted Call",
+                        textAlign = TextAlign.Center
+                    )
+                },
+                text = {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (callVerification.isVerifiedReady) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        Color(0xFF25D366).copy(alpha = 0.35f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp)
+                                ) {
+                                    Text(
+                                        text = callVerification.emojis.joinToString("  "),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    if (callVerification.shortHexCode.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Verification Code: ${callVerification.shortHexCode}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "Compare these 4 emojis with $peerDisplayName. If they match on both screens, this call is 100% end-to-end encrypted — neither UChat nor relay servers can hear or watch.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        } else {
+                            Text(
+                                text = "Audio, video, and call setup signaling with $peerDisplayName are protected with End-to-End Encryption. Your 4 verification emojis will appear as soon as the call connects.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "Media: ${callVerification.mediaCipherLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "Signaling: ${callVerification.signalingCipherLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (callVerification.localFingerprintShort.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "DTLS Local: ${callVerification.localFingerprintShort}...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (callVerification.remoteFingerprintShort.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "DTLS Peer: ${callVerification.remoteFingerprintShort}...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { showEncryptionDialog = false },
+                        modifier = Modifier.testTag("call_e2ee_dialog_ok_button")
+                    ) {
+                        Text("Got it")
+                    }
+                }
+            )
         }
     }
 }

@@ -1456,6 +1456,7 @@ private fun AuthenticatedUChatApp(
                 myUid = currentUserId,
                 peerDisplayName = liveCallPeerName,
                 peerAvatarBase64 = liveCallPeerAvatar,
+                peerE2eePublicKey = liveCallPeerProfile?.e2eePublicKey,
                 customRingtoneUri = settings.ringtoneUri,
                 soundEnabled = settings.soundEnabled,
                 candidatesFlow = candidatesFlow,
@@ -1469,7 +1470,7 @@ private fun AuthenticatedUChatApp(
                     if (ongoingCallIncomingRinging != incomingRinging) ongoingCallIncomingRinging = incomingRinging
                 },
                 onPublishOffer = { offerSdp ->
-                    viewModel.publishSdpOffer(activeCall.id, offerSdp)
+                    viewModel.publishSdpOffer(activeCall, offerSdp)
                 },
                 onAcceptWithAnswer = { answerSdp ->
                     NotificationHelper.cancelCallNotification(context, activeCall.id)

@@ -7,6 +7,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.data.security.E2eeCryptoManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +73,8 @@ data class WebRtcCallState(
     val isConnected: Boolean = false,
     val usingCloudflareRealtime: Boolean = false,
     val transportMode: String = "",
+    val localDtlsFingerprint: String? = null,
+    val remoteDtlsFingerprint: String? = null,
     val cameraError: String? = null,
     val errorMessage: String? = null
 )
@@ -955,9 +958,13 @@ class WebRtcCallEngine(
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (released || desc == null) return
                 val tuned = SessionDescription(desc.type, tuneMediaSdp(desc.description))
+                val localFp = E2eeCryptoManager.extractDtlsFingerprint(tuned.description)
                 pc.setLocalDescription(object : SimpleSdpObserver("setLocalOffer") {
                     override fun onSetSuccess() {
                         if (!released) {
+                            if (!localFp.isNullOrBlank()) {
+                                _state.value = _state.value.copy(localDtlsFingerprint = localFp)
+                            }
                             tuneSenderBitrates()
                             postMain { onOfferCreated(tuned.description) }
                         }
@@ -972,10 +979,14 @@ class WebRtcCallEngine(
         onAnswerCreated: (String) -> Unit
     ) {
         val pc = peerConnection ?: return
+        val remoteFp = E2eeCryptoManager.extractDtlsFingerprint(remoteSdpOffer)
         val offerDesc = SessionDescription(SessionDescription.Type.OFFER, remoteSdpOffer)
         pc.setRemoteDescription(object : SimpleSdpObserver("setRemoteOffer") {
             override fun onSetSuccess() {
                 if (released) return
+                if (!remoteFp.isNullOrBlank()) {
+                    _state.value = _state.value.copy(remoteDtlsFingerprint = remoteFp)
+                }
                 drainPendingRemoteCandidates()
                 refreshRemoteVideoTrackFromTransceivers()
                 val constraints = MediaConstraints().apply {
@@ -986,9 +997,13 @@ class WebRtcCallEngine(
                     override fun onCreateSuccess(answerDesc: SessionDescription?) {
                         if (released || answerDesc == null) return
                         val tuned = SessionDescription(answerDesc.type, tuneMediaSdp(answerDesc.description))
+                        val localFp = E2eeCryptoManager.extractDtlsFingerprint(tuned.description)
                         pc.setLocalDescription(object : SimpleSdpObserver("setLocalAnswer") {
                             override fun onSetSuccess() {
                                 if (!released) {
+                                    if (!localFp.isNullOrBlank()) {
+                                        _state.value = _state.value.copy(localDtlsFingerprint = localFp)
+                                    }
                                     tuneSenderBitrates()
                                     postMain { onAnswerCreated(tuned.description) }
                                 }
@@ -1003,10 +1018,14 @@ class WebRtcCallEngine(
     fun setRemoteAnswer(remoteSdpAnswer: String) {
         if (released) return
         val pc = peerConnection ?: return
+        val remoteFp = E2eeCryptoManager.extractDtlsFingerprint(remoteSdpAnswer)
         val answerDesc = SessionDescription(SessionDescription.Type.ANSWER, remoteSdpAnswer)
         pc.setRemoteDescription(object : SimpleSdpObserver("setRemoteAnswer") {
             override fun onSetSuccess() {
                 if (released) return
+                if (!remoteFp.isNullOrBlank()) {
+                    _state.value = _state.value.copy(remoteDtlsFingerprint = remoteFp)
+                }
                 drainPendingRemoteCandidates()
                 refreshRemoteVideoTrackFromTransceivers()
                 tuneSenderBitrates()
