@@ -141,6 +141,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StatusBarUpdateLoadingBar
+import com.example.ui.components.UChatSplashOverlay
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AdminPasscodeScreen
@@ -310,6 +311,7 @@ fun UChatAppRoot(
     var newlyCreatedUserId by remember { mutableStateOf<String?>(null) }
     var freshlySignedInUserId by remember { mutableStateOf<String?>(null) }
     var showAddAccountOverlay by remember { mutableStateOf(false) }
+    var showLaunchSplash by remember { mutableStateOf(true) }
 
     // Track background/foreground transitions against the configured Auto-Lock timer (1 min default)
     DisposableEffect(lifecycleOwner, context) {
@@ -345,21 +347,18 @@ fun UChatAppRoot(
             !UChatAppVisibility.activeCallId.isNullOrBlank()
     }
 
-    if (appLockEnabled && appLockLocked && !hasIncomingOrOngoingCallIntent) {
-        UChatTheme {
-            AppLockScreen(
-                mode = AppLockMode.UNLOCK,
-                onSuccess = { /* AppLockManager.unlock() already triggered */ }
-            )
-        }
-        return
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
-        if (initializing) {
+        if (appLockEnabled && appLockLocked && !hasIncomingOrOngoingCallIntent) {
+            UChatTheme {
+                AppLockScreen(
+                    mode = AppLockMode.UNLOCK,
+                    onSuccess = { /* AppLockManager.unlock() already triggered */ }
+                )
+            }
+        } else if (initializing) {
             UChatTheme {
                 Box(
-                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+                    modifier = Modifier.fillMaxSize().background(Color(0xFFECEEF1)),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -516,6 +515,14 @@ fun UChatAppRoot(
                     onCancel = { AppLockManager.closeFlow() }
                 )
             }
+        }
+
+        // Universal branded splash screen on cold launch across all Android devices
+        if (showLaunchSplash && !hasIncomingOrOngoingCallIntent) {
+            UChatSplashOverlay(
+                isAppReady = !initializing,
+                onFinished = { showLaunchSplash = false }
+            )
         }
     }
 }
@@ -685,17 +692,20 @@ private fun AuthenticatedUChatApp(
                     ServiceNotificationManager.notifyNewAccountCreated(
                         context = context,
                         supabase = supabase,
-                        username = suggestedUsername
+                        username = suggestedUsername,
+                        userId = currentUserId
                     )
                     onConsumedNewAccountFlag()
                 }
                 isFreshSignIn || authEvent?.kind == com.example.data.supabase.AuthEventKind.SIGN_IN -> {
                     if (isFreshSignIn) onConsumedFreshSignInFlag()
                     if (authEvent?.serverAlertSent == true) {
-                        // Server already delivered the login alert atomically inside uchat_signin
-                        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
-                        kotlinx.coroutines.delay(1_200L)
-                        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+                        ServiceNotificationManager.confirmOrSendLoginAlert(
+                            context = context,
+                            supabase = supabase,
+                            userId = currentUserId,
+                            preCollectedInfo = authEvent.loginInfo
+                        )
                     } else {
                         ServiceNotificationManager.recordLoginAndNotify(
                             context = context,

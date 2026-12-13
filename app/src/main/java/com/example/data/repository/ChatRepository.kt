@@ -380,25 +380,11 @@ class ChatRepository(
         deletedCount
     }
 
-    private suspend fun ensureOneTimeGlobalConversationPurge(userId: String) {
-        val prefs = seenTimerPrefs() ?: return
-        val globalKey = "uchat_global_conv_media_wipe_v5"
-        val userKey = "uchat_global_conv_media_wipe_v5_$userId"
-        if (!prefs.getBoolean(globalKey, false) || !prefs.getBoolean(userKey, false)) {
-            purgeAllConversationsEverywhere(userId)
-            prefs.edit()
-                .putBoolean(globalKey, true)
-                .putBoolean(userKey, true)
-                .apply()
-        }
-    }
-
     /**
      * Local-first conversation stream backed by Room SQLite with background Supabase Realtime sync.
      * Works seamlessly offline and instantaneously on startup.
      */
     fun observeConversations(userId: String): Flow<List<Conversation>> = channelFlow {
-        ensureOneTimeGlobalConversationPurge(userId)
         ensureLegacyCacheMigrated(userId)
 
         val localJob = launch(Dispatchers.IO) {

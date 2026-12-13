@@ -4793,6 +4793,117 @@ $fn$;
 
 grant execute on function public.uchat_admin_publish_apk_release(text, integer, text, bigint, text, text, text) to anon, authenticated;
 
+-- ============================================================================
+-- UChat v9: Protect Conversations from Accidental Purge & Confirm Welcome Delivery
+-- ============================================================================
+
+-- 1. Restrict uchat_admin_delete_all_conversations strictly to verified UChat admins
+create or replace function public.uchat_admin_delete_all_conversations()
+returns int
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_conv_count int := 0;
+  v_msg_count int := 0;
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can delete all conversations.';
+  end if;
+
+  delete from public.messages;
+  get diagnostics v_msg_count = row_count;
+
+  delete from public.chat_prefs;
+  delete from public.history_sync_batches;
+
+  delete from public.conversations;
+  get diagnostics v_conv_count = row_count;
+
+  return v_conv_count + v_msg_count;
+end;
+$$;
+
+grant execute on function public.uchat_admin_delete_all_conversations() to anon, authenticated;
+
+-- 2. Return welcome_sent = true from uchat_signup so clients know delivery succeeded atomically
+create or replace function public.uchat_signup(p_username text, p_display_name text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_display_name text := trim(coalesce(p_display_name, ''));
+  v_password text := coalesce(p_password, '');
+  v_user_id text;
+  v_token text;
+  v_token_hash text;
+  v_now timestamptz := now();
+  v_welcome_text text;
+begin
+  if v_username !~ '^[a-z0-9_]{3,24}$' then
+    raise exception 'Username must be 3-24 lowercase letters, numbers, or underscores.';
+  end if;
+  if length(v_display_name) < 1 or length(v_display_name) > 60 then
+    raise exception 'Display name must be between 1 and 60 characters.';
+  end if;
+  if length(v_password) < 6 or length(v_password) > 128 then
+    raise exception 'Password must be at least 6 characters.';
+  end if;
+  if exists (select 1 from public.reserved_usernames where username_lower = v_username) then
+    raise exception 'Username @% is not available.', v_username;
+  end if;
+  if exists (select 1 from public.user_accounts where username_lower = v_username)
+     or exists (select 1 from public.profiles where username_lower = v_username) then
+    raise exception 'Username @% is not available. Pick another or switch to Sign In.', v_username;
+  end if;
+
+  v_user_id := 'usr_' || encode(gen_random_bytes(12), 'hex');
+  insert into public.user_accounts (user_id, username_lower, password_hash, created_at)
+  values (v_user_id, v_username, crypt(v_password, gen_salt('bf', 10)), v_now);
+
+  insert into public.profiles (
+    id, username, username_lower, display_name, display_name_lower,
+    about, online, last_seen, created_at, updated_at
+  ) values (
+    v_user_id, v_username, v_username, v_display_name, lower(v_display_name),
+    'Hey there! I am using UChat.', true, v_now, v_now, v_now
+  );
+
+  insert into public.user_settings (user_id, created_at, updated_at)
+  values (v_user_id, v_now, v_now)
+  on conflict (user_id) do nothing;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token_hash := encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex');
+  insert into public.user_sessions (token_hash, user_id, expires_at, created_at)
+  values (v_token_hash, v_user_id, v_now + interval '90 days', v_now);
+
+  v_welcome_text := E'🎉 Welcome to UChat!\nYour UChat account has been successfully created with this username @'
+    || v_username
+    || E' . You''re all set to connect and chat.\nMade with ❤️ in India 🇮🇳';
+  perform public.uchat_deliver_system_or_privileged_dm(
+    'uchat_service_notification',
+    v_user_id,
+    v_welcome_text
+  );
+
+  return jsonb_build_object(
+    'user_id', v_user_id,
+    'username', v_username,
+    'display_name', v_display_name,
+    'session_token', v_token,
+    'welcome_sent', true
+  );
+end;
+$$;
+
+grant execute on function public.uchat_signup(text, text, text) to anon, authenticated;
+
 notify pgrst, 'reload schema';
 
 

@@ -255,6 +255,40 @@ object ServiceNotificationManager {
         )
     }
 
+    fun serviceConversationId(userId: String): String {
+        val svc = UserProfile.SERVICE_NOTIFICATION_UID
+        return if (svc <= userId) "direct_${svc}_$userId" else "direct_${userId}_$svc"
+    }
+
+    private fun postLocalServiceBanner(
+        context: Context,
+        userId: String,
+        messageId: String,
+        bodyText: String
+    ) {
+        if (userId.isBlank()) return
+        val convId = serviceConversationId(userId)
+        if (com.example.service.UChatAppVisibility.isForeground &&
+            com.example.service.UChatAppVisibility.activeConversationId == convId
+        ) {
+            return
+        }
+        runCatching {
+            com.example.media.NotificationHelper.notifyIncomingMessage(
+                context = context.applicationContext,
+                conversationId = convId,
+                senderName = UserProfile.SERVICE_NOTIFICATION_NAME,
+                messageText = bodyText,
+                isGroup = false,
+                conversationTitle = UserProfile.SERVICE_NOTIFICATION_NAME,
+                soundEnabled = true,
+                messageId = messageId,
+                timestampMs = System.currentTimeMillis(),
+                allowReply = false
+            )
+        }
+    }
+
     /**
      * Triggers the automated Welcome message from Service Notification on new account creation.
      * Safe & idempotent: the Postgres RPC ensures it is only delivered once per account,
@@ -263,20 +297,96 @@ object ServiceNotificationManager {
     suspend fun notifyNewAccountCreated(
         context: Context,
         supabase: SupabaseClient,
-        username: String
+        username: String,
+        userId: String = supabase.currentUserId().orEmpty()
     ) = withContext(Dispatchers.IO) {
         val deviceId = getOrCreateDeviceId(context)
         val deviceName = buildDeviceName()
         val cleanUsername = username.trim().removePrefix("@")
-        runCatching {
-            val payload = JSONObject()
-                .put("p_username", cleanUsername)
-                .put("p_device_id", deviceId)
-                .put("p_device_name", deviceName)
-            supabase.restRpc("uchat_service_send_welcome", payload)
+        val payload = JSONObject()
+            .put("p_username", cleanUsername)
+            .put("p_device_id", deviceId)
+            .put("p_device_name", deviceName)
+
+        var deliveredOrVerified = false
+        for (attempt in 1..2) {
+            val res = runCatching {
+                supabase.restRpc("uchat_service_send_welcome", payload)
+            }
+            if (res.isSuccess) {
+                deliveredOrVerified = true
+                break
+            }
+            Log.w(SVC_NOTIF_TAG, "Welcome service notification attempt $attempt failed: ${res.exceptionOrNull()?.message}")
+            if (attempt < 2) kotlinx.coroutines.delay(900L)
+        }
+
+        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+        if (deliveredOrVerified && userId.isNotBlank()) {
+            val welcomeText = buildWelcomeMessage(cleanUsername)
+            postLocalServiceBanner(
+                context = context,
+                userId = userId,
+                messageId = "svc_welcome_$userId",
+                bodyText = welcomeText
+            )
+        }
+        kotlinx.coroutines.delay(850L)
+        supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+    }
+
+    /**
+     * Verifies that a login alert sent atomically inside uchat_signin is actually present in Postgres;
+     * if missing for any reason, falls back to calling uchat_service_record_device_login explicitly.
+     */
+    suspend fun confirmOrSendLoginAlert(
+        context: Context,
+        supabase: SupabaseClient,
+        userId: String,
+        preCollectedInfo: LoginContextInfo? = null
+    ) = withContext(Dispatchers.IO) {
+        val convId = serviceConversationId(userId)
+        val hasRecentAlert = runCatching {
+            val rows = supabase.restGet(
+                table = "messages",
+                queryParams = listOf(
+                    "select" to "id,text,created_at",
+                    "conversation_id" to "eq.$convId",
+                    "sender_id" to "eq.${UserProfile.SERVICE_NOTIFICATION_UID}",
+                    "order" to "created_at.desc",
+                    "limit" to "1"
+                )
+            )
+            if (rows.length() == 0) {
+                false
+            } else {
+                val obj = rows.getJSONObject(0)
+                val text = obj.optString("text", "")
+                val createdIso = obj.optString("created_at", "")
+                val createdMs = com.example.data.model.AppTimestamp.parseIso(createdIso)?.epochMillis ?: 0L
+                text.contains("New Login Detected", ignoreCase = true) &&
+                    (System.currentTimeMillis() - createdMs) in -60_000L..120_000L
+            }
+        }.getOrDefault(false)
+
+        if (hasRecentAlert) {
             supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
-        }.onFailure { err ->
-            Log.w(SVC_NOTIF_TAG, "Welcome service notification skipped: ${err.message}")
+            val info = preCollectedInfo ?: buildLocalFallbackLoginContext(context)
+            postLocalServiceBanner(
+                context = context,
+                userId = userId,
+                messageId = "svc_login_${userId}_${System.currentTimeMillis() / 15_000L}",
+                bodyText = buildNewLoginDetectedMessage(info)
+            )
+            kotlinx.coroutines.delay(850L)
+            supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+        } else {
+            recordLoginAndNotify(
+                context = context,
+                supabase = supabase,
+                isExplicitLogin = true,
+                preCollectedInfo = preCollectedInfo
+            )
         }
     }
 
@@ -304,19 +414,38 @@ object ServiceNotificationManager {
         val payloadWithFlag = JSONObject(basePayload.toString())
             .put("p_is_explicit_login", isExplicitLogin)
 
-        val result = runCatching {
-            supabase.restRpc("uchat_service_record_device_login", payloadWithFlag)
-        }.recoverCatching { err ->
-            val msg = err.message.orEmpty().lowercase(Locale.US)
-            if (msg.contains("could not find the function") || msg.contains("p_is_explicit_login")) {
-                supabase.restRpc("uchat_service_record_device_login", basePayload)
-            } else {
-                throw err
+        var rpcResult: Result<String> = Result.failure(IllegalStateException("Not attempted"))
+        for (attempt in 1..2) {
+            rpcResult = runCatching {
+                supabase.restRpc("uchat_service_record_device_login", payloadWithFlag)
+            }.recoverCatching { err ->
+                val msg = err.message.orEmpty().lowercase(Locale.US)
+                if (msg.contains("could not find the function") || msg.contains("p_is_explicit_login")) {
+                    supabase.restRpc("uchat_service_record_device_login", basePayload)
+                } else {
+                    throw err
+                }
             }
+            if (rpcResult.isSuccess) break
+            Log.w(SVC_NOTIF_TAG, "Login alert attempt $attempt failed: ${rpcResult.exceptionOrNull()?.message}")
+            if (attempt < 2) kotlinx.coroutines.delay(900L)
         }
 
-        result.onSuccess { res ->
-            if (res.trim().equals("true", ignoreCase = true) || isExplicitLogin) {
+        rpcResult.onSuccess { res ->
+            val sent = res.trim().equals("true", ignoreCase = true)
+            if (sent || isExplicitLogin) {
+                supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
+                val uid = supabase.currentUserId().orEmpty()
+                if (uid.isNotBlank() && (sent || isExplicitLogin)) {
+                    val bannerInfo = if (customDeviceName != null) info.copy(deviceName = targetDeviceName) else info
+                    postLocalServiceBanner(
+                        context = context,
+                        userId = uid,
+                        messageId = "svc_login_${uid}_${System.currentTimeMillis() / 15_000L}",
+                        bodyText = buildNewLoginDetectedMessage(bannerInfo)
+                    )
+                }
+                kotlinx.coroutines.delay(850L)
                 supabase.notifyLocalChange("conversations", "messages", "chat_prefs")
             }
         }.onFailure { err ->

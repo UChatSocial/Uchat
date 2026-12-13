@@ -662,14 +662,15 @@ class UChatRealtimeService : Service() {
         val settings = localCache.getSettings(myUid)
         if (settings?.msgNotif == false && settings.groupNotif == false) return
 
-        // First pass: capture baseline timestamp so existing history never floods notifications on launch
+        // First pass: capture baseline timestamp so existing history never floods notifications on launch,
+        // while still allowing brand-new Service Notification alerts (last 15s) to notify cleanly.
         if (!baselineInitialized) {
             refreshConversationMetadataIfNeeded(myUid, force = true)
             val latest = runCatching {
                 supabase.restGet(
                     table = "messages",
                     queryParams = listOf(
-                        "select" to "id,created_at",
+                        "select" to "id,sender_id,created_at",
                         "member_uids" to "cs.{\"$myUid\"}",
                         "sender_id" to "neq.$myUid",
                         "order" to "created_at.desc",
@@ -677,19 +678,29 @@ class UChatRealtimeService : Service() {
                     )
                 )
             }.getOrNull()
+            val nowMs = System.currentTimeMillis()
             if (latest != null && latest.length() > 0) {
-                val newestIso = latest.getJSONObject(0).optString("created_at", "")
-                if (newestIso.isNotBlank()) {
-                    lastMessagePollIso = newestIso
-                }
+                var baselineIso: String? = null
                 synchronized(notifiedMessageIds) {
                     for (i in 0 until latest.length()) {
-                        val id = latest.getJSONObject(i).optString("id", "")
-                        if (id.isNotBlank()) notifiedMessageIds.add(id)
+                        val row = latest.getJSONObject(i)
+                        val id = row.optString("id", "")
+                        val senderId = row.optString("sender_id", "")
+                        val createdIso = row.optString("created_at", "")
+                        val msgMs = AppTimestamp.parseIso(createdIso)?.epochMillis ?: 0L
+                        val isFreshServiceAlert = senderId == UserProfile.SERVICE_NOTIFICATION_UID &&
+                            (nowMs - msgMs) in -10_000L..15_000L
+                        if (!isFreshServiceAlert) {
+                            if (baselineIso == null && createdIso.isNotBlank()) {
+                                baselineIso = createdIso
+                            }
+                            if (id.isNotBlank()) notifiedMessageIds.add(id)
+                        }
                     }
                 }
+                lastMessagePollIso = baselineIso ?: nowIso(nowMs - 20_000L)
             } else {
-                lastMessagePollIso = nowIso(System.currentTimeMillis())
+                lastMessagePollIso = nowIso(nowMs - 5_000L)
             }
             baselineInitialized = true
             return

@@ -248,13 +248,14 @@ class UChatAuthManager(private val appContext: Context) {
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException(extractRpcError(text, resp.code)))
                 }
-                val session = parseSession(JSONObject(text))
+                val parsedObj = JSONObject(text)
+                val session = parseSession(parsedObj)
                     ?: return@withContext Result.failure(IllegalStateException("Invalid sign-up response from Supabase."))
                 // Record auth event BEFORE saveSession emits _session so MainActivity never misses it
                 pendingAuthEvent = PendingAuthEvent(
                     userId = session.userId,
                     kind = AuthEventKind.SIGN_UP,
-                    serverAlertSent = true
+                    serverAlertSent = parsedObj.optBoolean("welcome_sent", false)
                 )
                 saveSession(session)
                 Result.success(session)
@@ -339,7 +340,7 @@ class UChatAuthManager(private val appContext: Context) {
             val parsedObj = JSONObject(responseText)
             val session = parseSession(parsedObj)
                 ?: return@withContext Result.failure(IllegalStateException("Invalid sign-in response from Supabase."))
-            val alertDeliveredByServer = serverAlertSent && parsedObj.optBoolean("login_alert_sent", true)
+            val alertDeliveredByServer = serverAlertSent && parsedObj.optBoolean("login_alert_sent", false)
 
             // Record auth event BEFORE saveSession emits _session so MainActivity never races with AuthScreen unmount
             pendingAuthEvent = PendingAuthEvent(
