@@ -95,18 +95,18 @@ fun StatusBarUpdateLoadingBar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(7.dp)
+                .height(10.dp)
         ) {
             val w = size.width
             if (w <= 0f) return@Canvas
 
-            val barHeight = 3.dp.toPx()
-            val glowHeight = 4.dp.toPx()
+            val barHeight = 4.5.dp.toPx()
+            val glowHeight = 5.5.dp.toPx()
             val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
 
             // Subtle translucent track line along the very top edge
             drawRect(
-                color = Color.White.copy(alpha = 0.10f),
+                color = Color.White.copy(alpha = 0.12f),
                 topLeft = Offset.Zero,
                 size = Size(w, barHeight)
             )
@@ -133,7 +133,7 @@ fun StatusBarUpdateLoadingBar(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            UpdateBlue.copy(alpha = 0.34f),
+                            UpdateBlue.copy(alpha = 0.42f),
                             Color.Transparent
                         ),
                         startY = barHeight,
@@ -143,7 +143,7 @@ fun StatusBarUpdateLoadingBar(
                     size = Size(fillW, glowHeight)
                 )
 
-                // Main thin crisp Green -> Blue -> Violet loading bar
+                // Main crisp thickened Green -> Blue -> Violet loading bar
                 drawRoundRect(
                     brush = spectrumBrush,
                     topLeft = Offset.Zero,

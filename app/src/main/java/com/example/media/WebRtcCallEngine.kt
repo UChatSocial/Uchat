@@ -44,18 +44,24 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 private const val WEBRTC_TAG = "WebRtcEngine"
-private const val TARGET_CAPTURE_WIDTH = 1280
-private const val TARGET_CAPTURE_HEIGHT = 720
-private const val TARGET_LANDSCAPE_720P_WIDTH = 1280
-private const val TARGET_720P_HEIGHT = 720
+private const val TARGET_CAPTURE_WIDTH = 960
+private const val TARGET_CAPTURE_HEIGHT = 540
+private const val TARGET_LANDSCAPE_WIDTH = 960
+private const val TARGET_PORTRAIT_WIDTH = 540
 private const val TARGET_MIN_FPS = 24
 private const val TARGET_MAX_FPS = 30
 private const val FIRST_FRAME_WATCHDOG_MS = 2_400L
-private const val VIDEO_MIN_BITRATE_BPS = 450_000
-private const val VIDEO_START_BITRATE_KBPS = 1_500
-private const val VIDEO_MAX_BITRATE_BPS = 2_500_000
+private const val VIDEO_MIN_BITRATE_BPS = 150_000
+private const val VIDEO_START_BITRATE_KBPS = 600
+private const val VIDEO_MAX_BITRATE_BPS = 1_500_000
 private const val AUDIO_MIN_BITRATE_BPS = 12_000
 private const val AUDIO_MAX_BITRATE_BPS = 32_000
+private const val LOW_LATENCY_FIELD_TRIALS =
+    "WebRTC-ZeroPlayoutDelay/min_pacing:0ms,max_decode_queue_size:2/" +
+        "WebRTC-Video-Pacing/factor:1.5/" +
+        "WebRTC-MediaCodecVideoEncoder-AutomaticResize/Enabled/" +
+        "WebRTC-Audio-MinimizeResamplingOnMobile/Enabled/" +
+        "WebRTC-Bwe-LossBasedBweV2/Enabled:true/"
 
 data class WebRtcCallState(
     val iceState: String = "NEW",
@@ -267,8 +273,8 @@ class WebRtcCallEngine(
                 val params = sender.parameters
                 if (params.encodings.isNullOrEmpty()) return@forEach
                 if (track.kind() == "video") {
-                    // Maintain crisp 720p HD resolution (no blurry downscaling) with smooth 1.5–2.5 Mbps bitrate
-                    params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    // Balanced adaptive degradation prevents cellular uplink bufferbloat and encoder queue lag
+                    params.degradationPreference = RtpParameters.DegradationPreference.BALANCED
                     params.encodings.forEach { enc ->
                         enc.scaleResolutionDownBy = 1.0
                         enc.minBitrateBps = VIDEO_MIN_BITRATE_BPS
@@ -304,6 +310,7 @@ class WebRtcCallEngine(
         try {
             if (factoryInitialized.compareAndSet(false, true)) {
                 val initOptions = PeerConnectionFactory.InitializationOptions.builder(appContext)
+                    .setFieldTrials(LOW_LATENCY_FIELD_TRIALS)
                     .setEnableInternalTracer(false)
                     .createInitializationOptions()
                 PeerConnectionFactory.initialize(initOptions)
@@ -318,6 +325,7 @@ class WebRtcCallEngine(
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(AudioFormat.ENCODING_PCM_16BIT)
                 .setAudioAttributes(callAudioAttributes)
+                .setUseLowLatency(true)
                 .setUseHardwareAcousticEchoCanceler(
                     JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
                 )
@@ -485,14 +493,14 @@ class WebRtcCallEngine(
 
         if (isVideoCall) {
             val vSource = factory.createVideoSource(false).apply {
-                // Output full native 16:9 HD 720p (1280x720 landscape / 720x1280 portrait) at 30 FPS
-                // matching our 1280x720 sensor capture so WebRTC never crops or downscales video.
+                // Crisp native 16:9 540p (960x540 landscape / 540x960 portrait) @ 30 FPS cuts hardware
+                // encode/decode & network serialization delay nearly in half while staying razor-sharp on mobile.
                 runCatching {
                     adaptOutputFormat(
-                        TARGET_LANDSCAPE_720P_WIDTH,
-                        TARGET_720P_HEIGHT,
-                        TARGET_720P_HEIGHT,
-                        TARGET_LANDSCAPE_720P_WIDTH,
+                        TARGET_LANDSCAPE_WIDTH,
+                        TARGET_PORTRAIT_WIDTH,
+                        TARGET_PORTRAIT_WIDTH,
+                        TARGET_LANDSCAPE_WIDTH,
                         TARGET_MAX_FPS
                     )
                 }
@@ -529,6 +537,10 @@ class WebRtcCallEngine(
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             enableCpuOveruseDetection = true
             iceCandidatePoolSize = 4
+            // Keep NetEq audio jitter buffer tight & fast-draining so A/V sync never drags video behind
+            audioJitterBufferMaxPackets = 25
+            audioJitterBufferFastAccelerate = true
+            iceCheckMinInterval = 25
         }
     }
 
@@ -699,10 +711,11 @@ class WebRtcCallEngine(
             val maxFps = (fmt.framerate.max / 1000).coerceAtLeast(15)
             val shortEdge = minOf(fmt.width, fmt.height)
             val longEdge = maxOf(fmt.width, fmt.height)
-            // Strongly prefer native 16:9 HD 720p (1280x720) @ 30fps; penalize blurry <720p or overly heavy >1080p
-            val shortEdgePenalty = abs(shortEdge - TARGET_720P_HEIGHT) * 3
+            // Prefer low-latency native 16:9 540p-720p @ 30fps; penalize heavy >720p or blurry <480p
+            val shortEdgePenalty = abs(shortEdge - TARGET_PORTRAIT_WIDTH) * 3
             val longEdgePenalty = abs(longEdge - TARGET_CAPTURE_WIDTH)
-            val lowResPenalty = if (shortEdge < TARGET_720P_HEIGHT) 900 else 0
+            val lowResPenalty = if (shortEdge < 480) 900 else 0
+            val highResPenalty = if (shortEdge > 720) 700 else 0
             val aspectRatio = longEdge.toFloat() / shortEdge.coerceAtLeast(1).toFloat()
             val aspectPenalty = (abs(aspectRatio - (16f / 9f)) * 450f).toInt()
             val fpsPenalty = if (maxFps in TARGET_MIN_FPS..TARGET_MAX_FPS) {
@@ -712,7 +725,7 @@ class WebRtcCallEngine(
             } else {
                 800
             }
-            shortEdgePenalty + longEdgePenalty + lowResPenalty + aspectPenalty + fpsPenalty
+            shortEdgePenalty + longEdgePenalty + lowResPenalty + highResPenalty + aspectPenalty + fpsPenalty
         } ?: return Triple(TARGET_CAPTURE_WIDTH, TARGET_CAPTURE_HEIGHT, TARGET_MAX_FPS)
 
         val rawMaxFps = (best.framerate.max / 1000).coerceAtLeast(TARGET_MIN_FPS)
@@ -880,6 +893,7 @@ class WebRtcCallEngine(
                 if (!line.contains("useinbandfec=")) line += ";useinbandfec=1"
                 if (!line.contains("usedtx=")) line += ";usedtx=0"
                 if (!line.contains("cbr=")) line += ";cbr=0"
+                if (!line.contains("ptime=")) line += ";minptime=10;ptime=20"
                 if (!line.contains("stereo=")) line += ";stereo=0;sprop-stereo=0"
                 if (!line.contains("maxaveragebitrate=")) line += ";maxaveragebitrate=$AUDIO_MAX_BITRATE_BPS"
                 lines[fmtpIdx] = line
@@ -888,16 +902,39 @@ class WebRtcCallEngine(
                 if (rtpmapIdx >= 0) {
                     lines.add(
                         rtpmapIdx + 1,
-                        "a=fmtp:$opusPayload minptime=10;useinbandfec=1;usedtx=0;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=$AUDIO_MAX_BITRATE_BPS"
+                        "a=fmtp:$opusPayload minptime=10;ptime=20;useinbandfec=1;usedtx=0;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=$AUDIO_MAX_BITRATE_BPS"
                     )
                 }
             }
         }
 
-        // 2. Enable crisp HD 720p adaptive video bitrate hints (450–2500 kbps, 1500 kbps initial) on VP8/VP9/H264
+        // 2. Prioritize ultra-low-latency hardware codecs (VP8 & H.264 Baseline) + adaptive bitrate bounds
         if (isVideoCall) {
             val mVideoIdx = lines.indexOfFirst { it.startsWith("m=video ") }
             if (mVideoIdx >= 0) {
+                // Reorder video payload types: VP8 & H.264 Baseline first to avoid slow software VP9/AV1 lag
+                val vp8Payloads = lines.mapNotNull { line ->
+                    if (line.startsWith("a=rtpmap:") && line.contains("VP8/90000", ignoreCase = true)) {
+                        line.substringAfter("a=rtpmap:").substringBefore(" ")
+                    } else null
+                }
+                val h264Payloads = lines.mapNotNull { line ->
+                    if (line.startsWith("a=rtpmap:") && line.contains("H264/90000", ignoreCase = true)) {
+                        line.substringAfter("a=rtpmap:").substringBefore(" ")
+                    } else null
+                }
+                val preferredPayloads = (vp8Payloads + h264Payloads).distinct()
+                if (preferredPayloads.isNotEmpty()) {
+                    val parts = lines[mVideoIdx].split(" ").toMutableList()
+                    if (parts.size > 4) {
+                        val header = parts.subList(0, 3)
+                        val existing = parts.subList(3, parts.size)
+                        val prioritized = preferredPayloads.filter { it in existing }
+                        val rest = existing.filter { it !in prioritized }
+                        lines[mVideoIdx] = (header + prioritized + rest).joinToString(" ")
+                    }
+                }
+
                 val nextMediaIdx = lines.drop(mVideoIdx + 1).indexOfFirst { it.startsWith("m=") }
                     .let { if (it < 0) lines.size else mVideoIdx + 1 + it }
                 val existingBIdx = (mVideoIdx + 1 until nextMediaIdx).firstOrNull { lines[it].startsWith("b=AS:") }

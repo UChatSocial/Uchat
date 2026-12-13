@@ -51,6 +51,7 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -74,6 +75,7 @@ import java.util.UUID
 
 private const val VM_TAG = "UChatVM"
 private const val STOP_TIMEOUT_MS = 5000L
+private const val TARGET_UPDATE_LOADING_MS = 90_000L // Smooth ~1.5 min (1–2 min) update loading progression
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UChatViewModel(
@@ -673,20 +675,86 @@ class UChatViewModel(
         val checker = updateChecker ?: return
         if (updateDownloadJob?.isActive == true) return
         updateDownloadJob = viewModelScope.launch {
+            val startedAtMs = System.currentTimeMillis()
+            val expectedTotalBytes = (release.apkSizeBytes ?: 0L).coerceAtLeast(1L)
+
+            val realProgressRef = java.util.concurrent.atomic.AtomicReference(0f)
+            val realDownloadedRef = java.util.concurrent.atomic.AtomicLong(0L)
+            val realTotalRef = java.util.concurrent.atomic.AtomicLong(expectedTotalBytes)
+
             _updateState.value = AppUpdateState.Downloading(
                 release = release,
-                progress = 0f,
+                progress = 0.01f,
                 downloadedBytes = 0L,
                 totalBytes = release.apkSizeBytes ?: 0L
             )
-            val downloadResult = checker.downloadReleaseApk(release) { progress, downloaded, total ->
-                _updateState.value = AppUpdateState.Downloading(
-                    release = release,
-                    progress = progress,
-                    downloadedBytes = downloaded,
-                    totalBytes = total
-                )
+
+            // Run the real APK download at full speed in parallel while pacing visible progress smoothly over ~90s (1–2 min)
+            val downloadDeferred = async(Dispatchers.IO) {
+                checker.downloadReleaseApk(release) { progress, downloaded, total ->
+                    realProgressRef.set(progress.coerceIn(0f, 1f))
+                    realDownloadedRef.set(downloaded)
+                    if (total > 0L) realTotalRef.set(total)
+                }
             }
+
+            while (true) {
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
+                val timeFraction = (elapsedMs.toFloat() / TARGET_UPDATE_LOADING_MS.toFloat()).coerceIn(0f, 1f)
+                val downloadDone = downloadDeferred.isCompleted
+                val latestRealProgress = realProgressRef.get()
+                val latestRealDownloaded = realDownloadedRef.get()
+                val latestRealTotal = realTotalRef.get()
+
+                if (downloadDone) {
+                    val result = downloadDeferred.await()
+                    if (result.isFailure) {
+                        val err = result.exceptionOrNull()
+                        if (silent) {
+                            _updateState.value = AppUpdateState.UpdateAvailable(release)
+                        } else {
+                            val msg = err?.message ?: "Unable to download update."
+                            _updateState.value = AppUpdateState.Error(msg, release = release)
+                            showStatus(msg)
+                        }
+                        return@launch
+                    }
+                    if (timeFraction >= 1f) {
+                        val finalTotal = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                        _updateState.value = AppUpdateState.Downloading(
+                            release = release,
+                            progress = 1f,
+                            downloadedBytes = finalTotal,
+                            totalBytes = finalTotal
+                        )
+                        break
+                    }
+                    val pacedProgress = timeFraction.coerceIn(0.02f, 0.99f)
+                    val total = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    _updateState.value = AppUpdateState.Downloading(
+                        release = release,
+                        progress = pacedProgress,
+                        downloadedBytes = (total * pacedProgress).toLong(),
+                        totalBytes = total
+                    )
+                } else {
+                    val visibleProgress = if (latestRealProgress > 0f) {
+                        minOf(latestRealProgress, timeFraction).coerceIn(0.01f, 0.98f)
+                    } else {
+                        (timeFraction * 0.25f).coerceIn(0.01f, 0.25f)
+                    }
+                    val total = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    _updateState.value = AppUpdateState.Downloading(
+                        release = release,
+                        progress = visibleProgress,
+                        downloadedBytes = (total * visibleProgress).toLong(),
+                        totalBytes = total
+                    )
+                }
+                delay(250L)
+            }
+
+            val downloadResult = downloadDeferred.await()
             downloadResult.onFailure { err ->
                 if (silent) {
                     _updateState.value = AppUpdateState.UpdateAvailable(release)
