@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,6 +15,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,7 +29,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -38,16 +45,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,9 +68,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -73,9 +88,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,6 +111,12 @@ private enum class IncomingSwipeDirection {
     PRESS_REJECT
 }
 
+private enum class IncomingCommitOutcome {
+    NONE,
+    ACCEPTED,
+    REJECTED
+}
+
 private val FallbackBlurPalettes = listOf(
     listOf(Color(0xFF2E2A25), Color(0xFF1A1917), Color(0xFF121514)),
     listOf(Color(0xFF1C352E), Color(0xFF101D1A), Color(0xFF0A110F)),
@@ -103,13 +126,15 @@ private val FallbackBlurPalettes = listOf(
 )
 
 /**
- * Full-bleed blurred profile photo backdrop for incoming voice calls, with graceful fallback
- * gradient when the caller does not have a profile photo set.
+ * Full-bleed blurred profile photo backdrop for incoming voice calls with editorial contrast
+ * scrims and an optional live emerald/crimson ambient wash reacting to swipe progress.
+ * [swipeAmbientBias] ranges from -1f (declining right) to +1f (accepting left).
  */
 @Composable
 fun IncomingVoiceBlurredBackground(
     peerDisplayName: String,
     peerAvatarBase64: String?,
+    swipeAmbientBias: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val isServiceMarker = peerAvatarBase64 == UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER ||
@@ -124,6 +149,11 @@ fun IncomingVoiceBlurredBackground(
     val fallbackColors = remember(peerDisplayName) {
         FallbackBlurPalettes[abs(peerDisplayName.hashCode()) % FallbackBlurPalettes.size]
     }
+    val smoothBias by animateFloatAsState(
+        targetValue = swipeAmbientBias.coerceIn(-1f, 1f),
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "bg_swipe_ambient_bias"
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         // Warm atmospheric base behind blurred photo or when avatar is unavailable
@@ -140,8 +170,8 @@ fun IncomingVoiceBlurredBackground(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.12f)
-                    .blur(26.dp)
+                    .scale(1.16f)
+                    .blur(30.dp)
             )
         } else if (bitmap != null) {
             Image(
@@ -150,32 +180,100 @@ fun IncomingVoiceBlurredBackground(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.12f)
-                    .blur(26.dp)
+                    .scale(1.16f)
+                    .blur(30.dp)
             )
         }
 
-        // Soft editorial vignette scrim for crisp white text contrast without muting the portrait mood
+        // Balanced editorial vignette so liquid-glass typography stays luminous over bright or dark photos
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.36f),
-                            0.42f to Color.Black.copy(alpha = 0.22f),
-                            0.75f to Color.Black.copy(alpha = 0.34f),
-                            1.0f to Color.Black.copy(alpha = 0.56f)
+                            0.0f to Color.Black.copy(alpha = 0.40f),
+                            0.35f to Color.Black.copy(alpha = 0.28f),
+                            0.68f to Color.Black.copy(alpha = 0.36f),
+                            1.0f to Color.Black.copy(alpha = 0.62f)
                         )
                     )
                 )
+        )
+
+        // Live reactive ambient wash radiating softly from the bottom swipe capsule
+        if (abs(smoothBias) > 0.01f) {
+            val washColor = if (smoothBias > 0f) Color(0xFF28E06B) else Color(0xFFFF453A)
+            val washAlpha = (abs(smoothBias) * 0.34f).coerceIn(0f, 0.34f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    washColor.copy(alpha = washAlpha),
+                                    washColor.copy(alpha = washAlpha * 0.35f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.90f),
+                                radius = size.height * 0.65f
+                            )
+                        )
+                    }
+            )
+        }
+    }
+}
+
+/**
+ * Matching liquid-glass circular minimize/back button for the incoming voice call top bar.
+ */
+@Composable
+fun IncomingVoiceGlassBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.24f),
+                        0.5f to Color(0xFF14181F).copy(alpha = 0.32f),
+                        1.0f to Color.White.copy(alpha = 0.14f)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.65f),
+                        Color.White.copy(alpha = 0.14f),
+                        Color.White.copy(alpha = 0.42f)
+                    )
+                ),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .testTag("call_minimize_button")
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Minimize call",
+            tint = Color.White.copy(alpha = 0.94f),
+            modifier = Modifier.size(21.dp)
         )
     }
 }
 
 /**
- * Centered incoming voice call portrait header: crisp circular avatar inside a frosted glass ring,
- * "INCOMING CALL" eyebrow label, bold caller name, @username, and subtle E2EE pill.
+ * Centered incoming voice call portrait header: softly pulsing liquid-glass avatar halo,
+ * refined eyebrow label, optical liquid-glass display name & @username, and frosted E2EE pill.
  */
 @Composable
 fun IncomingVoiceCallerHeader(
@@ -186,11 +284,49 @@ fun IncomingVoiceCallerHeader(
     onShowEncryptionDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val textShadow = remember {
+    val infiniteTransition = rememberInfiniteTransition(label = "incoming_voice_header_anim")
+    val ringWave1 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "avatar_pulse_1"
+    )
+    val ringWave2 by infiniteTransition.animateFloat(
+        initialValue = 0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "avatar_pulse_2"
+    )
+    val eyebrowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 0.96f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "eyebrow_pulse"
+    )
+    val sheenPhase by infiniteTransition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "liquid_glass_text_sheen"
+    )
+
+    val eyebrowShadow = remember {
         Shadow(
-            color = Color.Black.copy(alpha = 0.45f),
-            offset = Offset(0f, 3f),
-            blurRadius = 12f
+            color = Color.Black.copy(alpha = 0.35f),
+            offset = Offset(0f, 2f),
+            blurRadius = 10f
         )
     }
 
@@ -198,51 +334,100 @@ fun IncomingVoiceCallerHeader(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
     ) {
-        // Frosted glass-rimmed circular profile picture
+        // Portrait avatar with concentric liquid-glass breathing ripples & precision glass bezel
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(146.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.32f),
-                            Color.White.copy(alpha = 0.08f),
-                            Color.White.copy(alpha = 0.24f)
+            modifier = Modifier.size(182.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val baseRadius = 70.dp.toPx()
+                val maxExpand = 21.dp.toPx()
+
+                fun drawPulseRing(rawT: Float) {
+                    val t = rawT % 1f
+                    val radius = baseRadius + maxExpand * t
+                    val alpha = (1f - t) * (1f - t) * 0.30f
+                    drawCircle(
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = alpha * 1.25f),
+                                Color(0xFFD6EEFF).copy(alpha = alpha * 0.6f),
+                                Color.White.copy(alpha = alpha)
+                            )
+                        ),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                }
+
+                drawPulseRing(ringWave1)
+                drawPulseRing(ringWave2)
+
+                // Soft ambient shadow behind portrait bezel
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.34f),
+                            Color.Black.copy(alpha = 0.10f),
+                            Color.Transparent
+                        ),
+                        center = Offset(center.x, center.y + 6.dp.toPx()),
+                        radius = 82.dp.toPx()
+                    ),
+                    radius = 82.dp.toPx(),
+                    center = Offset(center.x, center.y + 6.dp.toPx())
+                )
+            }
+
+            // Frosted liquid-glass bezel around crisp circular avatar
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(144.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = 0.36f),
+                                0.45f to Color.White.copy(alpha = 0.10f),
+                                1.0f to Color(0xFFE3F2FF).copy(alpha = 0.26f)
+                            )
                         )
                     )
+                    .border(
+                        width = 1.4.dp,
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = 0.88f),
+                                0.35f to Color.White.copy(alpha = 0.20f),
+                                0.70f to Color.White.copy(alpha = 0.18f),
+                                1.0f to Color.White.copy(alpha = 0.68f)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+            ) {
+                UserAvatar(
+                    name = peerDisplayName,
+                    avatarBase64 = peerAvatarBase64,
+                    size = 132.dp
                 )
-                .border(
-                    width = 1.5.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.72f),
-                            Color.White.copy(alpha = 0.20f),
-                            Color.White.copy(alpha = 0.55f)
-                        )
-                    ),
-                    shape = CircleShape
-                )
-        ) {
-            UserAvatar(
-                name = peerDisplayName,
-                avatarBase64 = peerAvatarBase64,
-                size = 132.dp
-            )
+            }
         }
 
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(10.dp))
 
         Text(
             text = "INCOMING CALL",
             style = MaterialTheme.typography.labelLarge.copy(
-                letterSpacing = 2.4.sp,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                shadow = textShadow
+                letterSpacing = 3.2.sp,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                shadow = eyebrowShadow
             ),
-            color = Color.White.copy(alpha = 0.88f),
+            color = Color.White.copy(alpha = eyebrowAlpha),
             textAlign = TextAlign.Center
         )
 
@@ -251,59 +436,93 @@ fun IncomingVoiceCallerHeader(
         LiquidGlassText(
             text = peerDisplayName,
             style = MaterialTheme.typography.headlineLarge.copy(
-                fontSize = 34.sp,
+                fontSize = 40.sp,
+                lineHeight = 46.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.4).sp
+                letterSpacing = (-0.7).sp
             ),
-            strokeWidthPx = 2.6f,
+            rimWidth = 0.65.dp,
+            sheenPhase = sheenPhase,
             maxLines = 2
         )
 
         if (peerUsername.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(3.dp))
             LiquidGlassText(
                 text = "@$peerUsername",
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 17.sp,
+                    fontSize = 17.5.sp,
+                    lineHeight = 22.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.3.sp
+                    letterSpacing = 0.2.sp
                 ),
-                strokeWidthPx = 1.6f,
+                rimWidth = 0.48.dp,
+                sheenPhase = sheenPhase,
                 maxLines = 1
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
-        Surface(
-            color = Color.Black.copy(alpha = 0.30f),
-            shape = RoundedCornerShape(50),
+        // Frosted liquid-glass E2EE badge matching the bottom swipe capsule
+        val pillShape = RoundedCornerShape(50)
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                .clip(pillShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.22f),
+                            Color(0xFF10161D).copy(alpha = 0.24f),
+                            Color.White.copy(alpha = 0.12f)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.68f),
+                            0.42f to Color.White.copy(alpha = 0.16f),
+                            0.75f to Color.White.copy(alpha = 0.22f),
+                            1.0f to Color.White.copy(alpha = 0.56f)
+                        )
+                    ),
+                    shape = pillShape
+                )
                 .clickable(onClick = onShowEncryptionDialog)
                 .testTag("call_e2ee_badge")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = "End-to-end encrypted call",
-                    tint = Color(0xFF47E47D),
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34E57A).copy(alpha = 0.22f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "End-to-end encrypted call",
+                        tint = Color(0xFF5CF298),
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                Spacer(Modifier.width(7.dp))
                 Text(
                     text = if (callVerification.isVerifiedReady) {
                         callVerification.emojiStrip
                     } else {
                         "End-to-End Encrypted"
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontWeight = FontWeight.Medium
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        letterSpacing = 0.2.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = Color.White.copy(alpha = 0.92f)
                 )
             }
         }
@@ -311,100 +530,145 @@ fun IncomingVoiceCallerHeader(
 }
 
 /**
- * Multi-layered translucent liquid-glass typography:
- *  1. Soft dark refractive depth shadow behind the letters for contrast over any photo.
- *  2. Translucent frosted glass fill so the blurred background softly shines through.
- *  3. Specular liquid-glass rim stroke catching highlights along the top/bottom letter bevels.
+ * Optical liquid-glass typography engineered without chunky outlines:
+ *  1. Diffused dark depth shadow floating behind the letters so glass stays legible over bright skies.
+ *  2. Translucent crystal-clear vertical gradient body allowing blurred portrait hues to refract through.
+ *  3. Soft moving diagonal specular shimmer gliding across the liquid glass surface.
+ *  4. Whisper-thin directional specular bevel highlight along the upper-left & bottom-right edges.
  */
 @Composable
 private fun LiquidGlassText(
     text: String,
-    style: androidx.compose.ui.text.TextStyle,
-    strokeWidthPx: Float,
+    style: TextStyle,
+    rimWidth: Dp,
+    sheenPhase: Float,
     maxLines: Int = 1,
     modifier: Modifier = Modifier
 ) {
-    val glassFillBrush = remember {
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = 0.72f),
-                0.46f to Color(0xFFD9EEFF).copy(alpha = 0.34f),
-                0.76f to Color.White.copy(alpha = 0.46f),
-                1.0f to Color(0xFFEAF6FF).copy(alpha = 0.62f)
-            )
-        )
+    val density = LocalDensity.current
+    val rimWidthPx = remember(density, rimWidth) {
+        with(density) { rimWidth.toPx().coerceIn(0.85f, 1.55f) }
     }
-    val glassRimBrush = remember {
-        Brush.linearGradient(
-            colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = 0.90f),
-                0.38f to Color.White.copy(alpha = 0.24f),
-                0.68f to Color(0xFFCDE9FF).copy(alpha = 0.42f),
-                1.0f to Color.White.copy(alpha = 0.78f)
-            )
-        )
-    }
-    val depthShadow = remember {
+
+    val ambientShadow = remember {
         Shadow(
-            color = Color.Black.copy(alpha = 0.42f),
-            offset = Offset(0f, 4f),
-            blurRadius = 16f
-        )
-    }
-    val specularGlow = remember {
-        Shadow(
-            color = Color.White.copy(alpha = 0.26f),
-            offset = Offset(0f, -1f),
-            blurRadius = 6f
+            color = Color.Black.copy(alpha = 0.36f),
+            offset = Offset(0f, 5f),
+            blurRadius = 24f
         )
     }
 
+    val refractiveFillBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.White.copy(alpha = 0.70f),
+                0.34f to Color(0xFFF0F8FF).copy(alpha = 0.30f),
+                0.62f to Color(0xFFD8EEFF).copy(alpha = 0.24f),
+                0.86f to Color.White.copy(alpha = 0.44f),
+                1.00f to Color(0xFFF2FAFF).copy(alpha = 0.66f)
+            )
+        )
+    }
+
+    // Directional razor-thin specular rim that fades along the sides so it never looks like outline text
+    val specularBevelBrush = remember {
+        Brush.linearGradient(
+            colorStops = arrayOf(
+                0.00f to Color.White.copy(alpha = 0.94f),
+                0.24f to Color.White.copy(alpha = 0.36f),
+                0.50f to Color.White.copy(alpha = 0.06f),
+                0.76f to Color(0xFFD9F0FF).copy(alpha = 0.26f),
+                1.00f to Color.White.copy(alpha = 0.62f)
+            )
+        )
+    }
+
+    // Animated gliding specular light reflection across the liquid glass letters
+    val sheenCenter = sheenPhase.coerceIn(-0.4f, 1.4f)
+    val sheenStart = (sheenCenter - 0.22f).coerceIn(0f, 1f)
+    val sheenMid = sheenCenter.coerceIn(0f, 1f)
+    val sheenEnd = (sheenCenter + 0.22f).coerceIn(0f, 1f)
+    val movingSheenBrush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0.0f to Color.Transparent,
+            sheenStart to Color.Transparent,
+            sheenMid to Color.White.copy(alpha = 0.46f),
+            sheenEnd to Color.Transparent,
+            1.0f to Color.Transparent
+        )
+    )
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier
+        modifier = modifier.padding(horizontal = 12.dp)
     ) {
-        // Layer 1: Soft refractive drop shadow + translucent liquid-glass fill
+        // Layer 1: Optical ambient shadow behind the floating glass letters
         Text(
             text = text,
             style = style.copy(
-                brush = glassFillBrush,
-                shadow = depthShadow
+                color = Color.Black.copy(alpha = 0.04f),
+                shadow = ambientShadow
             ),
             textAlign = TextAlign.Center,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
         )
-        // Layer 2: Specular beveled glass rim highlight
+
+        // Layer 2: Translucent liquid-glass refractive body
         Text(
             text = text,
             style = style.copy(
-                brush = glassRimBrush,
-                drawStyle = Stroke(
-                    width = strokeWidthPx,
-                    join = StrokeJoin.Round,
-                    cap = StrokeCap.Round
-                ),
-                shadow = specularGlow
+                brush = refractiveFillBrush
             ),
             textAlign = TextAlign.Center,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
+        )
+
+        // Layer 3: Gliding diagonal specular highlight sheen
+        Text(
+            text = text,
+            style = style.copy(
+                brush = movingSheenBrush
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        // Layer 4: Ultra-fine upper specular glass rim catchlight (shifted -0.45dp for 3D glass lip)
+        Text(
+            text = text,
+            style = style.copy(
+                brush = specularBevelBrush,
+                drawStyle = Stroke(
+                    width = rimWidthPx,
+                    join = StrokeJoin.Round,
+                    cap = StrokeCap.Round
+                )
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.offset(y = (-0.45).dp)
         )
     }
 }
 
 /**
- * Liquid-glass bottom swipe capsule for incoming voice calls:
- * - Left: glossy red decline circle — press or swipe RIGHT to decline.
- * - Right: glossy green accept circle — press or swipe LEFT to accept.
- * - Center: animated directional chevron stream (defaults to green -> left <<<<; immediately
- *   switches to animated >>>> toward the right when the red button is pressed/dragged, and
- *   intensifies <<<< toward the left when the green button is pressed/dragged).
+ * Polished liquid-glass bottom swipe capsule for incoming voice calls:
+ * - Left: glossy 3D red decline orb — press or swipe RIGHT to decline.
+ * - Right: glossy 3D green accept orb — press or swipe LEFT to accept.
+ * - Center: animated directional chevron stream (`<<<<` default / green press, smoothly flips to
+ *   `>>>>` when red is pressed) + dynamic tinted progress wake + tactile threshold feedback +
+ *   fluid commit animation before firing [onAccept] or [onReject].
  */
 @Composable
 fun IncomingVoiceSwipeGlassDock(
     onAccept: () -> Unit,
     onReject: () -> Unit,
+    onSwipeAmbientBiasChanged: (Float) -> Unit = {},
+    onCommitTransitionStarted: (accepted: Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -413,18 +677,26 @@ fun IncomingVoiceSwipeGlassDock(
 
     val greenOffsetX = remember { Animatable(0f) }
     val redOffsetX = remember { Animatable(0f) }
+    val commitGlowProgress = remember { Animatable(0f) }
 
     var activeDirection by remember { mutableStateOf(IncomingSwipeDirection.IDLE_ACCEPT) }
     var activeHintText by remember { mutableStateOf<String?>(null) }
     var isGreenPressed by remember { mutableStateOf(false) }
     var isRedPressed by remember { mutableStateOf(false) }
-    var actionCommitted by remember { mutableStateOf(false) }
-    var hintResetToken by remember { mutableStateOf(0) }
+    var commitOutcome by remember { mutableStateOf(IncomingCommitOutcome.NONE) }
+    var hintResetToken by remember { mutableIntStateOf(0) }
+    var currentBias by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(hintResetToken, isGreenPressed, isRedPressed) {
-        if (!isGreenPressed && !isRedPressed && activeDirection != IncomingSwipeDirection.IDLE_ACCEPT) {
-            delay(1_500L)
-            if (!isGreenPressed && !isRedPressed) {
+    val actionCommitted = commitOutcome != IncomingCommitOutcome.NONE
+
+    LaunchedEffect(currentBias) {
+        onSwipeAmbientBiasChanged(currentBias)
+    }
+
+    LaunchedEffect(hintResetToken, isGreenPressed, isRedPressed, actionCommitted) {
+        if (!actionCommitted && !isGreenPressed && !isRedPressed && activeDirection != IncomingSwipeDirection.IDLE_ACCEPT) {
+            delay(1_450L)
+            if (!actionCommitted && !isGreenPressed && !isRedPressed) {
                 activeDirection = IncomingSwipeDirection.IDLE_ACCEPT
                 activeHintText = null
             }
@@ -432,37 +704,88 @@ fun IncomingVoiceSwipeGlassDock(
     }
 
     val greenScale by animateFloatAsState(
-        targetValue = if (isGreenPressed) 1.08f else 1f,
+        targetValue = when {
+            commitOutcome == IncomingCommitOutcome.ACCEPTED -> 1.06f
+            isGreenPressed -> 1.09f
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "green_btn_scale"
+        label = "green_orb_scale"
     )
     val redScale by animateFloatAsState(
-        targetValue = if (isRedPressed) 1.08f else 1f,
+        targetValue = when {
+            commitOutcome == IncomingCommitOutcome.REJECTED -> 1.06f
+            isRedPressed -> 1.09f
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "red_btn_scale"
+        label = "red_orb_scale"
+    )
+    val dockScale by animateFloatAsState(
+        targetValue = when (commitOutcome) {
+            IncomingCommitOutcome.ACCEPTED -> 1.02f
+            IncomingCommitOutcome.REJECTED -> 0.94f
+            IncomingCommitOutcome.NONE -> 1f
+        },
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "dock_commit_scale"
+    )
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (commitOutcome == IncomingCommitOutcome.REJECTED) 0.15f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "dock_commit_alpha"
     )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 380.dp)
+            .widthIn(max = 382.dp)
+            .scale(dockScale)
+            .alpha(dockAlpha)
             .testTag("incoming_voice_swipe_dock")
     ) {
+        // Floating liquid-glass status / directional hint pill above the dock
         AnimatedVisibility(
             visible = !activeHintText.isNullOrBlank(),
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(250))
+            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(200)) { it / 2 }
         ) {
-            Text(
-                text = activeHintText.orEmpty(),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.4.sp
-                ),
-                color = Color.White.copy(alpha = 0.90f),
-                modifier = Modifier.padding(bottom = 10.dp)
-            )
+            val hintAccent = when {
+                commitOutcome == IncomingCommitOutcome.ACCEPTED || activeDirection == IncomingSwipeDirection.PRESS_ACCEPT ->
+                    Color(0xFF7CFFB0)
+                commitOutcome == IncomingCommitOutcome.REJECTED || activeDirection == IncomingSwipeDirection.PRESS_REJECT ->
+                    Color(0xFFFF9E99)
+                else -> Color.White
+            }
+            Box(
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.20f),
+                                Color(0xFF10151C).copy(alpha = 0.34f)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = hintAccent.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = activeHintText.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.95f)
+                )
+            }
         }
 
         val pillShape = RoundedCornerShape(46.dp)
@@ -473,290 +796,494 @@ fun IncomingVoiceSwipeGlassDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(86.dp)
+                .drawBehind {
+                    // Diffused floating shadow under the glass capsule
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.32f),
+                        topLeft = Offset(4.dp.toPx(), 10.dp.toPx()),
+                        size = Size(size.width - 8.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(46.dp.toPx(), 46.dp.toPx())
+                    )
+                }
                 .clip(pillShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.24f),
-                            Color(0xFF1B1F23).copy(alpha = 0.34f),
-                            Color.White.copy(alpha = 0.14f)
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.26f),
+                            0.42f to Color(0xFF161C24).copy(alpha = 0.30f),
+                            0.78f to Color(0xFF10141B).copy(alpha = 0.36f),
+                            1.0f to Color.White.copy(alpha = 0.16f)
                         )
                     )
                 )
-                .border(
-                    width = 1.5.dp,
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.72f),
-                            0.35f to Color.White.copy(alpha = 0.20f),
-                            0.65f to Color.White.copy(alpha = 0.16f),
-                            1.0f to Color.White.copy(alpha = 0.60f)
-                        )
-                    ),
-                    shape = pillShape
-                )
                 .drawWithContent {
+                    val buttonPxLocal = buttonSize.toPx()
+                    val insetPx = horizontalInset.toPx()
+                    val trackW = (size.width - insetPx * 2f - buttonPxLocal).coerceAtLeast(1f)
+                    val greenFrac = (abs(greenOffsetX.value) / trackW).coerceIn(0f, 1f)
+                    val redFrac = (abs(redOffsetX.value) / trackW).coerceIn(0f, 1f)
+
+                    // Luminous trailing progress wake inside the glass capsule
+                    if (greenFrac > 0.01f) {
+                        val wakeLeft = (size.width - insetPx - buttonPxLocal * 0.5f) - abs(greenOffsetX.value)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0xFF2FE672).copy(alpha = (0.34f * greenFrac + 0.16f * commitGlowProgress.value).coerceAtMost(0.56f)),
+                                    0.55f to Color(0xFF28D665).copy(alpha = 0.22f * greenFrac),
+                                    1.0f to Color(0xFF1EB854).copy(alpha = 0.08f * greenFrac)
+                                ),
+                                startX = wakeLeft.coerceAtLeast(0f),
+                                endX = size.width
+                            )
+                        )
+                    } else if (redFrac > 0.01f) {
+                        val wakeRight = (insetPx + buttonPxLocal * 0.5f) + abs(redOffsetX.value)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0xFFD9261C).copy(alpha = 0.08f * redFrac),
+                                    0.45f to Color(0xFFFF3B30).copy(alpha = 0.22f * redFrac),
+                                    1.0f to Color(0xFFFF5950).copy(alpha = (0.34f * redFrac + 0.16f * commitGlowProgress.value).coerceAtMost(0.56f))
+                                ),
+                                startX = 0f,
+                                endX = wakeRight.coerceAtMost(size.width)
+                            )
+                        )
+                    }
+
                     drawContent()
-                    // Top & bottom subtle liquid-glass specular sheen lines
+
+                    // Clean internal top & bottom specular glass highlights (strictly inside clip)
                     drawLine(
                         brush = Brush.horizontalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.Transparent,
-                                0.22f to Color.White.copy(alpha = 0.75f),
-                                0.42f to Color.White.copy(alpha = 0.12f),
-                                0.75f to Color.Transparent
+                                0.24f to Color.White.copy(alpha = 0.70f),
+                                0.55f to Color.White.copy(alpha = 0.18f),
+                                0.85f to Color.Transparent
                             )
                         ),
-                        start = Offset(size.width * 0.08f, 1.5f),
-                        end = Offset(size.width * 0.92f, 1.5f),
-                        strokeWidth = 2.2f
+                        start = Offset(size.width * 0.12f, 1.dp.toPx()),
+                        end = Offset(size.width * 0.88f, 1.dp.toPx()),
+                        strokeWidth = 1.6.dp.toPx()
                     )
                     drawLine(
                         brush = Brush.horizontalGradient(
                             colorStops = arrayOf(
-                                0.25f to Color.Transparent,
-                                0.62f to Color.White.copy(alpha = 0.58f),
-                                0.85f to Color.White.copy(alpha = 0.15f),
-                                1.0f to Color.Transparent
+                                0.18f to Color.Transparent,
+                                0.62f to Color.White.copy(alpha = 0.44f),
+                                0.88f to Color.Transparent
                             )
                         ),
-                        start = Offset(size.width * 0.08f, size.height - 1.5f),
-                        end = Offset(size.width * 0.92f, size.height - 1.5f),
-                        strokeWidth = 2.0f
+                        start = Offset(size.width * 0.12f, size.height - 1.dp.toPx()),
+                        end = Offset(size.width * 0.88f, size.height - 1.dp.toPx()),
+                        strokeWidth = 1.4.dp.toPx()
                     )
                 }
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.78f),
+                            0.32f to Color.White.copy(alpha = 0.18f),
+                            0.68f to Color.White.copy(alpha = 0.14f),
+                            1.0f to Color.White.copy(alpha = 0.64f)
+                        )
+                    ),
+                    shape = pillShape
+                )
                 .padding(horizontal = horizontalInset)
         ) {
             val buttonPx = with(density) { buttonSize.toPx() }
             val trackWidthPx = with(density) { maxWidth.toPx() }
             val maxDragPx = (trackWidthPx - buttonPx).coerceAtLeast(1f)
-            val triggerThresholdPx = maxDragPx * 0.56f
+            val releaseCommitThresholdPx = maxDragPx * 0.46f
+            val instantCommitThresholdPx = maxDragPx * 0.76f
 
             val greenDragFraction = (abs(greenOffsetX.value) / maxDragPx).coerceIn(0f, 1f)
             val redDragFraction = (abs(redOffsetX.value) / maxDragPx).coerceIn(0f, 1f)
 
-            // Center directional animated chevron wave (<<<< default / green press, >>>> red press)
+            val activeDragFraction = maxOf(greenDragFraction, redDragFraction)
+            val chevronsAlpha = (1f - activeDragFraction * 1.85f).coerceIn(0f, 1f)
+
+            fun triggerAcceptCommit() {
+                if (commitOutcome != IncomingCommitOutcome.NONE) return
+                commitOutcome = IncomingCommitOutcome.ACCEPTED
+                activeDirection = IncomingSwipeDirection.PRESS_ACCEPT
+                activeHintText = "Connecting..."
+                currentBias = 1f
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onCommitTransitionStarted(true)
+                scope.launch {
+                    launch {
+                        commitGlowProgress.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+                    }
+                    greenOffsetX.animateTo(
+                        targetValue = -maxDragPx,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                    delay(120L)
+                    onAccept()
+                }
+            }
+
+            fun triggerRejectCommit() {
+                if (commitOutcome != IncomingCommitOutcome.NONE) return
+                commitOutcome = IncomingCommitOutcome.REJECTED
+                activeDirection = IncomingSwipeDirection.PRESS_REJECT
+                activeHintText = "Call declined"
+                currentBias = -1f
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onCommitTransitionStarted(false)
+                scope.launch {
+                    launch {
+                        commitGlowProgress.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+                    }
+                    redOffsetX.animateTo(
+                        targetValue = maxDragPx,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    )
+                    delay(160L)
+                    onReject()
+                }
+            }
+
+            // Center directional animated chevron wave with smooth AnimatedContent direction flip
             val pointRight = activeDirection == IncomingSwipeDirection.PRESS_REJECT
             val isPressedHighlight = activeDirection != IncomingSwipeDirection.IDLE_ACCEPT
-            AnimatedChevronStream(
-                pointRight = pointRight,
-                highlighted = isPressedHighlight,
-                tintColor = when (activeDirection) {
-                    IncomingSwipeDirection.PRESS_ACCEPT -> Color(0xFF9CFFC0)
-                    IncomingSwipeDirection.PRESS_REJECT -> Color(0xFFFFA5A0)
-                    IncomingSwipeDirection.IDLE_ACCEPT -> Color.White
+            AnimatedContent(
+                targetState = pointRight,
+                transitionSpec = {
+                    val slideDir = if (targetState) 1 else -1
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { slideDir * it / 3 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -slideDir * it / 3 })
                 },
+                label = "chevron_direction_flip",
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .alpha(chevronsAlpha)
                     .padding(
-                        start = if (pointRight) 22.dp else 44.dp,
-                        end = if (pointRight) 44.dp else 22.dp
+                        start = if (pointRight) 20.dp else 44.dp,
+                        end = if (pointRight) 44.dp else 20.dp
                     )
-            )
+            ) { rightDir ->
+                AnimatedChevronStream(
+                    pointRight = rightDir,
+                    highlighted = isPressedHighlight,
+                    tintColor = when {
+                        rightDir -> Color(0xFFFFAEA8)
+                        isPressedHighlight -> Color(0xFFA2FFC4)
+                        else -> Color.White
+                    }
+                )
+            }
 
-            // Left: Glossy Red Decline Button — press or swipe RIGHT to reject
-            val redAlpha = (1f - greenDragFraction * 1.45f).coerceIn(0.15f, 1f)
-            Box(
-                contentAlignment = Alignment.Center,
+            // Left: Glossy 3D Red Decline Orb — press or swipe RIGHT to reject
+            val redAlpha = if (commitOutcome == IncomingCommitOutcome.ACCEPTED) {
+                0f
+            } else {
+                (1f - greenDragFraction * 1.6f).coerceIn(0f, 1f)
+            }
+            val redCounterScale = (1f - greenDragFraction * 0.24f).coerceIn(0.76f, 1f)
+
+            LiquidCallOrbButton(
+                icon = if (commitOutcome == IncomingCommitOutcome.REJECTED) Icons.Filled.Close else Icons.Filled.CallEnd,
+                contentDescription = "Swipe right to decline call",
+                topColor = Color(0xFFFF756B),
+                midColor = Color(0xFFFF3B30),
+                bottomColor = Color(0xFFD11F15),
+                glowColor = Color(0xFFFF3B30),
+                isPressed = isRedPressed || commitOutcome == IncomingCommitOutcome.REJECTED,
+                dragFraction = redDragFraction,
+                iconRotationDeg = redDragFraction * 14f,
+                buttonSize = buttonSize,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset { IntOffset(redOffsetX.value.roundToInt(), 0) }
-                    .scale(redScale)
+                    .scale(redScale * redCounterScale)
                     .alpha(redAlpha)
-                    .size(buttonSize)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xFFFF6961),
-                                Color(0xFFFF3B30),
-                                Color(0xFFD9261C)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.2.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.52f),
-                                Color.White.copy(alpha = 0.12f)
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-                    .pointerInput(maxDragPx) {
+                    .pointerInput(maxDragPx, actionCommitted) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            if (actionCommitted) return@awaitEachGesture
+                            if (commitOutcome != IncomingCommitOutcome.NONE) return@awaitEachGesture
                             isRedPressed = true
                             activeDirection = IncomingSwipeDirection.PRESS_REJECT
                             activeHintText = "Swipe right to decline"
+                            currentBias = -0.18f
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                             var totalDrag = 0f
-                            var pointerId = down.id
-                            var completed = false
+                            val pointerId = down.id
+                            var crossedReleaseThreshold = false
+                            var committedNow = false
 
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                if (!change.pressed) {
-                                    break
-                                }
+                                if (!change.pressed) break
                                 val dx = change.position.x - change.previousPosition.x
                                 if (dx != 0f) {
                                     change.consume()
                                     totalDrag = (totalDrag + dx).coerceIn(0f, maxDragPx)
+                                    val frac = (totalDrag / maxDragPx).coerceIn(0f, 1f)
+                                    currentBias = -(0.18f + frac * 0.82f)
                                     scope.launch { redOffsetX.snapTo(totalDrag) }
-                                    if (totalDrag >= triggerThresholdPx && !actionCommitted) {
-                                        completed = true
-                                        actionCommitted = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        scope.launch {
-                                            redOffsetX.animateTo(
-                                                maxDragPx,
-                                                tween(140, easing = FastOutSlowInEasing)
-                                            )
-                                            onReject()
-                                        }
+
+                                    if (totalDrag >= releaseCommitThresholdPx && !crossedReleaseThreshold) {
+                                        crossedReleaseThreshold = true
+                                        activeHintText = "Release to decline"
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (totalDrag < releaseCommitThresholdPx && crossedReleaseThreshold) {
+                                        crossedReleaseThreshold = false
+                                        activeHintText = "Swipe right to decline"
+                                    }
+
+                                    if (totalDrag >= instantCommitThresholdPx) {
+                                        committedNow = true
+                                        triggerRejectCommit()
                                         break
                                     }
                                 }
                             }
 
                             isRedPressed = false
-                            if (!completed && !actionCommitted) {
-                                hintResetToken += 1
-                                scope.launch {
-                                    if (totalDrag < maxDragPx * 0.12f) {
-                                        // Gentle directional nudge to the right when tapped
+                            if (!committedNow && commitOutcome == IncomingCommitOutcome.NONE) {
+                                if (totalDrag >= releaseCommitThresholdPx) {
+                                    triggerRejectCommit()
+                                } else {
+                                    currentBias = 0f
+                                    hintResetToken += 1
+                                    activeHintText = "Swipe right to decline"
+                                    scope.launch {
+                                        if (totalDrag < maxDragPx * 0.10f) {
+                                            redOffsetX.animateTo(
+                                                targetValue = (maxDragPx * 0.16f).coerceAtMost(40f),
+                                                animationSpec = tween(130, easing = FastOutSlowInEasing)
+                                            )
+                                        }
                                         redOffsetX.animateTo(
-                                            targetValue = (maxDragPx * 0.16f).coerceAtMost(42f),
-                                            animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
                                         )
                                     }
-                                    redOffsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
                                 }
                             }
                         }
                     }
                     .testTag("call_reject_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CallEnd,
-                    contentDescription = "Swipe right to decline call",
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
+            )
 
-            // Right: Glossy Green Accept Button — press or swipe LEFT to accept
-            val greenAlpha = (1f - redDragFraction * 1.45f).coerceIn(0.15f, 1f)
-            Box(
-                contentAlignment = Alignment.Center,
+            // Right: Glossy 3D Green Accept Orb — press or swipe LEFT to accept
+            val greenAlpha = if (commitOutcome == IncomingCommitOutcome.REJECTED) {
+                0f
+            } else {
+                (1f - redDragFraction * 1.6f).coerceIn(0f, 1f)
+            }
+            val greenCounterScale = (1f - redDragFraction * 0.24f).coerceIn(0.76f, 1f)
+
+            LiquidCallOrbButton(
+                icon = if (commitOutcome == IncomingCommitOutcome.ACCEPTED) Icons.Filled.Check else Icons.Filled.Call,
+                contentDescription = "Swipe left to accept call",
+                topColor = Color(0xFF6CF296),
+                midColor = Color(0xFF28D663),
+                bottomColor = Color(0xFF15A847),
+                glowColor = Color(0xFF28D663),
+                isPressed = isGreenPressed || commitOutcome == IncomingCommitOutcome.ACCEPTED,
+                dragFraction = greenDragFraction,
+                iconRotationDeg = -greenDragFraction * 16f,
+                buttonSize = buttonSize,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .offset { IntOffset(greenOffsetX.value.roundToInt(), 0) }
-                    .scale(greenScale)
+                    .scale(greenScale * greenCounterScale)
                     .alpha(greenAlpha)
-                    .size(buttonSize)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xFF5CEB8A),
-                                Color(0xFF2AD663),
-                                Color(0xFF19B34D)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.2.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.56f),
-                                Color.White.copy(alpha = 0.14f)
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-                    .pointerInput(maxDragPx) {
+                    .pointerInput(maxDragPx, actionCommitted) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            if (actionCommitted) return@awaitEachGesture
+                            if (commitOutcome != IncomingCommitOutcome.NONE) return@awaitEachGesture
                             isGreenPressed = true
                             activeDirection = IncomingSwipeDirection.PRESS_ACCEPT
                             activeHintText = "Swipe left to accept"
+                            currentBias = 0.18f
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                             var totalDrag = 0f
-                            var pointerId = down.id
-                            var completed = false
+                            val pointerId = down.id
+                            var crossedReleaseThreshold = false
+                            var committedNow = false
 
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                if (!change.pressed) {
-                                    break
-                                }
+                                if (!change.pressed) break
                                 val dx = change.position.x - change.previousPosition.x
                                 if (dx != 0f) {
                                     change.consume()
                                     totalDrag = (totalDrag + dx).coerceIn(-maxDragPx, 0f)
+                                    val absDrag = abs(totalDrag)
+                                    val frac = (absDrag / maxDragPx).coerceIn(0f, 1f)
+                                    currentBias = 0.18f + frac * 0.82f
                                     scope.launch { greenOffsetX.snapTo(totalDrag) }
-                                    if (abs(totalDrag) >= triggerThresholdPx && !actionCommitted) {
-                                        completed = true
-                                        actionCommitted = true
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        scope.launch {
-                                            greenOffsetX.animateTo(
-                                                -maxDragPx,
-                                                tween(140, easing = FastOutSlowInEasing)
-                                            )
-                                            onAccept()
-                                        }
+
+                                    if (absDrag >= releaseCommitThresholdPx && !crossedReleaseThreshold) {
+                                        crossedReleaseThreshold = true
+                                        activeHintText = "Release to accept"
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (absDrag < releaseCommitThresholdPx && crossedReleaseThreshold) {
+                                        crossedReleaseThreshold = false
+                                        activeHintText = "Swipe left to accept"
+                                    }
+
+                                    if (absDrag >= instantCommitThresholdPx) {
+                                        committedNow = true
+                                        triggerAcceptCommit()
                                         break
                                     }
                                 }
                             }
 
                             isGreenPressed = false
-                            if (!completed && !actionCommitted) {
-                                hintResetToken += 1
-                                scope.launch {
-                                    if (abs(totalDrag) < maxDragPx * 0.12f) {
-                                        // Gentle directional nudge to the left when tapped
+                            if (!committedNow && commitOutcome == IncomingCommitOutcome.NONE) {
+                                if (abs(totalDrag) >= releaseCommitThresholdPx) {
+                                    triggerAcceptCommit()
+                                } else {
+                                    currentBias = 0f
+                                    hintResetToken += 1
+                                    activeHintText = "Swipe left to accept"
+                                    scope.launch {
+                                        if (abs(totalDrag) < maxDragPx * 0.10f) {
+                                            greenOffsetX.animateTo(
+                                                targetValue = -(maxDragPx * 0.16f).coerceAtMost(40f),
+                                                animationSpec = tween(130, easing = FastOutSlowInEasing)
+                                            )
+                                        }
                                         greenOffsetX.animateTo(
-                                            targetValue = -(maxDragPx * 0.16f).coerceAtMost(42f),
-                                            animationSpec = tween(140, easing = FastOutSlowInEasing)
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
                                         )
                                     }
-                                    greenOffsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
                                 }
                             }
                         }
                     }
                     .testTag("call_accept_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Call,
-                    contentDescription = "Swipe left to accept call",
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Tactile 3D glossy liquid-gel circular call orb with soft colored ambient aura,
+ * inner dome specular highlight, and smooth icon transition.
+ */
+@Composable
+private fun LiquidCallOrbButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    topColor: Color,
+    midColor: Color,
+    bottomColor: Color,
+    glowColor: Color,
+    isPressed: Boolean,
+    dragFraction: Float,
+    iconRotationDeg: Float,
+    buttonSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 0.56f else 0.30f,
+        animationSpec = tween(180),
+        label = "orb_glow_alpha"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(buttonSize)
+            .drawBehind {
+                // Soft colored liquid glow aura beneath the orb
+                val auraRadius = size.minDimension * (0.76f + dragFraction * 0.18f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = glowAlpha),
+                            glowColor.copy(alpha = glowAlpha * 0.28f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx()),
+                        radius = auraRadius
+                    ),
+                    radius = auraRadius,
+                    center = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx())
                 )
             }
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to topColor,
+                        0.48f to midColor,
+                        1.0f to bottomColor
+                    )
+                )
+            )
+            .drawWithContent {
+                // Subtle glossy upper dome sheen inside the gel orb
+                drawOval(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.42f),
+                            Color.White.copy(alpha = 0.04f)
+                        ),
+                        startY = 2.dp.toPx(),
+                        endY = size.height * 0.48f
+                    ),
+                    topLeft = Offset(size.width * 0.16f, 2.5.dp.toPx()),
+                    size = Size(size.width * 0.68f, size.height * 0.36f)
+                )
+                drawContent()
+            }
+            .border(
+                width = 1.25.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.68f),
+                        Color.White.copy(alpha = 0.14f),
+                        Color.White.copy(alpha = 0.32f)
+                    )
+                ),
+                shape = CircleShape
+            )
+    ) {
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = {
+                (fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.72f)) togetherWith
+                    (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.72f))
+            },
+            label = "orb_icon_swap"
+        ) { currentIcon ->
+            Icon(
+                imageVector = currentIcon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(30.dp)
+                    .rotate(iconRotationDeg)
+            )
         }
     }
 }
@@ -779,7 +1306,7 @@ private fun AnimatedChevronStream(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (highlighted) 780 else 1350,
+                durationMillis = if (highlighted) 720 else 1320,
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Restart
@@ -791,7 +1318,7 @@ private fun AnimatedChevronStream(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (highlighted) 680 else 1200,
+                durationMillis = if (highlighted) 640 else 1180,
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -806,21 +1333,20 @@ private fun AnimatedChevronStream(
     ) {
         val count = 4
         val spacing = size.width / count
-        val chevronW = 10.dp.toPx()
-        val chevronHalfH = 10.dp.toPx()
-        val strokeWidth = if (highlighted) 3.4.dp.toPx() else 3.0.dp.toPx()
+        val chevronW = 9.5.dp.toPx()
+        val chevronHalfH = 9.5.dp.toPx()
+        val strokeWidth = if (highlighted) 3.3.dp.toPx() else 2.8.dp.toPx()
         val centerY = size.height / 2f
-        val nudgePx = (if (highlighted) 5.dp.toPx() else 2.5.dp.toPx()) *
+        val nudgePx = (if (highlighted) 5.dp.toPx() else 2.4.dp.toPx()) *
             (if (pointRight) slideOffset else -slideOffset)
 
         for (i in 0 until count) {
-            // Order of sequential wave: right-to-left (3->2->1->0) for accept, left-to-right (0->1->2->3) for reject
             val orderPos = if (pointRight) i.toFloat() / count else (count - 1 - i).toFloat() / count
             var dist = wavePhase - orderPos
             if (dist < 0f) dist += 1f
-            val glow = (1f - (dist / 0.55f)).coerceIn(0f, 1f)
-            val baseAlpha = if (highlighted) 0.34f else 0.24f
-            val peakAlpha = if (highlighted) 0.98f else 0.80f
+            val glow = (1f - (dist / 0.56f)).coerceIn(0f, 1f)
+            val baseAlpha = if (highlighted) 0.30f else 0.20f
+            val peakAlpha = if (highlighted) 0.98f else 0.78f
             val alpha = baseAlpha + (peakAlpha - baseAlpha) * glow
 
             val cx = spacing * i + spacing * 0.5f + nudgePx

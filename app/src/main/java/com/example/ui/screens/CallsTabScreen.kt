@@ -9,9 +9,19 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,7 +98,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -114,6 +127,7 @@ import com.example.media.WebRtcCallState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.IncomingVoiceBlurredBackground
 import com.example.ui.components.IncomingVoiceCallerHeader
+import com.example.ui.components.IncomingVoiceGlassBackButton
 import com.example.ui.components.IncomingVoiceSwipeGlassDock
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WebRtcVideoRenderer
@@ -960,6 +974,19 @@ fun ActiveCallOverlay(
     }
 
     val isIncomingVoiceCall = isIncomingRinging && !isVideo
+    var incomingSwipeBias by remember(call.id) { mutableFloatStateOf(0f) }
+    var incomingDismissingDecline by remember(call.id) { mutableStateOf(false) }
+    val declineOverlayAlpha by animateFloatAsState(
+        targetValue = if (incomingDismissingDecline) 0f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "incoming_voice_decline_alpha"
+    )
+    val declineOverlayScale by animateFloatAsState(
+        targetValue = if (incomingDismissingDecline) 0.96f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "incoming_voice_decline_scale"
+    )
+
     val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
     val localVideoTrack = if (isVideo && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
     val showRemoteFullScreen = isVideo && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
@@ -969,6 +996,8 @@ fun ActiveCallOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .scale(declineOverlayScale)
+            .alpha(declineOverlayAlpha)
             .background(
                 Brush.verticalGradient(
                     listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
@@ -983,11 +1012,17 @@ fun ActiveCallOverlay(
             }
             .testTag("active_call_overlay")
     ) {
-        // 0. Full-bleed blurred caller profile picture backdrop for incoming voice calls
-        if (isIncomingVoiceCall) {
+        // 0. Full-bleed blurred caller profile picture backdrop for incoming voice calls with smooth accept crossfade
+        AnimatedVisibility(
+            visible = isIncomingVoiceCall,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(420, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             IncomingVoiceBlurredBackground(
                 peerDisplayName = peerDisplayName,
                 peerAvatarBase64 = peerAvatarBase64,
+                swipeAmbientBias = incomingSwipeBias,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1101,28 +1136,41 @@ fun ActiveCallOverlay(
                 .statusBarsPadding()
                 .padding(start = 16.dp, top = 12.dp)
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.46f),
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                    .clickable(onClick = onMinimize)
-                    .testTag("call_minimize_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Minimize call",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+            if (isIncomingVoiceCall) {
+                IncomingVoiceGlassBackButton(onClick = onMinimize)
+            } else {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.46f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .clickable(onClick = onMinimize)
+                        .testTag("call_minimize_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Minimize call",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
 
         // 4. Caller / Peer header identity & live status pill
+        val headerTopPadding by animateDpAsState(
+            targetValue = when {
+                isIncomingVoiceCall -> 44.dp
+                showRemoteFullScreen -> 18.dp
+                else -> 72.dp
+            },
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+            label = "call_header_top_padding"
+        )
         AnimatedVisibility(
             visible = !showRemoteFullScreen || controlsVisible,
             enter = fadeIn(),
@@ -1131,25 +1179,30 @@ fun ActiveCallOverlay(
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(
-                    top = when {
-                        isIncomingVoiceCall -> 56.dp
-                        showRemoteFullScreen -> 18.dp
-                        else -> 72.dp
-                    },
+                    top = headerTopPadding,
                     start = if (showRemoteFullScreen) 72.dp else 24.dp,
                     end = if (showLocalPiP) 136.dp else 24.dp
                 )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (isIncomingVoiceCall) {
-                    IncomingVoiceCallerHeader(
-                        peerDisplayName = peerDisplayName,
-                        peerUsername = call.peerUsername(myUid),
-                        peerAvatarBase64 = peerAvatarBase64,
-                        callVerification = callVerification,
-                        onShowEncryptionDialog = { showEncryptionDialog = true }
-                    )
-                } else {
+                AnimatedContent(
+                    targetState = isIncomingVoiceCall,
+                    transitionSpec = {
+                        (fadeIn(tween(320, delayMillis = 60)) + scaleIn(tween(340, delayMillis = 60), initialScale = 0.94f)) togetherWith
+                            (fadeOut(tween(220)) + scaleOut(tween(240), targetScale = 1.03f))
+                    },
+                    label = "call_header_mode_transition"
+                ) { incomingVoiceHeader ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (incomingVoiceHeader) {
+                            IncomingVoiceCallerHeader(
+                                peerDisplayName = peerDisplayName,
+                                peerUsername = call.peerUsername(myUid),
+                                peerAvatarBase64 = peerAvatarBase64,
+                                callVerification = callVerification,
+                                onShowEncryptionDialog = { showEncryptionDialog = true }
+                            )
+                        } else {
                     if (!showRemoteFullScreen) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -1255,6 +1308,8 @@ fun ActiveCallOverlay(
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                        }
+                        }
                     }
                 }
                 if (!hasAudioPermission && permissionsChecked) {
@@ -1299,17 +1354,29 @@ fun ActiveCallOverlay(
             }
         }
 
-        // 5. Bottom Floating Call Controls Dock (liquid-glass swipe pill for incoming voice calls)
-        if (isIncomingVoiceCall) {
+        // 5. Bottom Floating Call Controls Dock (animated liquid-glass swipe pill -> live call dock)
+        AnimatedVisibility(
+            visible = isIncomingVoiceCall,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(300)) { it / 3 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(260)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 28.dp)
+                .fillMaxWidth()
+        ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 28.dp)
-                    .fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
             ) {
                 IncomingVoiceSwipeGlassDock(
+                    onSwipeAmbientBiasChanged = { bias -> incomingSwipeBias = bias },
+                    onCommitTransitionStarted = { accepted ->
+                        CallAudioController.stopAllTones()
+                        if (!accepted) {
+                            incomingDismissingDecline = true
+                        }
+                    },
                     onAccept = {
                         CallAudioController.stopAllTones()
                         requestMissingCallPermissions()
@@ -1321,17 +1388,18 @@ fun ActiveCallOverlay(
                     }
                 )
             }
-        } else {
-            AnimatedVisibility(
-                visible = !showRemoteFullScreen || controlsVisible || isIncomingRinging,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 20.dp)
-                    .fillMaxWidth()
-            ) {
+        }
+
+        AnimatedVisibility(
+            visible = !isIncomingVoiceCall && (!showRemoteFullScreen || controlsVisible || isIncomingRinging),
+            enter = fadeIn(tween(280, delayMillis = 90)) + slideInVertically(tween(320, delayMillis = 90)) { it / 3 },
+            exit = fadeOut(tween(200)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 20.dp)
+                .fillMaxWidth()
+        ) {
                 Surface(
                     color = Color(0xFF121417).copy(alpha = 0.90f),
                     shape = RoundedCornerShape(32.dp),
@@ -1453,7 +1521,6 @@ fun ActiveCallOverlay(
                     }
                 }
             }
-        }
         }
 
         if (showEncryptionDialog) {
