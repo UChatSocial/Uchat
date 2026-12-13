@@ -112,6 +112,9 @@ import com.example.media.RealtimeIceBundle
 import com.example.media.WebRtcCallEngine
 import com.example.media.WebRtcCallState
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.IncomingVoiceBlurredBackground
+import com.example.ui.components.IncomingVoiceCallerHeader
+import com.example.ui.components.IncomingVoiceSwipeGlassDock
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WebRtcVideoRenderer
 import com.example.ui.components.formatDurationSec
@@ -956,6 +959,7 @@ fun ActiveCallOverlay(
         )
     }
 
+    val isIncomingVoiceCall = isIncomingRinging && !isVideo
     val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
     val localVideoTrack = if (isVideo && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
     val showRemoteFullScreen = isVideo && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
@@ -979,6 +983,15 @@ fun ActiveCallOverlay(
             }
             .testTag("active_call_overlay")
     ) {
+        // 0. Full-bleed blurred caller profile picture backdrop for incoming voice calls
+        if (isIncomingVoiceCall) {
+            IncomingVoiceBlurredBackground(
+                peerDisplayName = peerDisplayName,
+                peerAvatarBase64 = peerAvatarBase64,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // 1. Full-screen remote video (when connected) or instant full-screen local camera preview (outgoing & incoming ringing)
         if (showRemoteFullScreen && rtcEngine != null && remoteVideoTrack != null) {
             WebRtcVideoRenderer(
@@ -1118,116 +1131,130 @@ fun ActiveCallOverlay(
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(
-                    top = if (showRemoteFullScreen) 18.dp else 72.dp,
+                    top = when {
+                        isIncomingVoiceCall -> 56.dp
+                        showRemoteFullScreen -> 18.dp
+                        else -> 72.dp
+                    },
                     start = if (showRemoteFullScreen) 72.dp else 24.dp,
                     end = if (showLocalPiP) 136.dp else 24.dp
                 )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (!showRemoteFullScreen) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(116.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
-                    ) {
-                        UserAvatar(
-                            name = peerDisplayName,
-                            avatarBase64 = peerAvatarBase64,
-                            size = 96.dp
-                        )
-                    }
-                    Spacer(Modifier.height(18.dp))
-                }
-                Text(
-                    text = peerDisplayName,
-                    style = if (showRemoteFullScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
-                if (!showRemoteFullScreen) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "@${call.peerUsername(myUid)}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
+                if (isIncomingVoiceCall) {
+                    IncomingVoiceCallerHeader(
+                        peerDisplayName = peerDisplayName,
+                        peerUsername = call.peerUsername(myUid),
+                        peerAvatarBase64 = peerAvatarBase64,
+                        callVerification = callVerification,
+                        onShowEncryptionDialog = { showEncryptionDialog = true }
                     )
-                }
-                Spacer(Modifier.height(if (showRemoteFullScreen) 6.dp else 14.dp))
-                Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
+                } else {
+                    if (!showRemoteFullScreen) {
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(116.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (isLiveConnected) Color(0xFF25D366) else MaterialTheme.colorScheme.primary
-                                )
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val routePrefix = if (isLiveConnected) {
-                            if (speakerOn) "Speaker • " else "Earpiece • "
-                        } else ""
-                        val transportSuffix = when {
-                            isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
-                            isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
-                            else -> ""
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                        ) {
+                            UserAvatar(
+                                name = peerDisplayName,
+                                avatarBase64 = peerAvatarBase64,
+                                size = 96.dp
+                            )
                         }
-                        CallStatusPillText(
-                            isLiveConnected = isLiveConnected,
-                            elapsedSecFlow = elapsedSecFlow,
-                            staticStatusLabel = staticStatusLabel,
-                            routePrefix = routePrefix,
-                            transportSuffix = transportSuffix
+                        Spacer(Modifier.height(18.dp))
+                    }
+                    Text(
+                        text = peerDisplayName,
+                        style = if (showRemoteFullScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
+                    if (!showRemoteFullScreen) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "@${call.peerUsername(myUid)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = Color.Black.copy(alpha = 0.48f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .border(
-                            1.dp,
-                            Color(0xFF25D366).copy(alpha = if (callVerification.isVerifiedReady) 0.45f else 0.24f),
-                            RoundedCornerShape(50)
-                        )
-                        .clickable { showEncryptionDialog = true }
-                        .testTag("call_e2ee_badge")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    Spacer(Modifier.height(if (showRemoteFullScreen) 6.dp else 14.dp))
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = "End-to-end encrypted call",
-                            tint = Color(0xFF25D366),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (callVerification.isVerifiedReady) {
-                                callVerification.emojiStrip
-                            } else {
-                                "End-to-End Encrypted"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.94f),
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isLiveConnected) Color(0xFF25D366) else MaterialTheme.colorScheme.primary
+                                    )
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            val routePrefix = if (isLiveConnected) {
+                                if (speakerOn) "Speaker • " else "Earpiece • "
+                            } else ""
+                            val transportSuffix = when {
+                                isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
+                                isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
+                                else -> ""
+                            }
+                            CallStatusPillText(
+                                isLiveConnected = isLiveConnected,
+                                elapsedSecFlow = elapsedSecFlow,
+                                staticStatusLabel = staticStatusLabel,
+                                routePrefix = routePrefix,
+                                transportSuffix = transportSuffix
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.48f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .border(
+                                1.dp,
+                                Color(0xFF25D366).copy(alpha = if (callVerification.isVerifiedReady) 0.45f else 0.24f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { showEncryptionDialog = true }
+                            .testTag("call_e2ee_badge")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "End-to-end encrypted call",
+                                tint = Color(0xFF25D366),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (callVerification.isVerifiedReady) {
+                                    callVerification.emojiStrip
+                                } else {
+                                    "End-to-End Encrypted"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.94f),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
                 if (!hasAudioPermission && permissionsChecked) {
@@ -1272,56 +1299,78 @@ fun ActiveCallOverlay(
             }
         }
 
-        // 5. Bottom Floating Call Controls Dock
-        AnimatedVisibility(
-            visible = !showRemoteFullScreen || controlsVisible || isIncomingRinging,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 20.dp)
-                .fillMaxWidth()
-        ) {
-            Surface(
-                color = Color(0xFF121417).copy(alpha = 0.90f),
-                shape = RoundedCornerShape(32.dp),
+        // 5. Bottom Floating Call Controls Dock (liquid-glass swipe pill for incoming voice calls)
+        if (isIncomingVoiceCall) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 28.dp)
                     .fillMaxWidth()
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
             ) {
-                if (isIncomingRinging) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 22.dp, horizontal = 40.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CallCircleButton(
-                            icon = Icons.Filled.CallEnd,
-                            label = "Decline",
-                            bg = Color(0xFFFF453A),
-                            onClick = {
-                                CallAudioController.stopAllTones()
-                                onReject()
-                            },
-                            testTag = "call_reject_button"
-                        )
-                        CallCircleButton(
-                            icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                            label = "Accept",
-                            bg = Color(0xFF25D366),
-                            iconTint = Color.Black,
-                            onClick = {
-                                CallAudioController.stopAllTones()
-                                requestMissingCallPermissions()
-                                calleeAccepted = true
-                            },
-                            testTag = "call_accept_button"
-                        )
+                IncomingVoiceSwipeGlassDock(
+                    onAccept = {
+                        CallAudioController.stopAllTones()
+                        requestMissingCallPermissions()
+                        calleeAccepted = true
+                    },
+                    onReject = {
+                        CallAudioController.stopAllTones()
+                        onReject()
                     }
-                } else {
+                )
+            }
+        } else {
+            AnimatedVisibility(
+                visible = !showRemoteFullScreen || controlsVisible || isIncomingRinging,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 20.dp)
+                    .fillMaxWidth()
+            ) {
+                Surface(
+                    color = Color(0xFF121417).copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(32.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
+                ) {
+                    if (isIncomingRinging) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 22.dp, horizontal = 40.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CallCircleButton(
+                                icon = Icons.Filled.CallEnd,
+                                label = "Decline",
+                                bg = Color(0xFFFF453A),
+                                onClick = {
+                                    CallAudioController.stopAllTones()
+                                    onReject()
+                                },
+                                testTag = "call_reject_button"
+                            )
+                            CallCircleButton(
+                                icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                                label = "Accept",
+                                bg = Color(0xFF25D366),
+                                iconTint = Color.Black,
+                                onClick = {
+                                    CallAudioController.stopAllTones()
+                                    requestMissingCallPermissions()
+                                    calleeAccepted = true
+                                },
+                                testTag = "call_accept_button"
+                            )
+                        }
+                    } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1404,6 +1453,7 @@ fun ActiveCallOverlay(
                     }
                 }
             }
+        }
         }
 
         if (showEncryptionDialog) {
