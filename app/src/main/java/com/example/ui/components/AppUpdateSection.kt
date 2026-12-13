@@ -414,45 +414,6 @@ fun AppUpdateSection(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = LocalUChatColors.current.divider)
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showRepoDialog = true }
-                        .padding(vertical = 4.dp)
-                        .testTag("settings_update_repo_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Update Source (GitHub)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = configuredRepo.ifBlank { "Not connected — tap to set owner/repo" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (configuredRepo.isNotBlank()) {
-                                MaterialTheme.colorScheme.onBackground
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "Configure update source",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
             }
         }
     }
