@@ -975,16 +975,30 @@ fun ActiveCallOverlay(
 
     val isIncomingVoiceCall = isIncomingRinging && !isVideo
     var incomingSwipeBias by remember(call.id) { mutableFloatStateOf(0f) }
+    var incomingCompletingAccept by remember(call.id) { mutableStateOf(false) }
     var incomingDismissingDecline by remember(call.id) { mutableStateOf(false) }
-    val declineOverlayAlpha by animateFloatAsState(
-        targetValue = if (incomingDismissingDecline) 0f else 1f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "incoming_voice_decline_alpha"
+    LaunchedEffect(isIncomingVoiceCall) {
+        if (!isIncomingVoiceCall) {
+            incomingCompletingAccept = false
+        }
+    }
+    val stageOverlayAlpha by animateFloatAsState(
+        targetValue = when {
+            incomingDismissingDecline -> 0f
+            incomingCompletingAccept -> 0.72f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "incoming_voice_stage_alpha"
     )
-    val declineOverlayScale by animateFloatAsState(
-        targetValue = if (incomingDismissingDecline) 0.96f else 1f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "incoming_voice_decline_scale"
+    val stageOverlayScale by animateFloatAsState(
+        targetValue = when {
+            incomingDismissingDecline -> 0.96f
+            incomingCompletingAccept -> 0.965f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+        label = "incoming_voice_stage_scale"
     )
 
     val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
@@ -996,8 +1010,8 @@ fun ActiveCallOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .scale(declineOverlayScale)
-            .alpha(declineOverlayAlpha)
+            .scale(stageOverlayScale)
+            .alpha(stageOverlayAlpha)
             .background(
                 Brush.verticalGradient(
                     listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
@@ -1134,7 +1148,10 @@ fun ActiveCallOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(start = 16.dp, top = 12.dp)
+                .padding(
+                    start = if (isIncomingVoiceCall) 20.dp else 16.dp,
+                    top = if (isIncomingVoiceCall) 16.dp else 12.dp
+                )
         ) {
             if (isIncomingVoiceCall) {
                 IncomingVoiceGlassBackButton(onClick = onMinimize)
@@ -1164,7 +1181,7 @@ fun ActiveCallOverlay(
         // 4. Caller / Peer header identity & live status pill
         val headerTopPadding by animateDpAsState(
             targetValue = when {
-                isIncomingVoiceCall -> 44.dp
+                isIncomingVoiceCall -> 74.dp
                 showRemoteFullScreen -> 18.dp
                 else -> 72.dp
             },
@@ -1362,7 +1379,7 @@ fun ActiveCallOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 28.dp)
+                .padding(start = 24.dp, end = 24.dp, bottom = 36.dp)
                 .fillMaxWidth()
         ) {
             Box(
@@ -1373,7 +1390,9 @@ fun ActiveCallOverlay(
                     onSwipeAmbientBiasChanged = { bias -> incomingSwipeBias = bias },
                     onCommitTransitionStarted = { accepted ->
                         CallAudioController.stopAllTones()
-                        if (!accepted) {
+                        if (accepted) {
+                            incomingCompletingAccept = true
+                        } else {
                             incomingDismissingDecline = true
                         }
                     },
