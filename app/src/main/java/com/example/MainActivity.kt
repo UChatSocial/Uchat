@@ -215,6 +215,14 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        @Suppress("DEPRECATION")
+        window.statusBarColor = AndroidColor.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = AndroidColor.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         AppIconManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
@@ -514,7 +522,7 @@ fun UChatAppRoot(
                 }
             }
             if (showWelcomeOverlay) {
-                UChatTheme {
+                UChatTheme(forceLightStatusBars = false) {
                     Ps5WelcomeOverlay(
                         displayName = activeSession.displayName,
                         username = activeSession.username,
