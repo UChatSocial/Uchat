@@ -100,6 +100,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,7 +113,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -144,6 +147,7 @@ import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.AnimatedEmojiGlyph
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.ChatSticker
 import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
@@ -2143,12 +2147,23 @@ private fun MessageBubbleItem(
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
         if (resolvedSticker != null || resolvedAnimatedEmoji != null) {
+            val isPineappleSticker = resolvedSticker is ChatSticker.AnimatedPineappleSticker
+            var stickerBurstTick by remember(message.id) { mutableIntStateOf(0) }
             // WhatsApp & Telegram-style borderless transparent sticker or animated emoji
             Column(
                 horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                 modifier = Modifier
                     .widthIn(max = 224.dp)
-                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                    .zIndex(if (isPineappleSticker && stickerBurstTick > 0) 6f else 0f)
+                    .graphicsLayer { clip = false }
+                    .combinedClickable(
+                        onClick = {
+                            if (isPineappleSticker) {
+                                stickerBurstTick++
+                            }
+                        },
+                        onLongClick = onLongPress
+                    )
                     .testTag("message_bubble_${message.id}")
             ) {
                 if (isGroup && !isMine) {
@@ -2232,6 +2247,7 @@ private fun MessageBubbleItem(
                 if (resolvedSticker != null) {
                     StickerArtwork(
                         sticker = resolvedSticker,
+                        burstSignal = stickerBurstTick,
                         modifier = Modifier
                             .size(168.dp)
                             .testTag("sticker_message_image_${resolvedSticker.id}")

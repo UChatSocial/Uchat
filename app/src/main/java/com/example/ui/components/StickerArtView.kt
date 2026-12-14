@@ -38,7 +38,8 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 @Composable
 fun StickerArtwork(
     sticker: ChatSticker,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    burstSignal: Int = 0
 ) {
     when (sticker) {
         is ChatSticker.ImageSticker -> {
@@ -59,10 +60,11 @@ fun StickerArtwork(
                 modifier = modifier
             )
         }
-        is ChatSticker.AnimatedHamsterSticker -> {
-            AnimatedHamsterStickerView(
+        is ChatSticker.AnimatedPineappleSticker -> {
+            AnimatedPineappleStickerView(
                 variant = sticker.variant,
                 label = sticker.label,
+                burstSignal = burstSignal,
                 modifier = modifier
             )
         }

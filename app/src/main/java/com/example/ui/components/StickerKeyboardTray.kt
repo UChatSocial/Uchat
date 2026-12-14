@@ -36,14 +36,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -200,8 +203,9 @@ fun StickerKeyboardTray(
             // Main Grid Content
             if (activeTab == TrayTab.STICKERS) {
                 val isAnimatedPack = activeStickerPack.id == UChatStickerPack.PACK_ANIMATED_TURTLE ||
-                    activeStickerPack.id == UChatStickerPack.PACK_ANIMATED_HAMSTER
+                    activeStickerPack.id == UChatStickerPack.PACK_PINEAPPLE_ANNA
                 val gridColumns = if (isAnimatedPack) 3 else 4
+                var lastBurstStickerId by remember(activeStickerPack.id) { mutableStateOf<String?>(null) }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(gridColumns),
                     modifier = Modifier
@@ -213,12 +217,25 @@ fun StickerKeyboardTray(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(activeStickerPack.stickers, key = { it.id }) { sticker ->
+                        val isPineapple = sticker is ChatSticker.AnimatedPineappleSticker
+                        var burstTick by remember(sticker.id) { mutableIntStateOf(0) }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .zIndex(if (isPineapple && lastBurstStickerId == sticker.id) 10f else 0f)
+                                .then(
+                                    if (isPineapple) {
+                                        Modifier.graphicsLayer { clip = false }
+                                    } else {
+                                        Modifier.clip(RoundedCornerShape(14.dp))
+                                    }
+                                )
                                 .clickable(onClickLabel = "Send ${sticker.label} sticker") {
+                                    if (isPineapple) {
+                                        burstTick++
+                                        lastBurstStickerId = sticker.id
+                                    }
                                     onSelectSticker(sticker)
                                 }
                                 .padding(3.dp)
@@ -226,6 +243,7 @@ fun StickerKeyboardTray(
                         ) {
                             StickerArtwork(
                                 sticker = sticker,
+                                burstSignal = burstTick,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
