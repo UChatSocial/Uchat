@@ -9,6 +9,7 @@ import com.example.data.ServiceNotificationManager
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
+import com.example.data.model.AdminTesterAccount
 import com.example.data.model.AppTimestamp
 import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
@@ -24,6 +25,7 @@ import com.example.data.model.LinkedDevice
 import com.example.data.model.LocalStorageSummary
 import com.example.data.model.MainTab
 import com.example.data.model.ReservedUsernameRecord
+import com.example.data.model.TesterApkReleaseConfig
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
@@ -128,6 +130,12 @@ class UChatViewModel(
 
     private val _adminReservedUsernamesState = MutableStateFlow<UiState<List<ReservedUsernameRecord>>>(UiState.Loading)
     val adminReservedUsernamesState: StateFlow<UiState<List<ReservedUsernameRecord>>> = _adminReservedUsernamesState.asStateFlow()
+
+    private val _adminTesterAccountsState = MutableStateFlow<UiState<List<AdminTesterAccount>>>(UiState.Loading)
+    val adminTesterAccountsState: StateFlow<UiState<List<AdminTesterAccount>>> = _adminTesterAccountsState.asStateFlow()
+
+    private val _testerApkReleaseState = MutableStateFlow<TesterApkReleaseConfig?>(null)
+    val testerApkReleaseState: StateFlow<TesterApkReleaseConfig?> = _testerApkReleaseState.asStateFlow()
 
     private val _adminActionBusy = MutableStateFlow(false)
     val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
@@ -1992,6 +2000,13 @@ class UChatViewModel(
             repo.fetchReservedUsernames()
                 .onSuccess { _adminReservedUsernamesState.value = UiState.Success(it) }
                 .onFailure { _adminReservedUsernamesState.value = UiState.Error(it.message ?: "Unable to load reserved usernames.") }
+
+            repo.fetchTesterAccounts()
+                .onSuccess { _adminTesterAccountsState.value = UiState.Success(it) }
+                .onFailure { _adminTesterAccountsState.value = UiState.Error(it.message ?: "Run latest supabase_schema.sql to enable Test IDs.") }
+
+            repo.fetchTesterApkRelease()
+                .onSuccess { _testerApkReleaseState.value = it }
         }
     }
 
@@ -2305,6 +2320,107 @@ class UChatViewModel(
                 refreshAdminData()
             }.onFailure {
                 showStatus(it.message ?: "Failed to take over username")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminCreateTesterAccount(
+        username: String,
+        displayName: String,
+        password: String,
+        note: String = "",
+        customApkUrl: String = "",
+        onDone: (Result<AdminTesterAccount>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.createTesterAccount(
+                username = username,
+                displayName = displayName,
+                password = password,
+                note = note,
+                customApkUrl = customApkUrl
+            )
+            result.onSuccess { created ->
+                showStatus("Test ID @${created.username} generated")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to generate Test ID")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminResetTesterDevice(tester: AdminTesterAccount) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.resetTesterDevice(tester.userId)
+                .onSuccess {
+                    showStatus("Device lock cleared for @${tester.username}. Next login binds a new phone.")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to reset device lock") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminSetTesterRevoked(tester: AdminTesterAccount, revoked: Boolean) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.setTesterRevoked(tester.userId, revoked)
+                .onSuccess {
+                    showStatus(
+                        if (revoked) "Revoked access for @${tester.username}"
+                        else "Restored access for @${tester.username}"
+                    )
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to update Test ID status") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminDeleteTesterAccount(tester: AdminTesterAccount) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.deleteTesterAccount(tester.userId)
+                .onSuccess {
+                    showStatus("Deleted Test ID @${tester.username}")
+                    refreshAdminData()
+                }
+                .onFailure { showStatus(it.message ?: "Failed to delete Test ID") }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun adminSaveTesterApkRelease(
+        downloadUrl: String,
+        versionName: String,
+        releaseNotes: String = "",
+        onDone: (Result<TesterApkReleaseConfig>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.saveTesterApkRelease(downloadUrl, versionName, releaseNotes)
+            result.onSuccess { saved ->
+                _testerApkReleaseState.value = saved
+                showStatus("Exclusive Tester APK link saved")
+                refreshAdminData()
+            }.onFailure {
+                showStatus(it.message ?: "Failed to save Tester APK link")
             }
             _adminActionBusy.value = false
             onDone(result)

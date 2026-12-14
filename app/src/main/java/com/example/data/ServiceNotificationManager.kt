@@ -8,6 +8,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.model.UserProfile
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,8 +51,27 @@ object ServiceNotificationManager {
         .readTimeout(3000, TimeUnit.MILLISECONDS)
         .build()
 
+    @SuppressLint("HardwareIds")
     fun getOrCreateDeviceId(context: Context): String {
-        val prefs = context.applicationContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
+        val appCtx = context.applicationContext
+        val androidId = runCatching {
+            Settings.Secure.getString(appCtx.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()?.trim().orEmpty()
+
+        // Use a salted SHA-256 hash of ANDROID_ID so the same phone keeps its identity across reinstalls,
+        // while any other phone installing a shared APK produces a different fingerprint.
+        if (androidId.length >= 8 && !androidId.equals("9774d56d682e549c", ignoreCase = true)) {
+            val digest = runCatching {
+                val md = MessageDigest.getInstance("SHA-256")
+                val bytes = md.digest("uchat_hw_v1:$androidId".toByteArray(Charsets.UTF_8))
+                bytes.joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+            if (!digest.isNullOrBlank()) {
+                return "hw_${digest.take(32)}"
+            }
+        }
+
+        val prefs = appCtx.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_DEVICE_ID, "").orEmpty()
         if (existing.isNotBlank()) return existing
         val created = "and_${UUID.randomUUID().toString().replace("-", "").take(20)}"

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Refresh
@@ -150,6 +151,7 @@ fun AdminPanelScreen(
 
     var selectedTab by remember { mutableStateOf(AdminTab.DASHBOARD) }
     var showCreateServiceChannelSheet by remember { mutableStateOf(false) }
+    var showTestIdsScreen by remember { mutableStateOf(false) }
     var selectedMemberDetailId by remember { mutableStateOf<String?>(null) }
     var selectedReportDetailId by remember { mutableStateOf<String?>(null) }
     var takeoverTargetMember by remember { mutableStateOf<AdminMemberRecord?>(null) }
@@ -158,9 +160,14 @@ fun AdminPanelScreen(
     val membersState by viewModel.adminMembersState.collectAsStateWithLifecycle()
     val reportsState by viewModel.adminReportsState.collectAsStateWithLifecycle()
     val reservedUsernamesState by viewModel.adminReservedUsernamesState.collectAsStateWithLifecycle()
+    val testerAccountsState by viewModel.adminTesterAccountsState.collectAsStateWithLifecycle()
+    val testerApkRelease by viewModel.testerApkReleaseState.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+    val testerCount = remember(testerAccountsState) {
+        (testerAccountsState as? UiState.Success)?.data?.size ?: 0
+    }
     val allMembersList = remember(membersState) {
         (membersState as? UiState.Success)?.data.orEmpty()
     }
@@ -325,9 +332,11 @@ fun AdminPanelScreen(
             when (selectedTab) {
                 AdminTab.DASHBOARD -> AdminDashboardPage(
                     statsState = statsState,
+                    testerCount = testerCount,
                     busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
+                    onOpenTestIds = { showTestIdsScreen = true },
                     onPurgeInactiveAccounts = { viewModel.adminPurgeInactiveAccounts(7) },
                     onPurgeNonAdminChannels = { viewModel.adminPurgeNonAdminChannels() },
                     onDeleteAllConversations = { viewModel.adminDeleteAllConversations() }
@@ -530,14 +539,48 @@ fun AdminPanelScreen(
             }
         )
     }
+    if (showTestIdsScreen) {
+        AdminTestIdsScreen(
+            testersState = testerAccountsState,
+            testerApkRelease = testerApkRelease,
+            busy = busy,
+            onBack = { showTestIdsScreen = false },
+            onRefresh = { viewModel.refreshAdminData() },
+            onCreateTester = { username, displayName, password, note, customApkUrl, onSuccess ->
+                viewModel.adminCreateTesterAccount(
+                    username = username,
+                    displayName = displayName,
+                    password = password,
+                    note = note,
+                    customApkUrl = customApkUrl
+                ) { res ->
+                    res.onSuccess(onSuccess)
+                }
+            },
+            onSaveTesterApkRelease = { downloadUrl, versionName, onSuccess ->
+                viewModel.adminSaveTesterApkRelease(
+                    downloadUrl = downloadUrl,
+                    versionName = versionName
+                ) { res ->
+                    if (res.isSuccess) onSuccess()
+                }
+            },
+            onResetDevice = { tester -> viewModel.adminResetTesterDevice(tester) },
+            onSetRevoked = { tester, revoked -> viewModel.adminSetTesterRevoked(tester, revoked) },
+            onDeleteTester = { tester -> viewModel.adminDeleteTesterAccount(tester) },
+            onNotify = { msg -> viewModel.showStatus(msg) }
+        )
+    }
 }
 
 @Composable
 private fun AdminDashboardPage(
     statsState: UiState<AdminDashboardStats>,
+    testerCount: Int,
     busy: Boolean,
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
+    onOpenTestIds: () -> Unit,
     onPurgeInactiveAccounts: () -> Unit,
     onPurgeNonAdminChannels: () -> Unit,
     onDeleteAllConversations: () -> Unit
@@ -814,6 +857,27 @@ private fun AdminDashboardPage(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Manage Users", maxLines = 1)
                                 }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = onOpenTestIds,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF00BFA5),
+                                    contentColor = Color(0xFF04221C)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_open_generate_test_ids_button")
+                            ) {
+                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (testerCount > 0) "Generate Test IDs ($testerCount Exclusive)" else "Generate Test IDs (Exclusive Testers)",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(

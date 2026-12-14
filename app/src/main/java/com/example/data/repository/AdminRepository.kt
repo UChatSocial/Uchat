@@ -3,9 +3,11 @@ package com.example.data.repository
 import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
+import com.example.data.model.AdminTesterAccount
 import com.example.data.model.AppTimestamp
 import com.example.data.model.Channel
 import com.example.data.model.ReservedUsernameRecord
+import com.example.data.model.TesterApkReleaseConfig
 import com.example.data.supabase.SupabaseClient
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
 import kotlinx.coroutines.CancellationException
@@ -658,6 +660,201 @@ class AdminRepository(
                 }
             }
             Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Exclusive Early Tester IDs & Per-Account APK Invite Links
+    // ------------------------------------------------------------------------
+
+    private fun parseTesterAccount(obj: JSONObject): AdminTesterAccount {
+        return AdminTesterAccount(
+            userId = obj.optString("user_id", ""),
+            username = obj.optString("username", ""),
+            displayName = obj.optString("display_name", ""),
+            inviteToken = obj.optString("invite_token", ""),
+            note = obj.optString("note", ""),
+            customApkUrl = obj.optString("custom_apk_url", ""),
+            effectiveApkUrl = obj.optString("effective_apk_url", ""),
+            isDeviceBound = obj.optBoolean("is_device_bound", false),
+            boundDeviceName = obj.optString("bound_device_name", ""),
+            boundAt = AppTimestamp.parseIso(optNullableString(obj, "bound_at")),
+            downloadCount = obj.optInt("download_count", 0),
+            lastDownloadedAt = AppTimestamp.parseIso(optNullableString(obj, "last_downloaded_at")),
+            loginCount = obj.optInt("login_count", 0),
+            lastLoginAt = AppTimestamp.parseIso(optNullableString(obj, "last_login_at")),
+            blockedAttempts = obj.optInt("blocked_attempts", 0),
+            lastBlockedDevice = obj.optString("last_blocked_device", ""),
+            lastBlockedAt = AppTimestamp.parseIso(optNullableString(obj, "last_blocked_at")),
+            isRevoked = obj.optBoolean("is_revoked", false),
+            createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at"))
+        )
+    }
+
+    suspend fun fetchTesterAccounts(): Result<List<AdminTesterAccount>> {
+        return try {
+            val raw = supabase.restRpc("uchat_admin_list_tester_accounts", JSONObject()).trim()
+            val arr = if (raw.startsWith("[")) JSONArray(raw) else JSONArray()
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val parsed = parseTesterAccount(obj)
+                    if (parsed.userId.isNotBlank() && parsed.inviteToken.isNotBlank()) {
+                        add(parsed)
+                    }
+                }
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createTesterAccount(
+        username: String,
+        displayName: String,
+        password: String,
+        note: String = "",
+        customApkUrl: String = ""
+    ): Result<AdminTesterAccount> {
+        val cleanUser = username.trim().removePrefix("@").lowercase()
+        if (!cleanUser.matches(Regex("^[a-z0-9_]{3,24}$"))) {
+            return Result.failure(IllegalArgumentException("Username must be 3–24 lowercase letters, numbers, or underscores."))
+        }
+        val cleanPass = password
+        if (cleanPass.length < 6) {
+            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+        }
+        val cleanApk = customApkUrl.trim()
+        if (cleanApk.isNotBlank() && !cleanApk.matches(Regex("^https?://.+", RegexOption.IGNORE_CASE))) {
+            return Result.failure(IllegalArgumentException("Custom APK link must start with https:// or http://"))
+        }
+        return try {
+            val payload = JSONObject()
+                .put("p_username", cleanUser)
+                .put("p_display_name", displayName.trim().ifBlank { cleanUser }.take(60))
+                .put("p_password", cleanPass)
+                .put("p_note", note.trim().take(200))
+                .put("p_custom_apk_url", cleanApk.take(1000))
+            val raw = supabase.restRpc("uchat_admin_create_tester_account", payload)
+            val obj = JSONObject(raw)
+            supabase.notifyLocalChange("profiles")
+            Result.success(parseTesterAccount(obj))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetTesterDevice(targetUserId: String): Result<Unit> {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid tester user ID."))
+        return try {
+            supabase.restRpc(
+                "uchat_admin_reset_tester_device",
+                JSONObject().put("p_target_user_id", cleanId)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setTesterRevoked(targetUserId: String, revoked: Boolean): Result<Unit> {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid tester user ID."))
+        return try {
+            supabase.restRpc(
+                "uchat_admin_set_tester_revoked",
+                JSONObject()
+                    .put("p_target_user_id", cleanId)
+                    .put("p_revoked", revoked)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTesterAccount(targetUserId: String): Result<Unit> {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid tester user ID."))
+        return try {
+            supabase.restRpc(
+                "uchat_admin_delete_tester_account",
+                JSONObject().put("p_target_user_id", cleanId)
+            )
+            supabase.notifyLocalChange("profiles")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchTesterApkRelease(): Result<TesterApkReleaseConfig?> {
+        return try {
+            val raw = supabase.restRpc("uchat_get_tester_apk_release", JSONObject()).trim()
+            if (raw.isBlank() || raw == "null") {
+                return Result.success(null)
+            }
+            val obj = JSONObject(raw)
+            val url = obj.optString("download_url", "").trim()
+            if (url.isBlank()) {
+                Result.success(null)
+            } else {
+                Result.success(
+                    TesterApkReleaseConfig(
+                        versionName = obj.optString("version_name", ""),
+                        downloadUrl = url,
+                        releaseNotes = obj.optString("release_notes", ""),
+                        updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveTesterApkRelease(
+        downloadUrl: String,
+        versionName: String = "Tester Build",
+        releaseNotes: String = ""
+    ): Result<TesterApkReleaseConfig> {
+        val cleanUrl = downloadUrl.trim()
+        if (!cleanUrl.matches(Regex("^https?://.+", RegexOption.IGNORE_CASE))) {
+            return Result.failure(IllegalArgumentException("Tester APK download link must start with https:// or http://"))
+        }
+        return try {
+            val payload = JSONObject()
+                .put("p_download_url", cleanUrl.take(1000))
+                .put("p_version_name", versionName.trim().ifBlank { "Tester Build" }.take(64))
+                .put("p_release_notes", releaseNotes.trim().take(500))
+            val raw = supabase.restRpc("uchat_admin_set_tester_apk_release", payload)
+            val obj = JSONObject(raw)
+            Result.success(
+                TesterApkReleaseConfig(
+                    versionName = obj.optString("version_name", ""),
+                    downloadUrl = obj.optString("download_url", cleanUrl),
+                    releaseNotes = obj.optString("release_notes", ""),
+                    updatedAt = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

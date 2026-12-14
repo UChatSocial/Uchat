@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.data.LoginContextInfo
 import com.example.data.ServiceNotificationManager
 import kotlinx.coroutines.CoroutineScope
@@ -214,6 +215,11 @@ class UChatAuthManager(private val appContext: Context) {
         password: String
     ): Result<UChatSession> = withContext(Dispatchers.IO) {
         try {
+            if (BuildConfig.TESTER_ONLY_BUILD) {
+                return@withContext Result.failure(
+                    IllegalStateException("Sign up is disabled in the Exclusive Tester app. Please sign in with your admin-issued Test ID.")
+                )
+            }
             SupabaseConfig.requireConfigured()
             val username = rawUsername.trim().lowercase().removePrefix("@")
             val formatErr = validateUsernameFormat(username)
@@ -293,6 +299,7 @@ class UChatAuthManager(private val appContext: Context) {
                 .put("p_location", loginInfo.location)
                 .put("p_login_date", loginInfo.loginDate)
                 .put("p_login_time", loginInfo.loginTime)
+                .put("p_tester_only", BuildConfig.TESTER_ONLY_BUILD)
                 .toString()
 
             val fullReq = Request.Builder()
@@ -312,25 +319,66 @@ class UChatAuthManager(private val appContext: Context) {
                 responseText = resp.body?.string().orEmpty()
             }
 
-            // Graceful fallback for Supabase databases that still have the 2-arg uchat_signin signature
+            // Graceful fallback ONLY for the regular main app on older Supabase databases.
+            // Exclusive Tester builds strictly require the v10 9-arg uchat_signin device-lock RPC.
             val lowerBody = responseText.lowercase()
-            if (responseCode == 404 || (responseCode !in 200..299 && (lowerBody.contains("could not find the function") || lowerBody.contains("p_device_id")))) {
-                serverAlertSent = false
-                val legacyPayload = JSONObject()
+            val missingOverload = responseCode == 404 || (
+                responseCode !in 200..299 && (
+                    lowerBody.contains("could not find the function") ||
+                        lowerBody.contains("p_tester_only") ||
+                        lowerBody.contains("p_device_id")
+                    )
+                )
+            if (missingOverload) {
+                if (BuildConfig.TESTER_ONLY_BUILD) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Exclusive Tester device lock requires the latest supabase_schema.sql update in Supabase SQL Editor.")
+                    )
+                }
+
+                // First try 8-arg signature (v9) without p_tester_only
+                val v9Payload = JSONObject()
                     .put("p_username", username)
                     .put("p_password", password)
+                    .put("p_device_id", loginInfo.deviceId)
+                    .put("p_device_name", loginInfo.deviceName)
+                    .put("p_ip_address", loginInfo.ipAddress)
+                    .put("p_location", loginInfo.location)
+                    .put("p_login_date", loginInfo.loginDate)
+                    .put("p_login_time", loginInfo.loginTime)
                     .toString()
-                val legacyReq = Request.Builder()
+                val v9Req = Request.Builder()
                     .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signin")
                     .addHeader("apikey", SupabaseConfig.anonKey)
                     .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
                     .addHeader("Content-Type", "application/json")
                     .addHeader("Accept", "application/json")
-                    .post(legacyPayload.toRequestBody(JSON_MEDIA))
+                    .post(v9Payload.toRequestBody(JSON_MEDIA))
                     .build()
-                http.newCall(legacyReq).execute().use { resp ->
+                http.newCall(v9Req).execute().use { resp ->
                     responseCode = resp.code
                     responseText = resp.body?.string().orEmpty()
+                }
+
+                val lowerV9 = responseText.lowercase()
+                if (responseCode == 404 || (responseCode !in 200..299 && (lowerV9.contains("could not find the function") || lowerV9.contains("p_device_id")))) {
+                    serverAlertSent = false
+                    val legacyPayload = JSONObject()
+                        .put("p_username", username)
+                        .put("p_password", password)
+                        .toString()
+                    val legacyReq = Request.Builder()
+                        .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_signin")
+                        .addHeader("apikey", SupabaseConfig.anonKey)
+                        .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("Accept", "application/json")
+                        .post(legacyPayload.toRequestBody(JSON_MEDIA))
+                        .build()
+                    http.newCall(legacyReq).execute().use { resp ->
+                        responseCode = resp.code
+                        responseText = resp.body?.string().orEmpty()
+                    }
                 }
             }
 
@@ -338,6 +386,10 @@ class UChatAuthManager(private val appContext: Context) {
                 return@withContext Result.failure(IllegalStateException(extractRpcError(responseText, responseCode)))
             }
             val parsedObj = JSONObject(responseText)
+            val serverError = parsedObj.optString("error", "").trim()
+            if (serverError.isNotBlank()) {
+                return@withContext Result.failure(IllegalStateException(serverError))
+            }
             val session = parseSession(parsedObj)
                 ?: return@withContext Result.failure(IllegalStateException("Invalid sign-in response from Supabase."))
             val alertDeliveredByServer = serverAlertSent && parsedObj.optBoolean("login_alert_sent", false)

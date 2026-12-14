@@ -279,8 +279,72 @@ jobs:
           {
             echo "asset_path=$ASSET_PATH"
             echo "asset_name=$ASSET_NAME"
+            echo "sanitized_repo=$SANITIZED_REPO"
+            echo "release_dir=$TEMP_RELEASE_DIR"
           } >> "$GITHUB_OUTPUT"
           echo "Prepared release asset: $ASSET_NAME"
+
+      - name: Build Exclusive Tester APK
+        shell: bash
+        run: |
+          set -uo pipefail
+          BUILD_LOG="${RUNNER_TEMP}/gradle-tester-build.log"
+          gradle :app:assembleDebug \
+            -PUCHAT_BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}" \
+            -PUCHAT_GITHUB_REPO="${GITHUB_REPOSITORY:-}" \
+            -PUCHAT_PHONE_ONLY_ABIS=true \
+            -PUCHAT_TESTER_ONLY=true \
+            --stacktrace \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 2>&1 | tee "$BUILD_LOG"
+          GRADLE_EXIT="${PIPESTATUS[0]}"
+          if [ "$GRADLE_EXIT" -ne 0 ]; then
+            ERROR_SUMMARY="$(grep -nE '^(> Task .* FAILED|e: |ERROR:|FAILURE:|\* What went wrong:|> |Caused by:|Execution failed)' "$BUILD_LOG" | head -n 50 || true)"
+            if [ -z "$ERROR_SUMMARY" ]; then
+              ERROR_SUMMARY="$(tail -n 50 "$BUILD_LOG")"
+            fi
+            FIRST_ERROR="$(printf '%s\n' "$ERROR_SUMMARY" | grep -m1 -E '(Caused by:|Execution failed|e: |ERROR:)' || printf '%s\n' "$ERROR_SUMMARY" | head -n 1)"
+            echo "::error::Exclusive Tester APK build failed: ${FIRST_ERROR}"
+            exit "$GRADLE_EXIT"
+          fi
+
+      - name: Prepare Exclusive Tester APK asset
+        id: prepare_tester_release_asset
+        shell: bash
+        env:
+          SANITIZED_REPO: ${{ steps.prepare_release_asset.outputs.sanitized_repo }}
+          TEMP_RELEASE_DIR: ${{ steps.prepare_release_asset.outputs.release_dir }}
+        run: |
+          set -euo pipefail
+          SOURCE_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$SOURCE_APK" ] || [ ! -s "$SOURCE_APK" ]; then
+            echo "::error::Exclusive Tester APK is missing or empty at $SOURCE_APK."
+            exit 1
+          fi
+
+          TESTER_ASSET_NAME="${SANITIZED_REPO}-tester-build-${GITHUB_RUN_NUMBER}.apk"
+          TESTER_ASSET_PATH="${TEMP_RELEASE_DIR}/${TESTER_ASSET_NAME}"
+          cp -- "$SOURCE_APK" "$TESTER_ASSET_PATH"
+
+          if [ ! -f "$TESTER_ASSET_PATH" ] || [ ! -s "$TESTER_ASSET_PATH" ]; then
+            echo "::error::Failed to prepare Exclusive Tester APK asset at $TESTER_ASSET_PATH."
+            exit 1
+          fi
+
+          {
+            echo "tester_asset_path=$TESTER_ASSET_PATH"
+            echo "tester_asset_name=$TESTER_ASSET_NAME"
+          } >> "$GITHUB_OUTPUT"
+          echo "Prepared Exclusive Tester release asset: $TESTER_ASSET_NAME"
+
+      - name: Upload Exclusive Tester APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: app-tester-apk
+          path: ${{ steps.prepare_tester_release_asset.outputs.tester_asset_path }}
+          if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         id: publish_release
@@ -290,6 +354,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_PATH: ${{ steps.prepare_release_asset.outputs.asset_path }}
           ASSET_NAME: ${{ steps.prepare_release_asset.outputs.asset_name }}
+          TESTER_ASSET_PATH: ${{ steps.prepare_tester_release_asset.outputs.tester_asset_path }}
+          TESTER_ASSET_NAME: ${{ steps.prepare_tester_release_asset.outputs.tester_asset_name }}
         run: |
           set -euo pipefail
           if ! command -v gh >/dev/null 2>&1; then
@@ -306,27 +372,33 @@ jobs:
           RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
           RELEASE_NOTES=$(cat <<EOF
-          Automatically generated debug APK built by GitHub Actions.
+          Automatically generated debug APKs built by GitHub Actions.
 
+          - Main APK: ${ASSET_NAME}
+          - Exclusive Tester APK (Sign-Up disabled, Test ID + single-device lock): ${TESTER_ASSET_NAME}
           - Workflow run number: ${GITHUB_RUN_NUMBER}
           - Workflow run attempt: ${GITHUB_RUN_ATTEMPT}
           - Source commit SHA: ${GITHUB_SHA}
-          - Purpose: Intended for testing only (not a Play Store production release)
           - Signing: Signed with a debug keystore
           EOF
           )
+
+          RELEASE_ASSETS=("$ASSET_PATH")
+          if [ -n "${TESTER_ASSET_PATH:-}" ] && [ -f "$TESTER_ASSET_PATH" ] && [ -s "$TESTER_ASSET_PATH" ]; then
+            RELEASE_ASSETS+=("$TESTER_ASSET_PATH")
+          fi
 
           MAX_ATTEMPTS=3
           RELEASE_PUBLISHED="false"
           for ATTEMPT in 1 2 3; do
             echo "Publishing GitHub Release '$RELEASE_TAG' (attempt ${ATTEMPT}/${MAX_ATTEMPTS})..."
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-              if gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber; then
+              if gh release upload "$RELEASE_TAG" "${RELEASE_ASSETS[@]}" --clobber; then
                 RELEASE_PUBLISHED="true"
                 break
               fi
             else
-              if gh release create "$RELEASE_TAG" "$ASSET_PATH" \
+              if gh release create "$RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
                 --target "$GITHUB_SHA" \
                 --title "$RELEASE_TITLE" \
                 --notes "$RELEASE_NOTES" \
@@ -362,6 +434,7 @@ jobs:
           RELEASE_TAG: ${{ steps.publish_release.outputs.release_tag }}
           RELEASE_TITLE: ${{ steps.publish_release.outputs.release_title }}
           ASSET_NAME: ${{ steps.prepare_release_asset.outputs.asset_name }}
+          TESTER_ASSET_NAME: ${{ steps.prepare_tester_release_asset.outputs.tester_asset_name }}
         run: |
           set -euo pipefail
           if [ "$PUBLISH_OUTCOME" = "success" ] && [ -n "${RELEASE_TAG:-}" ]; then
@@ -370,30 +443,30 @@ jobs:
               echo "Release tag: $RELEASE_TAG"
               echo "Release title: $RELEASE_TITLE"
               echo "Release URL: $RELEASE_URL"
-              echo "APK asset filename: $ASSET_NAME"
+              echo "Main APK asset filename: $ASSET_NAME"
+              echo "Exclusive Tester APK asset filename: $TESTER_ASSET_NAME"
 
               {
-                echo "## Debug APK Published"
+                echo "## Debug & Exclusive Tester APKs Published"
                 echo ""
                 echo "- **Release Tag:** \`$RELEASE_TAG\`"
                 echo "- **Release Title:** $RELEASE_TITLE"
                 echo "- **Release Page:** $RELEASE_URL"
-                echo "- **APK Asset Filename:** \`$ASSET_NAME\`"
+                echo "- **Main APK:** \`$ASSET_NAME\`"
+                echo "- **Exclusive Tester APK:** \`$TESTER_ASSET_NAME\`"
                 echo ""
-                echo "Download \`$ASSET_NAME\` directly from the **Assets** section on the GitHub Release page."
-                echo ""
-                echo "The GitHub Actions artifact \`app-debug-apk\` is also available as a backup."
+                echo "Paste the direct download URL of \`$TESTER_ASSET_NAME\` into **Admin Panel → Generate Test IDs → Exclusive Tester APK Link** so every generated Test ID invite page serves the tester-only APK."
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           fi
 
-          echo "::warning::GitHub Release publishing failed or could not be verified. The debug APK build succeeded and the GitHub Actions artifact 'app-debug-apk' remains available."
+          echo "::warning::GitHub Release publishing failed or could not be verified. The debug APK builds succeeded and the GitHub Actions artifacts 'app-debug-apk' and 'app-tester-apk' remain available."
           {
-            echo "## Debug APK Build Succeeded (Release Publishing Failed)"
+            echo "## APK Builds Succeeded (Release Publishing Failed)"
             echo ""
-            echo "> **Warning:** Publishing the APK to GitHub Releases failed or could not be verified."
+            echo "> **Warning:** Publishing the APKs to GitHub Releases failed or could not be verified."
             echo ""
-            echo "- The debug APK build succeeded."
-            echo "- The GitHub Actions artifact named \`app-debug-apk\` remains available for download as a backup."
+            echo "- Both the main APK and Exclusive Tester APK builds succeeded."
+            echo "- GitHub Actions artifacts \`app-debug-apk\` and \`app-tester-apk\` remain available for download."
           } >> "$GITHUB_STEP_SUMMARY"

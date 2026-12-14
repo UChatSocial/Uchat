@@ -537,3 +537,35 @@ data class ReservedUsernameRecord(
     val reservedBy: String = "",
     val createdAt: AppTimestamp? = null
 )
+
+data class AdminTesterAccount(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val inviteToken: String,
+    val note: String = "",
+    val customApkUrl: String = "",
+    val effectiveApkUrl: String = "",
+    val isDeviceBound: Boolean = false,
+    val boundDeviceName: String = "",
+    val boundAt: AppTimestamp? = null,
+    val downloadCount: Int = 0,
+    val lastDownloadedAt: AppTimestamp? = null,
+    val loginCount: Int = 0,
+    val lastLoginAt: AppTimestamp? = null,
+    val blockedAttempts: Int = 0,
+    val lastBlockedDevice: String = "",
+    val lastBlockedAt: AppTimestamp? = null,
+    val isRevoked: Boolean = false,
+    val createdAt: AppTimestamp? = null
+) {
+    val invitePageUrl: String
+        get() = "https://uchatsocial.pages.dev/test/$inviteToken"
+}
+
+data class TesterApkReleaseConfig(
+    val versionName: String = "",
+    val downloadUrl: String = "",
+    val releaseNotes: String = "",
+    val updatedAt: AppTimestamp? = null
+)

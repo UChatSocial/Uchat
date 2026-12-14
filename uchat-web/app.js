@@ -37,6 +37,7 @@
   // DOM refs
   const setupScreen = document.getElementById("setup-screen");
   const profilePreviewScreen = document.getElementById("profile-preview-screen");
+  const testerInviteScreen = document.getElementById("tester-invite-screen");
   const qrScreen = document.getElementById("qr-screen");
   const workspaceScreen = document.getElementById("workspace-screen");
   const setupForm = document.getElementById("setup-form");
@@ -71,6 +72,20 @@
   const profileOpenAppBtn = document.getElementById("profile-open-app-btn");
   const profileNfDownloadApkBtn = document.getElementById("profile-nf-download-apk-btn");
   const profileNfApkMetaEl = document.getElementById("profile-nf-apk-meta");
+
+  // Exclusive tester invite refs
+  const testerLoadingEl = document.getElementById("tester-loading");
+  const testerContentEl = document.getElementById("tester-content");
+  const testerInvalidEl = document.getElementById("tester-invalid");
+  const testerInvalidTitleEl = document.getElementById("tester-invalid-title");
+  const testerInvalidDescEl = document.getElementById("tester-invalid-desc");
+  const testerStatusChipEl = document.getElementById("tester-status-chip");
+  const testerDisplayNameEl = document.getElementById("tester-display-name");
+  const testerUsernamePillEl = document.getElementById("tester-username-pill");
+  const testerLockNoticeEl = document.getElementById("tester-lock-notice");
+  const testerDownloadApkBtn = document.getElementById("tester-download-apk-btn");
+  const testerApkMetaEl = document.getElementById("tester-apk-meta");
+  let activeTesterInviteToken = "";
 
   // Workspace refs
   const meAvatarEl = document.getElementById("me-avatar");
@@ -565,6 +580,7 @@
   function showScreen(name) {
     setupScreen.classList.toggle("hidden", name !== "setup");
     profilePreviewScreen.classList.toggle("hidden", name !== "profile");
+    if (testerInviteScreen) testerInviteScreen.classList.toggle("hidden", name !== "tester");
     qrScreen.classList.toggle("hidden", name !== "qr");
     workspaceScreen.classList.toggle("hidden", name !== "workspace");
   }
@@ -730,6 +746,17 @@
     const queryUser = (params.get("u") || params.get("username") || "").trim().replace(/^@+/, "");
     if (queryUser) return { type: "profile", username: queryUser };
 
+    // /test/<invite_token> or ?test=<invite_token>
+    const testerPathMatch = pathname.match(/^\/test\/([^/?#]+)$/i);
+    if (testerPathMatch && testerPathMatch[1]) {
+      let decoded = testerPathMatch[1];
+      try { decoded = decodeURIComponent(decoded); } catch (_) {}
+      const cleanToken = decoded.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+      if (cleanToken) return { type: "tester-invite", token: cleanToken };
+    }
+    const queryTestToken = (params.get("test") || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    if (queryTestToken) return { type: "tester-invite", token: queryTestToken };
+
     // /download-apk or ?download=apk
     if (/^\/download-apk$/i.test(pathname) || (params.get("download") || "").toLowerCase() === "apk") {
       return { type: "download-apk" };
@@ -741,6 +768,101 @@
     }
 
     return { type: "web" };
+  }
+
+  function isSafeHttpDownloadUrl(rawUrl) {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return false;
+    try {
+      const parsed = new URL(clean);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function openTesterInvite(rawToken) {
+    clearQrTimers();
+    const token = String(rawToken || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    activeTesterInviteToken = token;
+    showScreen("tester");
+    if (testerLoadingEl) testerLoadingEl.classList.remove("hidden");
+    if (testerContentEl) testerContentEl.classList.add("hidden");
+    if (testerInvalidEl) testerInvalidEl.classList.add("hidden");
+    document.title = "Exclusive Early Tester Invite — UChat";
+
+    let invite = null;
+    try {
+      invite = await rpc("uchat_get_tester_invite", { p_token: token }, false);
+    } catch (_) {
+      invite = null;
+    }
+
+    if (testerLoadingEl) testerLoadingEl.classList.add("hidden");
+
+    if (!invite || !invite.username) {
+      if (testerInvalidTitleEl) testerInvalidTitleEl.textContent = "Invite Link Not Found";
+      if (testerInvalidDescEl) {
+        testerInvalidDescEl.textContent =
+          "This exclusive tester link is invalid or has been removed by the UChat admin.";
+      }
+      if (testerInvalidEl) testerInvalidEl.classList.remove("hidden");
+      return;
+    }
+
+    if (invite.is_revoked) {
+      if (testerInvalidTitleEl) testerInvalidTitleEl.textContent = "Tester Access Revoked";
+      if (testerInvalidDescEl) {
+        testerInvalidDescEl.textContent =
+          `Early tester access for @${String(invite.username)} has been revoked by the admin.`;
+      }
+      if (testerInvalidEl) testerInvalidEl.classList.remove("hidden");
+      return;
+    }
+
+    const handle = String(invite.username || "").trim().replace(/^@+/, "");
+    const displayName = String(invite.display_name || handle || "Exclusive Tester").trim();
+    const isClaimed = Boolean(invite.is_claimed);
+    const rawApkUrl = String(invite.apk_download_url || "").trim();
+    const safeApkUrl = isSafeHttpDownloadUrl(rawApkUrl) ? rawApkUrl : "";
+    const version = String(invite.apk_version || "").trim();
+
+    if (testerDisplayNameEl) testerDisplayNameEl.textContent = displayName;
+    if (testerUsernamePillEl) testerUsernamePillEl.textContent = `@${handle}`;
+    document.title = `@${handle} — UChat Exclusive Tester`;
+
+    if (testerStatusChipEl) {
+      testerStatusChipEl.textContent = isClaimed
+        ? "Account Locked to Registered Device"
+        : "Active Invite • Locks on First Login";
+    }
+    if (testerLockNoticeEl) {
+      testerLockNoticeEl.textContent = isClaimed
+        ? "This Test ID is already locked to its original device. Anyone else who installs this APK will not be able to sign in with this ID or create a new account."
+        : "This Exclusive Tester APK has Sign-Up disabled. Only your admin-generated Test ID can sign in, and your account locks permanently to your phone on first login.";
+    }
+
+    if (testerDownloadApkBtn) {
+      if (safeApkUrl) {
+        testerDownloadApkBtn.href = safeApkUrl;
+        testerDownloadApkBtn.setAttribute("download", `uchat-tester-${handle}.apk`);
+        testerDownloadApkBtn.classList.remove("is-disabled");
+        testerDownloadApkBtn.removeAttribute("aria-disabled");
+      } else {
+        testerDownloadApkBtn.href = "#";
+        testerDownloadApkBtn.removeAttribute("download");
+        testerDownloadApkBtn.classList.add("is-disabled");
+        testerDownloadApkBtn.setAttribute("aria-disabled", "true");
+      }
+    }
+
+    if (testerApkMetaEl) {
+      testerApkMetaEl.textContent = safeApkUrl
+        ? (version ? `${version} • Android Tester APK` : "Exclusive Android Tester APK")
+        : "Admin has not configured the Exclusive Tester APK link yet. Ask admin to set it in Admin Panel → Generate Test IDs.";
+    }
+
+    if (testerContentEl) testerContentEl.classList.remove("hidden");
   }
 
   async function openProfilePreview(rawUsername) {
@@ -1873,6 +1995,11 @@
 
   async function bootFromRoute() {
     const route = parseAppRoute();
+    if (route.type === "tester-invite") {
+      await openTesterInvite(route.token);
+      return;
+    }
+
     if (route.type === "profile") {
       await openProfilePreview(route.username);
       return;
@@ -1928,6 +2055,21 @@
       }
     });
   });
+
+  if (testerDownloadApkBtn) {
+    testerDownloadApkBtn.addEventListener("click", (e) => {
+      if (testerDownloadApkBtn.classList.contains("is-disabled") || !isSafeHttpDownloadUrl(testerDownloadApkBtn.href)) {
+        e.preventDefault();
+        if (testerApkMetaEl) {
+          testerApkMetaEl.textContent = "Exclusive Tester APK link is not set yet. Ask the admin to set it in Admin Panel → Generate Test IDs.";
+        }
+        return;
+      }
+      if (activeTesterInviteToken) {
+        rpc("uchat_mark_tester_invite_downloaded", { p_token: activeTesterInviteToken }, false).catch(() => {});
+      }
+    });
+  }
 
   if (profileGoWebBtn) {
     profileGoWebBtn.addEventListener("click", () => {

@@ -23,6 +23,11 @@ android {
 
     val phoneOnlyAbis = (project.findProperty("UCHAT_PHONE_ONLY_ABIS") as? String)
       ?.equals("true", ignoreCase = true) == true
+    val testerOnlyBuild = (
+      (project.findProperty("UCHAT_TESTER_ONLY") as? String)
+        ?: System.getenv("UCHAT_TESTER_ONLY")
+        ?: "false"
+    ).trim().equals("true", ignoreCase = true)
 
     applicationId = "com.aistudio.uchat.vkmqrx"
     minSdk = 24
@@ -40,6 +45,7 @@ android {
 
     buildConfigField("int", "APP_BUILD_NUMBER", "$appBuildNumber")
     buildConfigField("String", "GITHUB_REPO", "\"$rawGithubRepo\"")
+    buildConfigField("boolean", "TESTER_ONLY_BUILD", "$testerOnlyBuild")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

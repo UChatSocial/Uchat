@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -97,6 +98,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.supabase.SupabaseConfig
 import com.example.data.supabase.UChatAuthManager
@@ -138,8 +140,9 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
+    val isTesterOnlyBuild = BuildConfig.TESTER_ONLY_BUILD
     var stage by remember { mutableStateOf(AuthStage.WELCOME) }
-    val isSignUpMode = stage == AuthStage.SIGN_UP
+    val isSignUpMode = !isTesterOnlyBuild && stage == AuthStage.SIGN_UP
 
     LaunchedEffect(isSignUpMode) {
         onAuthModeChanged(isSignUpMode)
@@ -156,7 +159,7 @@ fun AuthScreen(
     }
 
     BackHandler(enabled = stage != AuthStage.WELCOME) {
-        stage = if (stage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
+        stage = if (!isTesterOnlyBuild && stage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
     }
 
     var username by remember { mutableStateOf("") }
@@ -289,7 +292,8 @@ fun AuthScreen(
                     onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
                 )
                 AuthStage.LOGIN, AuthStage.SIGN_UP -> AuthFormStage(
-                    isSignUpMode = currentStage == AuthStage.SIGN_UP,
+                    isSignUpMode = !isTesterOnlyBuild && currentStage == AuthStage.SIGN_UP,
+                    allowSignUp = !isTesterOnlyBuild,
                     username = username,
                     onUsernameChange = { raw ->
                         username = raw.lowercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(24)
@@ -308,11 +312,13 @@ fun AuthScreen(
                     onSubmit = { submitAuth() },
                     onBack = {
                         errorMessage = null
-                        stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
+                        stage = if (!isTesterOnlyBuild && currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.WELCOME
                     },
                     onToggleAuthMode = {
-                        errorMessage = null
-                        stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.SIGN_UP
+                        if (!isTesterOnlyBuild) {
+                            errorMessage = null
+                            stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.SIGN_UP
+                        }
                     },
                     onOpenTerms = { openExternalLink(AUTH_TERMS_URL) },
                     onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
@@ -448,6 +454,7 @@ private fun WelcomeLandingStage(
 @Composable
 private fun AuthFormStage(
     isSignUpMode: Boolean,
+    allowSignUp: Boolean = true,
     username: String,
     onUsernameChange: (String) -> Unit,
     displayName: String,
@@ -551,19 +558,55 @@ private fun AuthFormStage(
             Spacer(Modifier.height(16.dp))
 
             Text(
-                text = if (isSignUpMode) "Create Account" else "Welcome Back",
+                text = when {
+                    !allowSignUp -> "Tester Sign In"
+                    isSignUpMode -> "Create Account"
+                    else -> "Welcome Back"
+                },
                 fontFamily = AuthDisplayFont,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 32.sp,
                 letterSpacing = (-0.6).sp,
                 color = WelcomeGreenDeep
             )
-            Spacer(Modifier.height(4.dp))
+            if (!allowSignUp) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = WelcomeGreenVibrant.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(
+                        1.dp,
+                        WelcomeGreenVibrant.copy(alpha = 0.32f),
+                        RoundedCornerShape(50)
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = WelcomeGreenDeep,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Exclusive Early Tester Build",
+                            fontFamily = AuthBodyFont,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = WelcomeGreenDeep
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = if (isSignUpMode) {
-                    "Pick your @username to join UChat"
-                } else {
-                    "Log in with your @username & password"
+                text = when {
+                    !allowSignUp -> "Sign in with your admin-issued Test ID.\nYour account locks to this device on first login."
+                    isSignUpMode -> "Pick your @username to join UChat"
+                    else -> "Log in with your @username & password"
                 },
                 fontFamily = AuthBodyFont,
                 fontSize = 14.sp,
@@ -790,31 +833,35 @@ private fun AuthFormStage(
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            if (allowSignUp) {
+                Spacer(Modifier.height(20.dp))
 
-            // Bottom toggle: "Don't have an account? Sign Up" / "Already have an account? Log In"
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onToggleAuthMode)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .testTag(if (isSignUpMode) "auth_switch_to_login" else "auth_switch_to_signup")
-            ) {
-                Text(
-                    text = if (isSignUpMode) "Already have an account? " else "Don't have an account? ",
-                    fontFamily = AuthBodyFont,
-                    fontSize = 14.sp,
-                    color = AuthInkMuted
-                )
-                Text(
-                    text = if (isSignUpMode) "Log In" else "Sign Up",
-                    fontFamily = AuthDisplayFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = WelcomeGreenVibrant
-                )
+                // Bottom toggle: "Don't have an account? Sign Up" / "Already have an account? Log In"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleAuthMode)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag(if (isSignUpMode) "auth_switch_to_login" else "auth_switch_to_signup")
+                ) {
+                    Text(
+                        text = if (isSignUpMode) "Already have an account? " else "Don't have an account? ",
+                        fontFamily = AuthBodyFont,
+                        fontSize = 14.sp,
+                        color = AuthInkMuted
+                    )
+                    Text(
+                        text = if (isSignUpMode) "Log In" else "Sign Up",
+                        fontFamily = AuthDisplayFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = WelcomeGreenVibrant
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(14.dp))
             }
 
             Spacer(Modifier.height(10.dp))

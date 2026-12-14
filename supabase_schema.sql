@@ -4904,7 +4904,646 @@ $$;
 
 grant execute on function public.uchat_signup(text, text, text) to anon, authenticated;
 
+-- ============================================================================
+-- UChat v10: Exclusive Early Tester IDs, Per-Account APK Invite Links &
+-- Hardware Single-Device Locking (Zero impact on main app users)
+-- ============================================================================
+
+create table if not exists public.tester_accounts (
+  user_id text primary key references public.user_accounts(user_id) on delete cascade,
+  username_lower text not null unique,
+  display_name text not null,
+  invite_token text not null unique default encode(gen_random_bytes(18), 'hex'),
+  note text not null default '',
+  custom_apk_url text not null default '',
+  bound_device_hash text,
+  bound_device_name text not null default '',
+  bound_at timestamptz,
+  download_count integer not null default 0,
+  last_downloaded_at timestamptz,
+  login_count integer not null default 0,
+  last_login_at timestamptz,
+  blocked_attempts integer not null default 0,
+  last_blocked_device text not null default '',
+  last_blocked_at timestamptz,
+  is_revoked boolean not null default false,
+  created_by text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_tester_accounts_invite_token on public.tester_accounts (invite_token);
+create index if not exists idx_tester_accounts_created_at on public.tester_accounts (created_at desc);
+
+-- Strictly lock down direct table access; all reads/writes go through SECURITY DEFINER RPCs
+alter table public.tester_accounts enable row level security;
+revoke all on public.tester_accounts from anon, authenticated;
+
+-- 1. Public RPC to fetch the global Exclusive Tester APK release (id = 'tester', fallback to 'latest')
+create or replace function public.uchat_get_tester_apk_release()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_rel record;
+begin
+  select * into v_rel
+  from public.app_releases
+  where id = 'tester'
+  limit 1;
+
+  if v_rel is null then
+    select * into v_rel
+    from public.app_releases
+    where id = 'latest'
+    limit 1;
+  end if;
+
+  if v_rel is null then
+    return null;
+  end if;
+
+  return jsonb_build_object(
+    'id', v_rel.id,
+    'version_name', v_rel.version_name,
+    'build_number', v_rel.build_number,
+    'file_name', v_rel.file_name,
+    'file_size_bytes', v_rel.file_size_bytes,
+    'download_url', v_rel.download_url,
+    'storage_path', v_rel.storage_path,
+    'release_notes', v_rel.release_notes,
+    'updated_at', v_rel.updated_at
+  );
+end;
+$$;
+
+grant execute on function public.uchat_get_tester_apk_release() to anon, authenticated;
+
+-- 2. Admin-only RPC to configure the Exclusive Tester APK download URL (stored under app_releases.id = 'tester')
+create or replace function public.uchat_admin_set_tester_apk_release(
+  p_download_url text,
+  p_version_name text default 'Tester',
+  p_release_notes text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_url text := trim(coalesce(p_download_url, ''));
+  v_ver text := left(coalesce(nullif(trim(coalesce(p_version_name, '')), ''), 'Tester'), 40);
+  v_notes text := left(trim(coalesce(p_release_notes, '')), 1000);
+  v_now timestamptz := now();
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can configure the Exclusive Tester APK link.';
+  end if;
+
+  if v_url = '' or v_url !~* '^https?://' then
+    raise exception 'Please enter a valid https:// APK download URL.';
+  end if;
+
+  insert into public.app_releases (
+    id, version_name, build_number, file_name, file_size_bytes,
+    download_url, storage_path, release_notes, uploaded_by, updated_at
+  )
+  values (
+    'tester',
+    v_ver,
+    1,
+    'uchat-exclusive-tester.apk',
+    0,
+    v_url,
+    'releases/uchat-exclusive-tester.apk',
+    v_notes,
+    v_uid,
+    v_now
+  )
+  on conflict (id) do update
+    set version_name = excluded.version_name,
+        download_url = excluded.download_url,
+        release_notes = excluded.release_notes,
+        uploaded_by = excluded.uploaded_by,
+        updated_at = excluded.updated_at;
+
+  return public.uchat_get_tester_apk_release();
+end;
+$$;
+
+grant execute on function public.uchat_admin_set_tester_apk_release(text, text, text) to anon, authenticated;
+
+-- 3. Admin-only RPC to generate a new Exclusive Tester account + unique per-account APK invite link
+create or replace function public.uchat_admin_create_tester_account(
+  p_username text,
+  p_display_name text,
+  p_password text,
+  p_note text default '',
+  p_custom_apk_url text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_display_name text := left(coalesce(nullif(trim(coalesce(p_display_name, '')), ''), v_username), 60);
+  v_password text := coalesce(p_password, '');
+  v_note text := left(trim(coalesce(p_note, '')), 240);
+  v_custom_url text := left(trim(coalesce(p_custom_apk_url, '')), 500);
+  v_user_id text;
+  v_invite_token text;
+  v_now timestamptz := now();
+  v_effective_apk text;
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can generate exclusive tester IDs.';
+  end if;
+
+  if v_username !~ '^[a-z0-9_]{3,24}$' then
+    raise exception 'Test username must be 3-24 lowercase letters, numbers, or underscores.';
+  end if;
+
+  if length(v_password) < 6 or length(v_password) > 128 then
+    raise exception 'Test password must be between 6 and 128 characters.';
+  end if;
+
+  if v_custom_url <> '' and v_custom_url !~* '^https?://' then
+    raise exception 'Custom APK URL must start with https:// or http://.';
+  end if;
+
+  if exists (select 1 from public.user_accounts where username_lower = v_username)
+     or exists (select 1 from public.profiles where username_lower = v_username)
+     or exists (select 1 from public.tester_accounts where username_lower = v_username) then
+    raise exception 'Username @% is already in use. Choose a different test username.', v_username;
+  end if;
+
+  v_user_id := 'tst_' || encode(gen_random_bytes(12), 'hex');
+  v_invite_token := encode(gen_random_bytes(18), 'hex');
+
+  insert into public.user_accounts (user_id, username_lower, password_hash, created_at)
+  values (v_user_id, v_username, crypt(v_password, gen_salt('bf', 10)), v_now);
+
+  insert into public.profiles (
+    id, username, username_lower, display_name, display_name_lower,
+    about, online, last_seen, created_at, updated_at
+  ) values (
+    v_user_id, v_username, v_username, v_display_name, lower(v_display_name),
+    'UChat Exclusive Early Tester', false, v_now, v_now, v_now
+  );
+
+  insert into public.user_settings (user_id, created_at, updated_at)
+  values (v_user_id, v_now, v_now)
+  on conflict (user_id) do nothing;
+
+  insert into public.tester_accounts (
+    user_id, username_lower, display_name, invite_token, note, custom_apk_url,
+    created_by, created_at, updated_at
+  ) values (
+    v_user_id, v_username, v_display_name, v_invite_token, v_note, v_custom_url,
+    v_admin_uid, v_now, v_now
+  );
+
+  select coalesce(nullif(v_custom_url, ''), (select download_url from public.app_releases where id = 'tester' limit 1), (select download_url from public.app_releases where id = 'latest' limit 1), '')
+  into v_effective_apk;
+
+  return jsonb_build_object(
+    'user_id', v_user_id,
+    'username', v_username,
+    'display_name', v_display_name,
+    'invite_token', v_invite_token,
+    'note', v_note,
+    'custom_apk_url', v_custom_url,
+    'effective_apk_url', v_effective_apk,
+    'is_device_bound', false,
+    'bound_device_name', '',
+    'bound_at', null,
+    'download_count', 0,
+    'last_downloaded_at', null,
+    'login_count', 0,
+    'last_login_at', null,
+    'blocked_attempts', 0,
+    'last_blocked_device', '',
+    'last_blocked_at', null,
+    'is_revoked', false,
+    'created_at', v_now
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_create_tester_account(text, text, text, text, text) to anon, authenticated;
+
+-- 4. Admin-only RPC to list all generated Exclusive Tester IDs with device lock & blocked share stats
+create or replace function public.uchat_admin_list_tester_accounts()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_default_apk text;
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can view exclusive tester accounts.';
+  end if;
+
+  select coalesce(
+    (select download_url from public.app_releases where id = 'tester' limit 1),
+    (select download_url from public.app_releases where id = 'latest' limit 1),
+    ''
+  ) into v_default_apk;
+
+  return coalesce(
+    (
+      select jsonb_agg(
+        jsonb_build_object(
+          'user_id', t.user_id,
+          'username', t.username_lower,
+          'display_name', t.display_name,
+          'invite_token', t.invite_token,
+          'note', t.note,
+          'custom_apk_url', t.custom_apk_url,
+          'effective_apk_url', coalesce(nullif(t.custom_apk_url, ''), v_default_apk),
+          'is_device_bound', (t.bound_device_hash is not null),
+          'bound_device_name', t.bound_device_name,
+          'bound_at', t.bound_at,
+          'download_count', t.download_count,
+          'last_downloaded_at', t.last_downloaded_at,
+          'login_count', t.login_count,
+          'last_login_at', t.last_login_at,
+          'blocked_attempts', t.blocked_attempts,
+          'last_blocked_device', t.last_blocked_device,
+          'last_blocked_at', t.last_blocked_at,
+          'is_revoked', t.is_revoked,
+          'created_at', t.created_at
+        )
+        order by t.created_at desc
+      )
+      from public.tester_accounts t
+    ),
+    '[]'::jsonb
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_list_tester_accounts() to anon, authenticated;
+
+-- 5. Admin-only RPC to reset the registered device lock for a tester ID (forces re-login on new phone)
+create or replace function public.uchat_admin_reset_tester_device(p_target_user_id text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can reset tester device locks.';
+  end if;
+
+  update public.tester_accounts
+  set bound_device_hash = null,
+      bound_device_name = '',
+      bound_at = null,
+      updated_at = now()
+  where user_id = v_target;
+
+  delete from public.user_sessions where user_id = v_target;
+end;
+$$;
+
+grant execute on function public.uchat_admin_reset_tester_device(text) to anon, authenticated;
+
+-- 6. Admin-only RPC to revoke or restore a tester ID (immediately kills active sessions on revoke)
+create or replace function public.uchat_admin_set_tester_revoked(p_target_user_id text, p_revoked boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can revoke or restore tester IDs.';
+  end if;
+
+  update public.tester_accounts
+  set is_revoked = coalesce(p_revoked, true),
+      updated_at = now()
+  where user_id = v_target;
+
+  if coalesce(p_revoked, true) then
+    delete from public.user_sessions where user_id = v_target;
+  end if;
+end;
+$$;
+
+grant execute on function public.uchat_admin_set_tester_revoked(text, boolean) to anon, authenticated;
+
+-- 7. Admin-only RPC to permanently delete a tester ID and its account
+create or replace function public.uchat_admin_delete_tester_account(p_target_user_id text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_target text := trim(coalesce(p_target_user_id, ''));
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can delete tester IDs.';
+  end if;
+
+  delete from public.user_sessions where user_id = v_target;
+  delete from public.tester_accounts where user_id = v_target;
+  delete from public.user_settings where user_id = v_target;
+  delete from public.profiles where id = v_target;
+  delete from public.user_accounts where user_id = v_target;
+end;
+$$;
+
+grant execute on function public.uchat_admin_delete_tester_account(text) to anon, authenticated;
+
+-- 8. Public Invite Lookup RPC for uchatsocial.pages.dev/test/<token> (exposes NO password or device hash)
+create or replace function public.uchat_get_tester_invite(p_token text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_token text := lower(trim(coalesce(p_token, '')));
+  v_row record;
+  v_rel record;
+  v_apk_url text;
+begin
+  if v_token !~ '^[a-f0-9]{16,64}$' then
+    return null;
+  end if;
+
+  select * into v_row
+  from public.tester_accounts
+  where invite_token = v_token
+  limit 1;
+
+  if v_row is null then
+    return null;
+  end if;
+
+  select * into v_rel from public.app_releases where id = 'tester' limit 1;
+  if v_rel is null then
+    select * into v_rel from public.app_releases where id = 'latest' limit 1;
+  end if;
+
+  v_apk_url := coalesce(nullif(v_row.custom_apk_url, ''), v_rel.download_url, '');
+
+  return jsonb_build_object(
+    'username', v_row.username_lower,
+    'display_name', v_row.display_name,
+    'is_claimed', (v_row.bound_device_hash is not null),
+    'bound_device_name', case when v_row.bound_device_hash is not null then v_row.bound_device_name else '' end,
+    'bound_at', v_row.bound_at,
+    'is_revoked', v_row.is_revoked,
+    'download_count', v_row.download_count,
+    'apk_download_url', case when v_row.is_revoked then '' else v_apk_url end,
+    'apk_version', coalesce(v_rel.version_name, 'Exclusive Tester'),
+    'apk_file_name', coalesce(v_rel.file_name, 'uchat-exclusive-tester.apk'),
+    'apk_size_bytes', coalesce(v_rel.file_size_bytes, 0),
+    'created_at', v_row.created_at
+  );
+end;
+$$;
+
+grant execute on function public.uchat_get_tester_invite(text) to anon, authenticated;
+
+-- 9. Public RPC to record when a tester taps Download on their personal invite link
+create or replace function public.uchat_mark_tester_invite_downloaded(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_token text := lower(trim(coalesce(p_token, '')));
+begin
+  if v_token !~ '^[a-f0-9]{16,64}$' then
+    return;
+  end if;
+
+  update public.tester_accounts
+  set download_count = download_count + 1,
+      last_downloaded_at = now(),
+      updated_at = now()
+  where invite_token = v_token
+    and not is_revoked;
+end;
+$$;
+
+grant execute on function public.uchat_mark_tester_invite_downloaded(text) to anon, authenticated;
+
+-- 10. Harden legacy 2-arg uchat_signin so tester IDs cannot bypass hardware device binding
+create or replace function public.uchat_signin(p_username text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+begin
+  if exists (select 1 from public.tester_accounts where username_lower = v_username) then
+    raise exception 'Device verification is required for this exclusive Test ID. Please sign in using the Exclusive Tester APK.';
+  end if;
+  return public.uchat_signin(p_username, p_password, '', 'Android Device', '', '', '', '', false);
+end;
+$$;
+
+grant execute on function public.uchat_signin(text, text) to anon, authenticated;
+
+-- 11. Upgrade uchat_signin with p_tester_only + atomic first-device lock for Exclusive Tester IDs
+drop function if exists public.uchat_signin(text, text, text, text, text, text, text, text);
+drop function if exists public.uchat_signin(text, text, text, text, text, text, text, text, boolean);
+create or replace function public.uchat_signin(
+  p_username text,
+  p_password text,
+  p_device_id text default '',
+  p_device_name text default 'Android Device',
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default '',
+  p_tester_only boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_password text := coalesce(p_password, '');
+  v_account record;
+  v_tester record;
+  v_display_name text;
+  v_token text;
+  v_token_hash text;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 120);
+  v_dev_hash text := '';
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_msg text;
+begin
+  if v_username = '' or v_password = '' then
+    raise exception 'Please enter both your @username and password.';
+  end if;
+
+  select user_id, username_lower, password_hash into v_account
+  from public.user_accounts where username_lower = v_username limit 1;
+
+  if v_account is null or v_account.password_hash <> crypt(v_password, v_account.password_hash) then
+    raise exception 'Invalid @username or password.';
+  end if;
+
+  -- Check Exclusive Early Tester registry (locks row to prevent concurrent multi-device claim race)
+  select * into v_tester
+  from public.tester_accounts
+  where user_id = v_account.user_id
+  for update;
+
+  if coalesce(p_tester_only, false) and v_tester is null then
+    raise exception 'This Exclusive Tester APK only allows admin-generated Test IDs. Regular accounts cannot sign in here.';
+  end if;
+
+  if v_tester is not null then
+    if v_tester.is_revoked then
+      raise exception 'This exclusive Test ID has been revoked by UChat Admin.';
+    end if;
+
+    if v_dev_id = '' then
+      raise exception 'Device verification is required to sign in with an exclusive Test ID.';
+    end if;
+
+    v_dev_hash := encode(digest(convert_to(v_dev_id, 'UTF8'), 'sha256'), 'hex');
+
+    if v_tester.bound_device_hash is null then
+      -- First login: permanently register this hardware device with this Test ID
+      update public.tester_accounts
+      set bound_device_hash = v_dev_hash,
+          bound_device_name = v_dev_name,
+          bound_at = v_now,
+          login_count = login_count + 1,
+          last_login_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+    elsif v_tester.bound_device_hash <> v_dev_hash then
+      -- Different device attempted to reuse a shared Test ID: persist audit counter & deny login without issuing a session
+      update public.tester_accounts
+      set blocked_attempts = blocked_attempts + 1,
+          last_blocked_device = v_dev_name,
+          last_blocked_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+
+      return jsonb_build_object(
+        'blocked', true,
+        'error', 'This Test ID is already registered to another device and cannot be shared.'
+      );
+    else
+      -- Same registered device signing in again: allowed
+      update public.tester_accounts
+      set login_count = login_count + 1,
+          last_login_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+    end if;
+  end if;
+
+  delete from public.user_sessions where user_id = v_account.user_id and expires_at <= v_now;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token_hash := encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex');
+  insert into public.user_sessions (token_hash, user_id, device_name, device_type, platform, last_active_at, expires_at, created_at)
+  values (v_token_hash, v_account.user_id, v_dev_name, 'mobile', 'Android', v_now, v_now + interval '90 days', v_now);
+
+  if v_dev_id <> '' then
+    insert into public.user_device_logins (user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at)
+    values (v_account.user_id, v_dev_id, v_dev_name, v_ip, v_loc, v_now, v_now)
+    on conflict (user_id, device_id) do update
+      set device_name = excluded.device_name,
+          ip_address = excluded.ip_address,
+          location = excluded.location,
+          last_seen_at = v_now;
+  end if;
+
+  if v_account.user_id <> 'uchat_service_notification' then
+    v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected.\n\n'
+      || '📅 Date: ' || v_date || E'\n'
+      || '🕒 Time: ' || v_time || E'\n'
+      || '🌐 IP Address: ' || v_ip || E'\n'
+      || '📱 Device: ' || v_dev_name || E'\n'
+      || '📍 Location: ' || v_loc;
+    perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_account.user_id, v_msg);
+  end if;
+
+  select display_name into v_display_name from public.profiles where id = v_account.user_id limit 1;
+
+  return jsonb_build_object(
+    'user_id', v_account.user_id,
+    'username', v_account.username_lower,
+    'display_name', coalesce(v_display_name, v_account.username_lower),
+    'session_token', v_token,
+    'login_alert_sent', true,
+    'is_tester', (v_tester is not null)
+  );
+end;
+$$;
+
+grant execute on function public.uchat_signin(text, text, text, text, text, text, text, text, boolean) to anon, authenticated;
+
+-- 12. Prevent Exclusive Tester accounts from bypassing single-device lock via UChat Web QR linking
+create or replace function public.uchat_prevent_tester_qr_link()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.device_type = 'web'
+     and exists (select 1 from public.tester_accounts where user_id = new.user_id) then
+    raise exception 'Exclusive Test IDs are locked to a single Android device and cannot be linked to web browsers.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_prevent_tester_web_session on public.user_sessions;
+create trigger trg_prevent_tester_web_session
+  before insert on public.user_sessions
+  for each row
+  execute function public.uchat_prevent_tester_qr_link();
+
 notify pgrst, 'reload schema';
+
 
 
 
