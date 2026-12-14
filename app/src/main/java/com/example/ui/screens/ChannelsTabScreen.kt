@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,8 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -113,11 +113,15 @@ import com.example.ui.components.EmptyStateCard
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
+import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
+import com.example.ui.components.safeNavAndImePadding
+import com.example.ui.components.safeNavigationBarsPadding
+import com.example.ui.components.safeStatusBarsPadding
 import com.example.ui.components.formatCompactCount
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatFullViewerTimestamp
@@ -480,7 +484,6 @@ fun ChannelDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
         // WhatsApp-style Channel Top Bar
@@ -692,7 +695,7 @@ fun ChannelDetailScreen(
             shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 4.dp else 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Column(modifier = Modifier.fillMaxWidth().safeNavAndImePadding()) {
                 HorizontalDivider(color = LocalUChatColors.current.divider)
                 if (isOwner) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -833,12 +836,13 @@ fun ChannelDetailScreen(
         ModalBottomSheet(
             onDismissRequest = { activeActionPostId = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -947,13 +951,13 @@ fun ChannelDetailScreen(
                 decorFitsSystemWindows = false
             )
         ) {
-            Box(
+            ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .safeStatusBarsPadding()
+                    .safeNavAndImePadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -965,6 +969,7 @@ fun ChannelDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 540.dp)
+                        .heightIn(max = maxHeight)
                         .border(
                             width = 1.dp,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
@@ -1400,13 +1405,13 @@ private fun CreateChannelSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .safeNavAndImePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)

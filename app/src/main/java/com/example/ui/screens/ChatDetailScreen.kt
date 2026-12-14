@@ -22,15 +22,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -170,6 +171,10 @@ import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.formatTime12Hour
 import com.example.ui.components.parseRichMessageAnnotatedString
+import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
+import com.example.ui.components.safeNavAndImePadding
+import com.example.ui.components.safeNavigationBarsPadding
+import com.example.ui.components.safeStatusBarsPadding
 import com.example.ui.components.stripRichFormatting
 import com.example.ui.theme.UChatUiPreferences
 import com.example.ui.components.formatTimeOnly
@@ -259,21 +264,21 @@ fun ChatDetailScreen(
         }
     }
 
-    var composerText by remember { mutableStateOf(TextFieldValue("")) }
+    var composerText by remember(conversation.id) { mutableStateOf(TextFieldValue("")) }
     var pendingPrivilegedSendDraft by remember(conversation.id) { mutableStateOf<TextFieldValue?>(null) }
-    var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
-    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var forwardMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var showStickerTray by remember { mutableStateOf(false) }
-    var composerFocused by remember { mutableStateOf(false) }
-    var showAttachmentSheet by remember { mutableStateOf(false) }
-    var showContactPicker by remember { mutableStateOf(false) }
-    var showGroupInfoSheet by remember { mutableStateOf(false) }
+    var replyTarget by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var selectedMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var forwardMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var showStickerTray by remember(conversation.id) { mutableStateOf(false) }
+    var composerFocused by remember(conversation.id) { mutableStateOf(false) }
+    var showAttachmentSheet by remember(conversation.id) { mutableStateOf(false) }
+    var showContactPicker by remember(conversation.id) { mutableStateOf(false) }
+    var showGroupInfoSheet by remember(conversation.id) { mutableStateOf(false) }
     var showProfilePopup by remember(conversation.id) { mutableStateOf(false) }
-    var showSearchBar by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var pendingSaveMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showSearchBar by remember(conversation.id) { mutableStateOf(false) }
+    var searchQuery by remember(conversation.id) { mutableStateOf("") }
+    var pendingSaveMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var fullScreenImageMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var customEmojiTargetMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
 
@@ -574,7 +579,6 @@ fun ChatDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Chat App Bar
@@ -1035,7 +1039,7 @@ fun ChatDetailScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .safeNavAndImePadding()
                 ) {
                     HorizontalDivider(color = LocalUChatColors.current.divider)
                     if (peerBlocksReplies) {
@@ -1427,12 +1431,13 @@ fun ChatDetailScreen(
         ModalBottomSheet(
             onDismissRequest = { showAttachmentSheet = false },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
@@ -1562,12 +1567,13 @@ fun ChatDetailScreen(
         ModalBottomSheet(
             onDismissRequest = { selectedMessage = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 28.dp)
             ) {
@@ -1696,13 +1702,13 @@ fun ChatDetailScreen(
                 decorFitsSystemWindows = false
             )
         ) {
-            Box(
+            ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .safeStatusBarsPadding()
+                    .safeNavAndImePadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1714,6 +1720,7 @@ fun ChatDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 540.dp)
+                        .heightIn(max = maxHeight)
                         .border(
                             width = 1.dp,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
@@ -3076,13 +3083,13 @@ private fun GroupInfoBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .safeNavAndImePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)

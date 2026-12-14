@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -102,6 +103,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.LinkedDevice
 import com.example.data.model.ScannedQrLink
 import com.example.data.repository.LinkedDeviceRepository
+import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
+import com.example.ui.components.safeNavigationBarsPadding
+import com.example.ui.components.safeStatusBarsPadding
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import com.google.zxing.BarcodeFormat
@@ -127,6 +131,7 @@ fun LinkedDevicesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         LinkedDevicesBody(
@@ -174,9 +179,9 @@ fun LinkedDevicesBody(
 
     LazyColumn(
         modifier = if (showHeader) {
-            Modifier.fillMaxSize().navigationBarsPadding()
+            Modifier.fillMaxSize().safeNavigationBarsPadding()
         } else {
-            Modifier.fillMaxSize()
+            Modifier.fillMaxSize().navigationBarsPadding()
         },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topPadding, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -781,12 +786,17 @@ private fun QrScannerDialog(
 
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var invalidHint by remember { mutableStateOf<String?>(null) }
     val detectedOnce = remember { AtomicBoolean(false) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { boundProvider?.unbindAll() }
+            boundCamera = null
+            boundProvider = null
             analyzerExecutor.shutdown()
         }
     }
@@ -804,8 +814,12 @@ private fun QrScannerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -855,6 +869,7 @@ private fun QrScannerDialog(
                                 }
                             }
                             cameraProvider.unbindAll()
+                            boundProvider = cameraProvider
                             boundCamera = cameraProvider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
@@ -924,7 +939,7 @@ private fun QrScannerDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .safeStatusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
                     .align(Alignment.TopCenter),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -968,7 +983,7 @@ private fun QrScannerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)

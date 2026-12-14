@@ -480,6 +480,10 @@ fun FullScreenImageViewer(
                 ctrl.isAppearanceLightStatusBars = false
                 ctrl.isAppearanceLightNavigationBars = false
             }
+            dialogWindow?.setLayout(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
             dialogWindow?.setDimAmount(0f)
 
             onDispose {
@@ -494,7 +498,8 @@ fun FullScreenImageViewer(
             }
         }
 
-        val safeBottomInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+        val safeTopDp = rememberSafeStatusBarTopDp()
+        val safeBottomDp = rememberSafeNavigationBarBottomDp()
 
         Box(
             modifier = Modifier
@@ -508,8 +513,7 @@ fun FullScreenImageViewer(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(top = safeTopDp, bottom = safeBottomDp)
                     .clipToBounds()
                     .pointerInput(Unit) {
                         detectTapGestures(
@@ -588,7 +592,7 @@ fun FullScreenImageViewer(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .height(safeTopDp)
                     .background(Color.Black)
             )
 
@@ -597,7 +601,7 @@ fun FullScreenImageViewer(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                    .height(safeBottomDp)
                     .background(Color.Black)
             )
 
@@ -612,7 +616,7 @@ fun FullScreenImageViewer(
                     Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                            .height(safeTopDp)
                             .background(Color.Black)
                     )
                     Box(
@@ -706,8 +710,7 @@ fun FullScreenImageViewer(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
                             )
                         )
-                        .windowInsetsPadding(safeBottomInsets)
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 18.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = safeBottomDp + 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (payload.caption.isNotBlank()) {

@@ -1441,7 +1441,8 @@ class UChatViewModel(
                         sentCount++
                     }
                     // If user shared a document/audio AND also wrote a note/caption, send the note right after
-                    if (cleanCaption.isNotBlank() && preparedItems.first().first.messageType != "image") {
+                    val firstPreparedType = preparedItems.firstOrNull()?.first?.messageType
+                    if (cleanCaption.isNotBlank() && firstPreparedType != null && firstPreparedType != "image") {
                         chatRepo.sendMessage(
                             conversation = conv,
                             senderName = senderName,
@@ -1454,13 +1455,14 @@ class UChatViewModel(
 
             IncomingShareHelper.cleanupPayload(payload)
 
-            if (resolvedTargets.size == 1) {
+            val singleTarget = resolvedTargets.singleOrNull()
+            if (singleTarget != null) {
                 _selectedTab.value = MainTab.CHATS
-                _activeConversationId.value = resolvedTargets.first().id
+                _activeConversationId.value = singleTarget.id
             }
             if (sentCount > 0) {
-                val targetLabel = if (resolvedTargets.size == 1) {
-                    resolvedTargets.first().displayTitle(currentUserId)
+                val targetLabel = if (singleTarget != null) {
+                    singleTarget.displayTitle(currentUserId)
                 } else {
                     "${resolvedTargets.size} chats"
                 }

@@ -488,13 +488,13 @@ fun RichTextFormattingToolbar(
                 testTag = "format_color_btn",
                 onClick = { showColorPalette = !showColorPalette }
             )
-            Spacer(Modifier.width(2.dp))
-            Text(
-                text = if (hasSelection) "Tap style to apply" else "Select text or tap to format",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasSelection) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
+        Text(
+            text = if (hasSelection) "Tap a style above to apply" else "Select text or tap a style to format",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (hasSelection) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+        )
 
         AnimatedVisibility(visible = showColorPalette) {
             Row(

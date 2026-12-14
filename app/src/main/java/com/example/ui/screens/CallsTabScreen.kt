@@ -118,6 +118,7 @@ import com.example.data.model.CallRecord
 import com.example.data.model.IceCandidateRecord
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.ui.components.safeNavigationBarsPadding
 import com.example.data.security.E2eeCryptoManager
 import com.example.media.CallAudioController
 import com.example.media.CloudflareRealtimeClient
@@ -345,6 +346,7 @@ fun CallsTabScreen(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
                     .padding(20.dp)
                     .testTag("fab_new_call")
             ) {
@@ -411,12 +413,13 @@ fun CallsTabScreen(
         ModalBottomSheet(
             onDismissRequest = { showNewCallSheet = false },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .padding(bottom = 28.dp)
             ) {
                 Text(
@@ -949,9 +952,10 @@ fun ActiveCallOverlay(
     // When minimized, keep all WebRTC engine/audio/timer effects alive while hiding full-screen UI
     if (minimized) return
 
+    val activeIceNotice = iceNotice
     val staticStatusLabel = when {
         !hasAudioPermission && permissionsChecked -> "Microphone permission required"
-        iceNotice != null -> iceNotice!!
+        activeIceNotice != null -> activeIceNotice
         call.status == "ringing" && isOutgoing -> "Ringing..."
         isIncomingRinging -> if (isVideo) "Incoming video call" else "Incoming voice call"
         else -> "Connecting..."
@@ -1383,7 +1387,7 @@ fun ActiveCallOverlay(
             exit = fadeOut(tween(220)) + slideOutVertically(tween(260)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .padding(start = 24.dp, end = 24.dp, bottom = 36.dp)
                 .fillMaxWidth()
         ) {
@@ -1420,7 +1424,7 @@ fun ActiveCallOverlay(
             exit = fadeOut(tween(200)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 20.dp)
                 .fillMaxWidth()
         ) {

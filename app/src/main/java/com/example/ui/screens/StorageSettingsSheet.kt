@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +73,7 @@ import com.example.data.model.ConversationStorageUsage
 import com.example.data.model.LocalMediaItem
 import com.example.data.model.LocalStorageSummary
 import com.example.media.MediaUtils
+import com.example.ui.components.safeNavigationBarsPadding
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import java.io.File
@@ -117,13 +119,14 @@ fun StorageAndDataSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .testTag("storage_and_data_sheet")
         ) {

@@ -113,6 +113,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import com.example.ui.components.safeNavigationBarsPadding
+import com.example.ui.components.safeStatusBarsPadding
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -482,7 +484,7 @@ fun ProfileQrCodeScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
         ) {
             // Compact Liquid Glass Action Bar (Screenshots 3 & 4)
             AnimatedVisibility(
@@ -1167,6 +1169,7 @@ private fun ProfileQrScannerOverlay(
 
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var invalidHint by remember { mutableStateOf<String?>(null) }
     val detectedOnce = remember { AtomicBoolean(false) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -1174,6 +1177,9 @@ private fun ProfileQrScannerOverlay(
     DisposableEffect(Unit) {
         onDispose {
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { boundProvider?.unbindAll() }
+            boundCamera = null
+            boundProvider = null
             analyzerExecutor.shutdown()
         }
     }
@@ -1265,6 +1271,7 @@ private fun ProfileQrScannerOverlay(
                                 }
                             }
                             cameraProvider.unbindAll()
+                            boundProvider = cameraProvider
                             boundCamera = cameraProvider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
@@ -1327,7 +1334,7 @@ private fun ProfileQrScannerOverlay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .safeStatusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .align(Alignment.TopCenter),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1364,7 +1371,7 @@ private fun ProfileQrScannerOverlay(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 28.dp)
         ) {
             Text(

@@ -62,6 +62,7 @@ import com.example.media.IncomingSharePayload
 import com.example.media.MediaUtils
 import com.example.media.StagedShareItem
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.safeNavAndImePadding
 import com.example.ui.theme.LocalUChatColors
 import java.io.File
 
@@ -332,7 +333,7 @@ fun ShareTargetPickerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .safeNavAndImePadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     HorizontalDivider(color = LocalUChatColors.current.divider)

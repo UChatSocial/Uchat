@@ -2223,16 +2223,16 @@ private fun EncryptionKeyFullScreen(
                             )
                         }
                     }
-                } else if (fingerprint == null) {
-                    Spacer(Modifier.height(48.dp))
-                    Text(
-                        text = "Loading cryptographic key fingerprint...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 } else {
-                    val fp = fingerprint!!
-                    if (fp.isActive) {
+                    val fp = fingerprint
+                    if (fp == null) {
+                        Spacer(Modifier.height(48.dp))
+                        Text(
+                            text = "Loading cryptographic key fingerprint...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (fp.isActive) {
                         // Large Telegram-style 8x8 Cryptographic Identicon Grid
                         GlassCard(cornerRadius = 24.dp) {
                             Box(

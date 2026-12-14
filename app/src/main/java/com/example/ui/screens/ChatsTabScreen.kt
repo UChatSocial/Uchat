@@ -98,6 +98,8 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.safeNavAndImePadding
+import com.example.ui.components.safeNavigationBarsPadding
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
@@ -456,6 +458,7 @@ fun ChatsTabScreen(
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
                 .padding(20.dp)
                 .testTag("fab_new_chat")
         ) {
@@ -472,12 +475,13 @@ fun ChatsTabScreen(
         ModalBottomSheet(
             onDismissRequest = { contextConversation = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeNavigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 28.dp)
             ) {
@@ -960,13 +964,13 @@ private fun UserDirectoryBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .safeNavAndImePadding()
                 .padding(bottom = 24.dp)
         ) {
             Text(
@@ -1088,12 +1092,13 @@ fun UserProfilePreviewSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .padding(bottom = 24.dp),
@@ -1262,13 +1267,13 @@ private fun CreateGroupBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .safeNavAndImePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)

@@ -34,10 +34,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -393,7 +395,9 @@ fun UChatAppRoot(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
-        } else if (session == null) {
+        } else {
+        val activeSession = session
+        if (activeSession == null) {
         UChatTheme(forceLightStatusBars = true) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AuthScreen(
@@ -411,8 +415,7 @@ fun UChatAppRoot(
                 )
             }
         }
-    } else {
-        val activeSession = session!!
+        } else {
         Box(modifier = Modifier.fillMaxSize()) {
             key(activeSession.userId) {
                 AuthenticatedUChatApp(
@@ -531,6 +534,7 @@ fun UChatAppRoot(
                     )
                 }
             }
+        }
         }
         }
 
@@ -1120,15 +1124,27 @@ private fun AuthenticatedUChatApp(
                             // Tablet / Foldable Expanded Adaptive Layout: NavigationRail + List-Detail
                             Scaffold(
                                 containerColor = MaterialTheme.colorScheme.background,
-                                snackbarHost = { SnackbarHost(snackbarHostState) },
+                                snackbarHost = {
+                                    SnackbarHost(
+                                        hostState = snackbarHostState,
+                                        modifier = Modifier.navigationBarsPadding()
+                                    )
+                                },
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0)
                             ) { innerPadding ->
-                                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                        .consumeWindowInsets(innerPadding)
+                                ) {
                                     Row(modifier = Modifier.fillMaxSize()) {
                                         NavigationRail(
                                             containerColor = if (isDark) Color(0xFF0E121A).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.88f),
                                             contentColor = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.statusBarsPadding()
+                                            modifier = Modifier
+                                                .statusBarsPadding()
+                                                .navigationBarsPadding()
                                         ) {
                                             UChatTabs.forEach { spec ->
                                                 val selected = selectedTab == spec.tab
@@ -1324,6 +1340,7 @@ private fun AuthenticatedUChatApp(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(innerPadding)
+                                        .consumeWindowInsets(innerPadding)
                                 ) {
                                     HorizontalPager(
                                         state = pagerState,

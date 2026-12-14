@@ -14,12 +14,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -27,8 +29,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
@@ -62,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.safeNavigationBarsPadding
+import com.example.ui.components.safeStatusBarsPadding
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -93,6 +99,8 @@ fun AdminPasscodeScreen(
         keyboardController?.hide()
         val activity = context.findHostActivity()
         val window = activity?.window
+        val hadSecureBefore = window != null &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val insetsController = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
         val prevLightStatus = insetsController?.isAppearanceLightStatusBars
@@ -100,7 +108,9 @@ fun AdminPasscodeScreen(
         insetsController?.isAppearanceLightStatusBars = false
         insetsController?.isAppearanceLightNavigationBars = false
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!hadSecureBefore) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             if (prevLightStatus != null) insetsController.isAppearanceLightStatusBars = prevLightStatus
             if (prevLightNav != null) insetsController.isAppearanceLightNavigationBars = prevLightNav
         }
@@ -168,8 +178,8 @@ fun AdminPasscodeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(opaqueBlack)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeStatusBarsPadding()
+            .safeNavigationBarsPadding()
             .testTag("admin_passcode_screen")
     ) {
         // Top navigation bar
@@ -219,15 +229,23 @@ fun AdminPasscodeScreen(
             }
         }
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 60.dp)
-                .widthIn(max = 420.dp)
+                .padding(top = 56.dp, bottom = 12.dp)
                 .align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            contentAlignment = Alignment.Center
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = maxHeight)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
             // Header & PIN dots
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -427,6 +445,7 @@ fun AdminPasscodeScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

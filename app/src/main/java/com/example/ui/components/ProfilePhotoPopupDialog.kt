@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,9 +18,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -180,11 +181,12 @@ fun ProfilePhotoPopupDialog(
             dismissOnClickOutside = true
         )
     ) {
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.62f))
-                .systemBarsPadding()
+                .safeSystemBarsPadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -407,11 +409,12 @@ fun UserDetailsPrivacyDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.65f))
-                .systemBarsPadding()
+                .safeSystemBarsPadding()
                 .padding(vertical = 16.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -427,6 +430,7 @@ fun UserDetailsPrivacyDialog(
                 modifier = Modifier
                     .padding(horizontal = 24.dp)
                     .widthIn(max = 380.dp)
+                    .heightIn(max = maxHeight)
                     .fillMaxWidth()
                     .border(
                         1.dp,

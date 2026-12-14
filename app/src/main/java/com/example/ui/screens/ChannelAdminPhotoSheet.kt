@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.Channel
 import com.example.media.MediaUtils
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.safeNavigationBarsPadding
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
 
@@ -97,12 +99,13 @@ fun ChannelAdminPhotoSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .safeNavigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
