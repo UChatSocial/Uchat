@@ -288,6 +288,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          rm -rf app/build/generated/source/buildConfig app/build/tmp/kotlin-classes app/build/intermediates/classes app/build/intermediates/dex app/build/outputs/apk
           BUILD_LOG="${RUNNER_TEMP}/gradle-tester-build.log"
           gradle :app:assembleDebug \
             -PUCHAT_BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}" \

@@ -156,23 +156,37 @@ class UChatAuthManager(private val appContext: Context) {
         }
         if (!SupabaseConfig.isConfigured) return
         runCatching {
-            val req = Request.Builder()
-                .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_validate_session")
-                .addHeader("apikey", SupabaseConfig.anonKey)
-                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
-                .addHeader("x-uchat-token", token)
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Accept", "application/json")
-                .post("{}".toRequestBody(JSON_MEDIA))
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty().trim()
-                    if (body == "null" || body == "\"\"") {
-                        if (_session.value?.sessionToken == token) {
-                            clearLocalSession()
-                        }
-                    }
+            val deviceId = ServiceNotificationManager.getOrCreateDeviceId(appContext)
+            val deviceName = ServiceNotificationManager.buildDeviceName()
+            val payload = JSONObject()
+                .put("p_device_id", deviceId)
+                .put("p_device_name", deviceName)
+                .toString()
+
+            fun executeValidate(bodyJson: String): Pair<Int, String> {
+                val req = Request.Builder()
+                    .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_validate_session")
+                    .addHeader("apikey", SupabaseConfig.anonKey)
+                    .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                    .addHeader("x-uchat-token", token)
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Accept", "application/json")
+                    .post(bodyJson.toRequestBody(JSON_MEDIA))
+                    .build()
+                return http.newCall(req).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty().trim()
+                }
+            }
+
+            var (code, body) = executeValidate(payload)
+            if (code == 404 || (code !in 200..299 && body.lowercase().contains("p_device_id"))) {
+                val fallback = executeValidate("{}")
+                code = fallback.first
+                body = fallback.second
+            }
+            if (code in 200..299 && (body == "null" || body == "\"\"")) {
+                if (_session.value?.sessionToken == token) {
+                    clearLocalSession()
                 }
             }
         }

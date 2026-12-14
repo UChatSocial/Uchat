@@ -397,7 +397,7 @@ class ChatRepository(
             try {
                 supabase.observeTable(
                     tables = setOf("conversations"),
-                    fallbackPollMs = 8_000L
+                    fallbackPollMs = 30_000L
                 ) {
                     val rows = supabase.restGet(
                         table = "conversations",
@@ -607,7 +607,7 @@ class ChatRepository(
     fun observeChatPrefs(userId: String): Flow<Map<String, ChatPref>> =
         supabase.observeTable(
             tables = setOf("chat_prefs", "messages", "conversations"),
-            fallbackPollMs = 5_000L,
+            fallbackPollMs = 30_000L,
             initialCached = { cache?.getChatPrefs(userId) }
         ) {
             val rows = supabase.restGet(
@@ -620,7 +620,7 @@ class ChatRepository(
                 if (pref.conversationId.isNotBlank()) prefsByConv[pref.conversationId] = pref
             }
 
-            // Compute live unread count from incoming messages where userId is not in read_by
+            // Compute live unread count strictly from UNREAD incoming messages (returns [] = 2 bytes when caught up!)
             val computedUnread = HashMap<String, Long>()
             runCatching {
                 val msgRows = supabase.restGet(
@@ -629,9 +629,10 @@ class ChatRepository(
                         "select" to "id,conversation_id,sender_id,read_by,deleted,created_at",
                         "member_uids" to "cs.{\"$userId\"}",
                         "sender_id" to "neq.$userId",
+                        "read_by" to "not.cs.{\"$userId\"}",
                         "deleted" to "eq.false",
                         "order" to "created_at.desc",
-                        "limit" to "200"
+                        "limit" to "50"
                     )
                 )
                 for (i in 0 until msgRows.length()) {
@@ -710,7 +711,7 @@ class ChatRepository(
             try {
                 supabase.observeTable(
                     tables = setOf("messages"),
-                    fallbackPollMs = 4_000L
+                    fallbackPollMs = 20_000L
                 ) {
                     val fetchLimit = limit.coerceIn(60, 300)
                     val rows = supabase.restGet(

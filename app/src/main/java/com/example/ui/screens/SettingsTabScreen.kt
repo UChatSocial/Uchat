@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCode2
@@ -65,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -109,7 +111,8 @@ private data class SettingsMenuEntry(
     val subtitle: String,
     val icon: ImageVector,
     val badgeColor: Color,
-    val testTag: String
+    val testTag: String,
+    val enabled: Boolean = true
 )
 
 @Composable
@@ -310,18 +313,17 @@ private fun SettingsMainOverview(
                     testTag = "settings_row_media_storage"
                 )
             )
-            if (!isTesterLocked) {
-                add(
-                    SettingsMenuEntry(
-                        subpage = SettingsSubpage.LINKED_DEVICES,
-                        title = strings.linkedDevices,
-                        subtitle = strings.linkedDevicesSub,
-                        icon = Icons.Filled.Devices,
-                        badgeColor = Color(0xFFA855F7),
-                        testTag = "settings_row_linked_devices"
-                    )
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.LINKED_DEVICES,
+                    title = strings.linkedDevices,
+                    subtitle = if (isTesterLocked) "Disabled on test accounts" else strings.linkedDevicesSub,
+                    icon = Icons.Filled.Devices,
+                    badgeColor = if (isTesterLocked) Color(0xFF94A3B8) else Color(0xFFA855F7),
+                    testTag = "settings_row_linked_devices",
+                    enabled = !isTesterLocked
                 )
-            }
+            )
             add(
                 SettingsMenuEntry(
                     subpage = SettingsSubpage.APP_LANGUAGE,
@@ -625,7 +627,12 @@ private fun SettingsMainOverview(
                                 badgeColor = entry.badgeColor,
                                 title = entry.title,
                                 subtitle = entry.subtitle,
-                                onClick = { onOpenSubpage(entry.subpage) },
+                                enabled = entry.enabled,
+                                onClick = {
+                                    if (entry.enabled) {
+                                        onOpenSubpage(entry.subpage)
+                                    }
+                                },
                                 testTag = entry.testTag
                             )
                             if (idx < filteredEntries.lastIndex) {
@@ -662,12 +669,14 @@ private fun SettingsGlassRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .alpha(if (enabled) 1f else 0.48f)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
@@ -697,10 +706,10 @@ private fun SettingsGlassRow(
         }
         Spacer(Modifier.width(8.dp))
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
+            imageVector = if (enabled) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.Lock,
+            contentDescription = if (enabled) null else "Disabled",
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(if (enabled) 20.dp else 18.dp)
         )
     }
 }

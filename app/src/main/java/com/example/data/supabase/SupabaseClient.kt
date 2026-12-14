@@ -116,6 +116,12 @@ class SupabaseClient(
     @Volatile
     private var realtimeStarted = false
 
+    @Volatile
+    var isRealtimeConnected: Boolean = false
+        private set
+
+    private val lastRealtimeEmitMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun currentUserId(): String? = auth.currentUserId()
 
     fun requireUserId(): String =
@@ -188,15 +194,33 @@ class SupabaseClient(
     }
 
     fun disconnectRealtime() {
+        isRealtimeConnected = false
         runCatching { realtimeSocket?.close(1000, "Session changed") }
         realtimeSocket = null
     }
 
     fun reconnectRealtimeNow() {
+        isRealtimeConnected = false
         runCatching { realtimeSocket?.cancel() }
         realtimeSocket = null
         ensureRealtimeConnected()
         _tableChanges.tryEmit("*")
+    }
+
+    private fun emitTableChangeThrottled(table: String) {
+        val clean = table.ifBlank { "*" }
+        // Throttle noisy remote profile presence updates so one user's heartbeat never triggers N^2 fan-out
+        val minGapMs = when (clean) {
+            "profiles" -> 15_000L
+            "channels", "followed_channels", "contacts", "blocked_users", "user_settings" -> 5_000L
+            else -> 250L
+        }
+        val now = System.currentTimeMillis()
+        val prev = lastRealtimeEmitMs[clean] ?: 0L
+        if (now - prev >= minGapMs) {
+            lastRealtimeEmitMs[clean] = now
+            _tableChanges.tryEmit(clean)
+        }
     }
 
     fun ensureRealtimeConnected() {
@@ -235,6 +259,7 @@ class SupabaseClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 opened = true
                 realtimeSocket = webSocket
+                isRealtimeConnected = true
                 val joinPayload = JSONObject().apply {
                     put("config", JSONObject().apply {
                         put("broadcast", JSONObject().put("self", false).put("ack", false))
@@ -286,17 +311,17 @@ class SupabaseClient(
                                 }
                             } else {
                                 val table = inner?.optString("table", "").orEmpty()
-                                _tableChanges.tryEmit(table.ifBlank { "*" })
+                                emitTableChangeThrottled(table)
                             }
                         }
                         "postgres_changes" -> {
                             val data = msg.optJSONObject("payload")?.optJSONObject("data")
                             val table = data?.optString("table", "").orEmpty()
-                            _tableChanges.tryEmit(table.ifBlank { "*" })
+                            emitTableChangeThrottled(table)
                         }
                         "INSERT", "UPDATE", "DELETE" -> {
                             val table = msg.optJSONObject("payload")?.optString("table", "").orEmpty()
-                            _tableChanges.tryEmit(table.ifBlank { "*" })
+                            emitTableChangeThrottled(table)
                         }
                     }
                 } catch (_: Exception) {
@@ -304,17 +329,20 @@ class SupabaseClient(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                isRealtimeConnected = false
                 webSocket.close(1000, null)
                 closedSignal.complete(Unit)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                isRealtimeConnected = false
                 realtimeSocket = null
                 closedSignal.complete(Unit)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(SB_TAG, "Realtime socket disconnected: ${t.message}")
+                isRealtimeConnected = false
                 realtimeSocket = null
                 closedSignal.complete(Unit)
             }
@@ -363,7 +391,13 @@ class SupabaseClient(
         }
         val pollJob = launch {
             while (isActive) {
-                delay(fallbackPollMs)
+                // When Realtime WebSocket is healthy, rely on instant push events and back off fallback polling
+                val effectiveDelay = if (isRealtimeConnected) {
+                    (fallbackPollMs * 3L).coerceAtLeast(30_000L).coerceAtMost(180_000L)
+                } else {
+                    fallbackPollMs.coerceAtLeast(5_000L)
+                }
+                delay(effectiveDelay)
                 refreshTrigger.tryEmit(Unit)
             }
         }
@@ -381,10 +415,11 @@ class SupabaseClient(
 
         emitLatest()
         var lastRefreshMs = System.currentTimeMillis()
+        val minDebounceMs = if ("calls" in tables || "call_ice_candidates" in tables) 150L else 450L
         refreshTrigger.collect {
             val elapsed = System.currentTimeMillis() - lastRefreshMs
-            if (elapsed < 40L) {
-                delay(40L - elapsed)
+            if (elapsed < minDebounceMs) {
+                delay(minDebounceMs - elapsed)
             }
             lastRefreshMs = System.currentTimeMillis()
             try {
@@ -476,10 +511,13 @@ class SupabaseClient(
     suspend fun restPatch(
         table: String,
         queryParams: List<Pair<String, String>>,
-        body: JSONObject
+        body: JSONObject,
+        returnRepresentation: Boolean = true,
+        broadcast: Boolean = true
     ): JSONArray {
         val url = buildRestUrl(table, queryParams)
         val jsonBody = body.toString()
+        val prefer = if (returnRepresentation) "return=representation" else "return=minimal"
         val (code, text) = executeAuthedRequest { token ->
             Request.Builder()
                 .url(url)
@@ -487,14 +525,16 @@ class SupabaseClient(
                 .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
                 .addHeader("x-uchat-token", token)
                 .addHeader("Content-Type", "application/json")
-                .addHeader("Prefer", "return=representation")
+                .addHeader("Prefer", prefer)
                 .patch(jsonBody.toRequestBody(JSON_TYPE))
                 .build()
         }
         if (code !in 200..299) {
             throw IllegalStateException(extractRestError(text, code))
         }
-        notifyLocalChange(table)
+        if (broadcast) {
+            notifyLocalChange(table)
+        }
         return if (text.isBlank()) JSONArray() else JSONArray(text)
     }
 

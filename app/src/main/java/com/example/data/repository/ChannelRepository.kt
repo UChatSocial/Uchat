@@ -29,7 +29,7 @@ class ChannelRepository(
     fun observePublicChannels(): Flow<List<Channel>> =
         supabase.observeTable(
             tables = setOf("channels"),
-            fallbackPollMs = 12_000L,
+            fallbackPollMs = 90_000L,
             initialCached = { supabase.currentUserId()?.let { cache?.getChannels(it) } }
         ) {
             val rows = supabase.restGet(
@@ -44,7 +44,7 @@ class ChannelRepository(
         }
 
     fun observeFollowedChannels(userId: String): Flow<Set<String>> =
-        supabase.observeTable(setOf("followed_channels"), fallbackPollMs = 15_000L) {
+        supabase.observeTable(setOf("followed_channels"), fallbackPollMs = 90_000L) {
             val rows = supabase.restGet(
                 table = "followed_channels",
                 queryParams = listOf("owner_id" to "eq.$userId")
@@ -58,7 +58,7 @@ class ChannelRepository(
         }
 
     fun observeChannelPosts(channelId: String): Flow<List<ChannelPost>> =
-        supabase.observeTable(setOf("channel_posts"), fallbackPollMs = 6_000L) {
+        supabase.observeTable(setOf("channel_posts"), fallbackPollMs = 30_000L) {
             val rows = supabase.restGet(
                 table = "channel_posts",
                 queryParams = listOf(

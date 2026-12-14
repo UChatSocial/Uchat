@@ -111,7 +111,7 @@ class ProfileRepository(
     fun observeMyProfile(userId: String): Flow<UserProfile?> =
         supabase.observeTable(
             tables = setOf("profiles"),
-            fallbackPollMs = 12_000L,
+            fallbackPollMs = 60_000L,
             initialCached = { cache?.getMyProfile(userId) }
         ) {
             val rows = supabase.restGet(
@@ -129,7 +129,7 @@ class ProfileRepository(
     fun observeDirectoryProfiles(includePrivate: Boolean): Flow<List<UserProfile>> =
         supabase.observeTable(
             tables = setOf("profiles"),
-            fallbackPollMs = 15_000L,
+            fallbackPollMs = 120_000L,
             initialCached = {
                 val uid = supabase.currentUserId()
                 if (uid != null) cache?.getDiscoverableProfiles(uid) else null
@@ -156,7 +156,7 @@ class ProfileRepository(
     fun observeProfilesByIds(userIds: List<String>): Flow<Map<String, UserProfile>> {
         val uniqueIds = userIds.filter { SAFE_ID_REGEX.matches(it) }.distinct().take(200)
         if (uniqueIds.isEmpty()) return flowOf(emptyMap())
-        return supabase.observeTable(setOf("profiles"), fallbackPollMs = 12_000L) {
+        return supabase.observeTable(setOf("profiles"), fallbackPollMs = 60_000L) {
             buildMap {
                 uniqueIds.chunked(50).forEach { batch ->
                     val rows = supabase.restGet(
@@ -480,7 +480,13 @@ class ProfileRepository(
                 put("last_seen", now)
                 put("updated_at", now)
             }
-            supabase.restPatch("profiles", listOf("id" to "eq.$uid"), updates)
+            supabase.restPatch(
+                table = "profiles",
+                queryParams = listOf("id" to "eq.$uid"),
+                body = updates,
+                returnRepresentation = false,
+                broadcast = false
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -492,7 +498,7 @@ class ProfileRepository(
     fun observeSettings(userId: String): Flow<UserSettings> =
         supabase.observeTable(
             tables = setOf("user_settings"),
-            fallbackPollMs = 20_000L,
+            fallbackPollMs = 120_000L,
             initialCached = { cache?.getSettings(userId) }
         ) {
             val rows = supabase.restGet(
@@ -532,7 +538,7 @@ class ProfileRepository(
     }
 
     fun observeContacts(userId: String): Flow<List<ContactEntry>> =
-        supabase.observeTable(setOf("contacts"), fallbackPollMs = 15_000L) {
+        supabase.observeTable(setOf("contacts"), fallbackPollMs = 90_000L) {
             val rows = supabase.restGet(
                 table = "contacts",
                 queryParams = listOf("owner_id" to "eq.$userId", "order" to "display_name.asc")
@@ -578,7 +584,7 @@ class ProfileRepository(
     }
 
     fun observeBlockedUsers(userId: String): Flow<List<BlockedUser>> =
-        supabase.observeTable(setOf("blocked_users"), fallbackPollMs = 15_000L) {
+        supabase.observeTable(setOf("blocked_users"), fallbackPollMs = 90_000L) {
             val rows = supabase.restGet(
                 table = "blocked_users",
                 queryParams = listOf("owner_id" to "eq.$userId", "order" to "created_at.desc")

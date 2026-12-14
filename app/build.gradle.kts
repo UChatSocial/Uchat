@@ -45,7 +45,7 @@ android {
 
     buildConfigField("int", "APP_BUILD_NUMBER", "$appBuildNumber")
     buildConfigField("String", "GITHUB_REPO", "\"$rawGithubRepo\"")
-    buildConfigField("boolean", "TESTER_ONLY_BUILD", "$testerOnlyBuild")
+    buildConfigField("boolean", "TESTER_ONLY_BUILD", "Boolean.parseBoolean(\"$testerOnlyBuild\")")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

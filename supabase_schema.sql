@@ -6144,6 +6144,444 @@ $cron_tester$;
 
 notify pgrst, 'reload schema';
 
+-- ============================================================================
+-- UChat v10.2: CRITICAL FIX for Exclusive Tester Immediate Device Locking
+-- Root Cause Fixed:
+--   In PostgreSQL PL/pgSQL, `v_tester IS NOT NULL` on a RECORD evaluates to
+--   FALSE whenever ANY column is NULL (like bound_device_hash on first login!),
+--   causing the entire tester device-lock block to be skipped!
+--   This patch replaces every `v_tester IS NOT NULL` check with `v_is_tester := FOUND`,
+--   drops all old uchat_signin overloads, enforces single-session per tester,
+--   and verifies device_id on uchat_validate_session too.
+-- ============================================================================
+
+-- 1. Drop ALL old uchat_signin overloads so no APK (old or new) can bypass device lock
+drop function if exists public.uchat_signin(text, text);
+drop function if exists public.uchat_signin(text, text, text, text, text, text, text, text);
+drop function if exists public.uchat_signin(text, text, text, text, text, text, text, text, boolean);
+
+create or replace function public.uchat_signin(
+  p_username text,
+  p_password text,
+  p_device_id text default '',
+  p_device_name text default 'Android Device',
+  p_ip_address text default '',
+  p_location text default '',
+  p_login_date text default '',
+  p_login_time text default '',
+  p_tester_only boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_username text := lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', '')));
+  v_password text := coalesce(p_password, '');
+  v_account record;
+  v_tester record;
+  v_is_tester boolean := false;
+  v_bound_hash text := '';
+  v_display_name text;
+  v_token text;
+  v_token_hash text;
+  v_now timestamptz := now();
+  v_ist timestamp := now() at time zone 'Asia/Kolkata';
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 120);
+  v_dev_hash text := '';
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_req_ip text := public.uchat_extract_request_ip();
+  v_ip text := left(coalesce(nullif(nullif(trim(coalesce(p_ip_address, '')), ''), 'Unavailable'), nullif(v_req_ip, ''), 'Unavailable'), 64);
+  v_loc text := left(coalesce(nullif(trim(coalesce(p_location, '')), ''), 'Unavailable'), 120);
+  v_date text := coalesce(nullif(trim(coalesce(p_login_date, '')), ''), to_char(v_ist, 'DD Mon YYYY'));
+  v_time text := coalesce(nullif(trim(coalesce(p_login_time, '')), ''), to_char(v_ist, 'HH12:MI AM'));
+  v_msg text;
+begin
+  perform public.uchat_purge_expired_tester_accounts();
+
+  if v_username = '' or v_password = '' then
+    raise exception 'Please enter both your @username and password.';
+  end if;
+
+  select user_id, username_lower, password_hash into v_account
+  from public.user_accounts where username_lower = v_username limit 1;
+
+  if not found or v_account.password_hash <> crypt(v_password, v_account.password_hash) then
+    raise exception 'Invalid @username or password.';
+  end if;
+
+  select * into v_tester
+  from public.tester_accounts
+  where user_id = v_account.user_id
+  for update;
+  v_is_tester := found;
+
+  -- Regular accounts cannot sign in on the Exclusive Tester APK
+  if coalesce(p_tester_only, false) and not v_is_tester then
+    raise exception 'This Exclusive Tester APK only allows admin-generated Test IDs. Regular accounts cannot sign in here.';
+  end if;
+
+  -- Strict Exclusive Tester enforcement (runs on EVERY Test ID login, main OR tester APK)
+  if v_is_tester then
+    if v_tester.expires_at <= v_now then
+      perform public.uchat_delete_tester_account_internal(v_account.user_id);
+      return jsonb_build_object(
+        'blocked', true,
+        'error', 'This test account has expired after 7 days and was automatically deleted.'
+      );
+    end if;
+
+    if v_tester.is_revoked then
+      raise exception 'This exclusive Test ID has been revoked by UChat Admin.';
+    end if;
+
+    if v_dev_id <> '' then
+      v_dev_hash := encode(digest(convert_to(v_dev_id, 'UTF8'), 'sha256'), 'hex');
+    end if;
+
+    v_bound_hash := coalesce(nullif(trim(v_tester.bound_device_hash), ''), '');
+
+    -- Block Test IDs from signing in on the main UChat app
+    if not coalesce(p_tester_only, false) then
+      if v_bound_hash <> '' and (v_dev_hash = '' or v_bound_hash <> v_dev_hash) then
+        update public.tester_accounts
+        set blocked_attempts = blocked_attempts + 1,
+            last_blocked_device = left(v_dev_name || ' (Main App)', 80),
+            last_blocked_at = v_now,
+            updated_at = v_now
+        where user_id = v_account.user_id;
+      end if;
+
+      return jsonb_build_object(
+        'blocked', true,
+        'error', 'Exclusive Test IDs cannot sign in on the main UChat app. Please use the Exclusive Tester APK on your registered device.'
+      );
+    end if;
+
+    if v_dev_id = '' then
+      raise exception 'Device verification is required to sign in with an exclusive Test ID.';
+    end if;
+
+    if v_bound_hash = '' then
+      -- FIRST LOGIN: Immediately and permanently lock this Test ID to this physical device
+      update public.tester_accounts
+      set bound_device_hash = v_dev_hash,
+          bound_device_name = v_dev_name,
+          bound_at = v_now,
+          login_count = login_count + 1,
+          last_login_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+    elsif v_bound_hash <> v_dev_hash then
+      -- DIFFERENT DEVICE: Block login and record blocked share attempt
+      update public.tester_accounts
+      set blocked_attempts = blocked_attempts + 1,
+          last_blocked_device = v_dev_name,
+          last_blocked_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+
+      return jsonb_build_object(
+        'blocked', true,
+        'error', 'This Test ID is already locked to another device and cannot be used on any other phone.'
+      );
+    else
+      -- SAME REGISTERED DEVICE: Allow re-login with admin credentials
+      update public.tester_accounts
+      set login_count = login_count + 1,
+          last_login_at = v_now,
+          updated_at = v_now
+      where user_id = v_account.user_id;
+    end if;
+
+    -- Guarantee at most ONE active session on the locked device for tester accounts
+    delete from public.user_sessions where user_id = v_account.user_id;
+  else
+    delete from public.user_sessions where user_id = v_account.user_id and expires_at <= v_now;
+  end if;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token_hash := encode(digest(convert_to(v_token, 'UTF8'), 'sha256'), 'hex');
+  insert into public.user_sessions (token_hash, user_id, device_name, device_type, platform, last_active_at, expires_at, created_at)
+  values (
+    v_token_hash,
+    v_account.user_id,
+    v_dev_name,
+    'mobile',
+    'Android',
+    v_now,
+    case when v_is_tester then least(v_now + interval '7 days', v_tester.expires_at) else v_now + interval '90 days' end,
+    v_now
+  );
+
+  if v_dev_id <> '' then
+    insert into public.user_device_logins (user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at)
+    values (v_account.user_id, v_dev_id, v_dev_name, v_ip, v_loc, v_now, v_now)
+    on conflict (user_id, device_id) do update
+      set device_name = excluded.device_name,
+          ip_address = excluded.ip_address,
+          location = excluded.location,
+          last_seen_at = v_now;
+  end if;
+
+  if v_account.user_id <> 'uchat_service_notification' then
+    v_msg := E'New Login Detected – UChat\n\nA new login to your UChat account was detected.\n\n'
+      || '📅 Date: ' || v_date || E'\n'
+      || '🕒 Time: ' || v_time || E'\n'
+      || '🌐 IP Address: ' || v_ip || E'\n'
+      || '📱 Device: ' || v_dev_name || E'\n'
+      || '📍 Location: ' || v_loc;
+    perform public.uchat_deliver_system_or_privileged_dm('uchat_service_notification', v_account.user_id, v_msg);
+  end if;
+
+  select display_name into v_display_name from public.profiles where id = v_account.user_id limit 1;
+
+  return jsonb_build_object(
+    'user_id', v_account.user_id,
+    'username', v_account.username_lower,
+    'display_name', coalesce(v_display_name, v_account.username_lower),
+    'session_token', v_token,
+    'login_alert_sent', true,
+    'is_tester', v_is_tester,
+    'tester_expires_at', case when v_is_tester then v_tester.expires_at else null end
+  );
+end;
+$$;
+
+grant execute on function public.uchat_signin(text, text, text, text, text, text, text, text, boolean) to anon, authenticated;
+
+-- 2. Fix uchat_validate_session (use FOUND instead of IS NOT NULL + enforce device lock on active sessions)
+drop function if exists public.uchat_validate_session();
+drop function if exists public.uchat_validate_session(text, text);
+create or replace function public.uchat_validate_session(
+  p_device_id text default '',
+  p_device_name text default 'Android Device'
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_tester record;
+  v_is_tester boolean := false;
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 120);
+  v_dev_name text := left(coalesce(nullif(trim(coalesce(p_device_name, '')), ''), 'Android Device'), 80);
+  v_dev_hash text := '';
+  v_bound_hash text := '';
+  v_now timestamptz := now();
+begin
+  if v_uid is null then
+    return null;
+  end if;
+
+  select user_id, is_revoked, expires_at, bound_device_hash into v_tester
+  from public.tester_accounts
+  where user_id = v_uid
+  for update;
+  v_is_tester := found;
+
+  if v_is_tester then
+    if v_tester.expires_at <= v_now then
+      perform public.uchat_delete_tester_account_internal(v_uid);
+      return null;
+    end if;
+    if v_tester.is_revoked then
+      delete from public.user_sessions where user_id = v_uid;
+      return null;
+    end if;
+
+    if v_dev_id <> '' then
+      v_dev_hash := encode(digest(convert_to(v_dev_id, 'UTF8'), 'sha256'), 'hex');
+      v_bound_hash := coalesce(nullif(trim(v_tester.bound_device_hash), ''), '');
+      if v_bound_hash = '' then
+        -- Self-heal any legacy active tester session by immediately locking it to this device
+        update public.tester_accounts
+        set bound_device_hash = v_dev_hash,
+            bound_device_name = v_dev_name,
+            bound_at = v_now,
+            updated_at = v_now
+        where user_id = v_uid;
+      elsif v_bound_hash <> v_dev_hash then
+        -- Reject any unauthorized device holding a copied/old session
+        delete from public.user_sessions where user_id = v_uid;
+        return null;
+      end if;
+    end if;
+  end if;
+
+  return v_uid;
+end;
+$$;
+
+grant execute on function public.uchat_validate_session(text, text) to anon, authenticated;
+
+-- 3. Fix uchat_get_tester_invite (use NOT FOUND instead of record IS NULL)
+create or replace function public.uchat_get_tester_invite(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_token text := lower(trim(coalesce(p_token, '')));
+  v_row record;
+  v_rel record;
+  v_has_rel boolean := false;
+  v_apk_url text;
+begin
+  if v_token !~ '^[a-f0-9]{16,64}$' then
+    return null;
+  end if;
+
+  perform public.uchat_purge_expired_tester_accounts();
+
+  select * into v_row from public.tester_accounts where invite_token = v_token limit 1;
+  if not found then
+    return null;
+  end if;
+
+  select * into v_rel from public.app_releases where id = 'tester' limit 1;
+  v_has_rel := found;
+  if not v_has_rel then
+    select * into v_rel from public.app_releases where id = 'latest' limit 1;
+    v_has_rel := found;
+  end if;
+
+  v_apk_url := coalesce(nullif(v_row.custom_apk_url, ''), case when v_has_rel then v_rel.download_url else null end, '');
+
+  return jsonb_build_object(
+    'username', v_row.username_lower,
+    'display_name', v_row.display_name,
+    'is_claimed', (coalesce(nullif(trim(v_row.bound_device_hash), ''), '') <> ''),
+    'bound_device_name', case when coalesce(nullif(trim(v_row.bound_device_hash), ''), '') <> '' then v_row.bound_device_name else '' end,
+    'bound_at', v_row.bound_at,
+    'is_revoked', v_row.is_revoked,
+    'download_count', v_row.download_count,
+    'apk_download_url', case when v_row.is_revoked then '' else v_apk_url end,
+    'apk_version', coalesce(case when v_has_rel then v_rel.version_name else null end, 'Exclusive Tester'),
+    'apk_file_name', coalesce(case when v_has_rel then v_rel.file_name else null end, 'uchat-exclusive-tester.apk'),
+    'apk_size_bytes', coalesce(case when v_has_rel then v_rel.file_size_bytes else null end, 0),
+    'created_at', v_row.created_at,
+    'expires_at', v_row.expires_at
+  );
+end;
+$$;
+
+grant execute on function public.uchat_get_tester_invite(text) to anon, authenticated;
+
+-- 4. Also fix is_device_bound check in uchat_admin_list_tester_accounts for empty strings
+create or replace function public.uchat_admin_list_tester_accounts()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_admin_uid text := public.uchat_uid();
+  v_default_apk text;
+begin
+  if v_admin_uid is null or not public.uchat_is_admin(v_admin_uid) then
+    raise exception 'Only UChat admins can view exclusive tester accounts.';
+  end if;
+
+  perform public.uchat_purge_expired_tester_accounts();
+
+  select coalesce(
+    (select download_url from public.app_releases where id = 'tester' limit 1),
+    (select download_url from public.app_releases where id = 'latest' limit 1),
+    ''
+  ) into v_default_apk;
+
+  return coalesce(
+    (
+      select jsonb_agg(
+        jsonb_build_object(
+          'user_id', t.user_id,
+          'username', t.username_lower,
+          'display_name', t.display_name,
+          'invite_token', t.invite_token,
+          'note', t.note,
+          'custom_apk_url', t.custom_apk_url,
+          'effective_apk_url', coalesce(nullif(t.custom_apk_url, ''), v_default_apk),
+          'is_device_bound', (coalesce(nullif(trim(t.bound_device_hash), ''), '') <> ''),
+          'bound_device_name', t.bound_device_name,
+          'bound_at', t.bound_at,
+          'download_count', t.download_count,
+          'last_downloaded_at', t.last_downloaded_at,
+          'login_count', t.login_count,
+          'last_login_at', t.last_login_at,
+          'blocked_attempts', t.blocked_attempts,
+          'last_blocked_device', t.last_blocked_device,
+          'last_blocked_at', t.last_blocked_at,
+          'is_revoked', t.is_revoked,
+          'created_at', t.created_at,
+          'expires_at', t.expires_at
+        )
+        order by t.created_at desc
+      )
+      from public.tester_accounts t
+    ),
+    '[]'::jsonb
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_list_tester_accounts() to anon, authenticated;
+
+-- Clear any stale pre-fix tester sessions so testers re-verify & bind immediately on next launch
+delete from public.user_sessions
+where user_id in (select user_id from public.tester_accounts where coalesce(nullif(trim(bound_device_hash), ''), '') = '');
+
+-- =============================================================================
+-- UCHAT v10.3: SUPABASE EGRESS REDUCTION (AUTO-SCRUB FINISHED CALL SDP BLOBS)
+-- Automatically clears large 20KB-40KB WebRTC sdp_offer / sdp_answer payloads
+-- once a call ends (while preserving '__UCHAT_CALL_BUSY__' for busy detection),
+-- and purges stale call_ice_candidates older than 1 hour.
+-- =============================================================================
+
+update public.calls
+set
+  sdp_offer = null,
+  sdp_answer = case
+    when sdp_answer = '__UCHAT_CALL_BUSY__' then sdp_answer
+    else null
+  end
+where status not in ('ringing', 'connecting', 'connected')
+  and (
+    sdp_offer is not null
+    or (sdp_answer is not null and sdp_answer <> '__UCHAT_CALL_BUSY__')
+  );
+
+delete from public.call_ice_candidates
+where created_at < now() - interval '1 hour';
+
+create or replace function public.uchat_scrub_finished_call_sdp()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.status not in ('ringing', 'connecting', 'connected') then
+    new.sdp_offer := null;
+    if new.sdp_answer is distinct from '__UCHAT_CALL_BUSY__' then
+      new.sdp_answer := null;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_scrub_finished_call_sdp on public.calls;
+create trigger trg_scrub_finished_call_sdp
+before insert or update on public.calls
+for each row
+execute function public.uchat_scrub_finished_call_sdp();
+
+notify pgrst, 'reload schema';
+
+
 
 
 

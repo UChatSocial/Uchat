@@ -277,7 +277,7 @@ class UChatViewModel(
                 }
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Eagerly,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = initialProfile
         )
 
@@ -304,7 +304,7 @@ class UChatViewModel(
                 }
         }.stateIn(
             viewModelScope,
-            SharingStarted.Eagerly,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             localCache?.getSettings(currentUserId) ?: UserSettings()
         )
 
@@ -335,7 +335,7 @@ class UChatViewModel(
 
     val conversationsState: StateFlow<UiState<List<Conversation>>> =
         _profileRetryTick.flatMapLatest { chatRepo.observeConversations(currentUserId) }
-            .toUiState("conversations", initial = initialConversations, started = SharingStarted.Eagerly)
+            .toUiState("conversations", initial = initialConversations, started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS))
 
     val blockedUsersState: StateFlow<List<BlockedUser>> =
         combine(
@@ -403,7 +403,7 @@ class UChatViewModel(
             if (optimistic.isEmpty()) remote else remote + optimistic
         }.stateIn(
             viewModelScope,
-            SharingStarted.Eagerly,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             localCache?.getChatPrefs(currentUserId) ?: emptyMap()
         )
 
@@ -460,13 +460,13 @@ class UChatViewModel(
 
     val channelsState: StateFlow<UiState<List<Channel>>> =
         _profileRetryTick.flatMapLatest { channelRepo.observePublicChannels() }
-            .toUiState("channels", initial = initialChannels, started = SharingStarted.Eagerly)
+            .toUiState("channels", initial = initialChannels, started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS))
 
     val followedChannelIdsState: StateFlow<Set<String>> =
         _profileRetryTick.flatMapLatest {
             channelRepo.observeFollowedChannels(currentUserId)
                 .catch { emit(emptySet()) }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
 
     val activeChannelPostsState: StateFlow<UiState<List<ChannelPost>>> =
         combine(_activeChannelId, _profileRetryTick) { chanId, _ -> chanId }
@@ -481,7 +481,7 @@ class UChatViewModel(
 
     val callsState: StateFlow<UiState<List<CallRecord>>> =
         _profileRetryTick.flatMapLatest { callRepo.observeCalls(currentUserId) }
-            .toUiState("calls", initial = initialCalls, started = SharingStarted.Eagerly)
+            .toUiState("calls", initial = initialCalls, started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS))
 
     init {
         viewModelScope.launch {

@@ -58,12 +58,21 @@ object ServiceNotificationManager {
             Settings.Secure.getString(appCtx.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull()?.trim().orEmpty()
 
-        // Use a salted SHA-256 hash of ANDROID_ID so the same phone keeps its identity across reinstalls,
-        // while any other phone installing a shared APK produces a different fingerprint.
+        // Combine ANDROID_ID with stable hardware identifiers inside a SHA-256 fingerprint so
+        // the same physical phone keeps its exact ID across logouts & reinstalls, while any
+        // other phone or emulator produces a completely different fingerprint.
         if (androidId.length >= 8 && !androidId.equals("9774d56d682e549c", ignoreCase = true)) {
+            val hwSeed = listOf(
+                "uchat_hw_v2",
+                androidId,
+                Build.MANUFACTURER.orEmpty().trim().lowercase(Locale.US),
+                Build.MODEL.orEmpty().trim().lowercase(Locale.US),
+                Build.HARDWARE.orEmpty().trim().lowercase(Locale.US),
+                Build.BOARD.orEmpty().trim().lowercase(Locale.US)
+            ).joinToString("|")
             val digest = runCatching {
                 val md = MessageDigest.getInstance("SHA-256")
-                val bytes = md.digest("uchat_hw_v1:$androidId".toByteArray(Charsets.UTF_8))
+                val bytes = md.digest(hwSeed.toByteArray(Charsets.UTF_8))
                 bytes.joinToString("") { "%02x".format(it) }
             }.getOrNull()
             if (!digest.isNullOrBlank()) {

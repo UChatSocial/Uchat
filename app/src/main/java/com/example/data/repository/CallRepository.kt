@@ -125,22 +125,49 @@ class CallRepository(
     fun observeCalls(userId: String): Flow<List<CallRecord>> =
         supabase.observeTable(
             tables = setOf("calls"),
-            fallbackPollMs = 1_500L,
+            fallbackPollMs = 20_000L,
             initialCached = { cache?.getCalls(userId) }
         ) {
-            val rows = supabase.restGet(
+            // 1. Lightweight call history (NO sdp_offer / sdp_answer blobs — ~100x smaller payload)
+            val historyRows = supabase.restGet(
                 table = "calls",
                 queryParams = listOf(
+                    "select" to "id,caller_id,caller_name,caller_username,callee_id,callee_name,callee_username,participant_uids,call_type,status,duration_sec,created_at,updated_at",
                     "participant_uids" to "cs.{\"$userId\"}",
                     "order" to "created_at.desc",
-                    "limit" to "50"
+                    "limit" to "35"
                 )
             )
-            List(rows.length()) { idx ->
-                decryptCallRecordIfActive(parseCall(rows.getJSONObject(idx)), userId)
-            }.also { list ->
-                cache?.putCalls(userId, list)
+            // 2. Fetch full SDP signaling ONLY for active (ringing/connecting/connected) or busy-signal calls
+            val activeRows = supabase.restGet(
+                table = "calls",
+                queryParams = listOf(
+                    "select" to "id,caller_id,caller_name,caller_username,callee_id,callee_name,callee_username,participant_uids,call_type,status,sdp_offer,sdp_answer,duration_sec,created_at,updated_at",
+                    "participant_uids" to "cs.{\"$userId\"}",
+                    "or" to "(status.in.(ringing,connecting,connected),sdp_answer.eq.${CallRecord.BUSY_SIGNAL_MARKER})",
+                    "order" to "created_at.desc",
+                    "limit" to "5"
+                )
+            )
+            val activeById = LinkedHashMap<String, CallRecord>()
+            for (i in 0 until activeRows.length()) {
+                val parsed = decryptCallRecordIfActive(parseCall(activeRows.getJSONObject(i)), userId)
+                if (parsed.id.isNotBlank()) activeById[parsed.id] = parsed
             }
+            val merged = LinkedHashMap<String, CallRecord>()
+            // Preserve active calls first with full SDP data
+            activeById.values.forEach { merged[it.id] = it }
+            for (i in 0 until historyRows.length()) {
+                val hist = parseCall(historyRows.getJSONObject(i))
+                if (hist.id.isNotBlank() && !merged.containsKey(hist.id)) {
+                    merged[hist.id] = hist
+                }
+            }
+            merged.values
+                .sortedByDescending { it.createdAt?.epochMillis ?: 0L }
+                .also { list ->
+                    cache?.putCalls(userId, list)
+                }
         }
 
     fun observeIceCandidates(callId: String, userId: String): Flow<List<IceCandidateRecord>> = channelFlow {
@@ -175,7 +202,7 @@ class CallRepository(
         }
 
         // Durable path: replay & sync persisted E2EE call_ice_candidates rows for late-joining peers
-        val dbFlow = supabase.observeTable(setOf("call_ice_candidates"), fallbackPollMs = 1_500L) {
+        val dbFlow = supabase.observeTable(setOf("call_ice_candidates"), fallbackPollMs = 4_000L) {
             val rows = supabase.restGet(
                 table = "call_ice_candidates",
                 queryParams = listOf(
@@ -382,9 +409,14 @@ class CallRepository(
             val body = JSONObject().apply {
                 put("status", status)
                 put("duration_sec", durationSec.coerceIn(0L, 86400L))
+                // Immediately purge large WebRTC SDP blobs once a call terminates to save DB/egress
+                put("sdp_offer", JSONObject.NULL)
+                if (status != "busy") {
+                    put("sdp_answer", JSONObject.NULL)
+                }
                 put("updated_at", nowIso())
             }
-            supabase.restPatch("calls", listOf("id" to "eq.$callId"), body)
+            supabase.restPatch("calls", listOf("id" to "eq.$callId"), body, returnRepresentation = false)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -448,12 +480,15 @@ class CallRepository(
             val body = JSONObject().apply {
                 put("status", "missed")
                 put("duration_sec", 0L)
+                put("sdp_offer", JSONObject.NULL)
+                put("sdp_answer", JSONObject.NULL)
                 put("updated_at", nowIso())
             }
             supabase.restPatch(
                 table = "calls",
                 queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
-                body = body
+                body = body,
+                returnRepresentation = false
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

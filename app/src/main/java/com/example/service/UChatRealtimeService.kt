@@ -351,11 +351,15 @@ class UChatRealtimeService : Service() {
                 }.onFailure { e ->
                     Log.w(SVC_TAG, "Realtime sync poll issue: ${e.message}")
                 }
-                val fastPoll = UChatAppVisibility.isForeground ||
-                    activeNotifiedCallIds.isNotEmpty() ||
+                val activeCallNow = activeNotifiedCallIds.isNotEmpty() ||
                     ongoingCallState != null ||
                     UChatAppVisibility.activeCallId != null
-                delay(if (fastPoll) 1_500L else 2_500L)
+                val nextDelayMs = when {
+                    activeCallNow -> 2_500L
+                    !supabase.isRealtimeConnected -> if (UChatAppVisibility.isForeground) 5_000L else 10_000L
+                    else -> if (UChatAppVisibility.isForeground) 25_000L else 35_000L
+                }
+                delay(nextDelayMs)
             }
         }
     }
@@ -420,8 +424,11 @@ class UChatRealtimeService : Service() {
                     body = JSONObject().apply {
                         put("status", "missed")
                         put("duration_sec", 0L)
+                        put("sdp_offer", JSONObject.NULL)
+                        put("sdp_answer", JSONObject.NULL)
                         put("updated_at", now)
-                    }
+                    },
+                    returnRepresentation = false
                 )
                 supabase.notifyLocalChange("calls")
             }
@@ -433,6 +440,7 @@ class UChatRealtimeService : Service() {
         val rows = supabase.restGet(
             table = "calls",
             queryParams = listOf(
+                "select" to "id,caller_id,caller_name,caller_username,callee_id,call_type,status,created_at",
                 "callee_id" to "eq.$myUid",
                 "status" to "eq.ringing",
                 "order" to "created_at.desc",
@@ -568,13 +576,14 @@ class UChatRealtimeService : Service() {
 
     private suspend fun refreshConversationMetadataIfNeeded(myUid: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastMetaRefreshMs < 20_000L && convMetaCache.isNotEmpty()) return
+        if (!force && now - lastMetaRefreshMs < 300_000L && convMetaCache.isNotEmpty()) return
         lastMetaRefreshMs = now
 
         runCatching {
             val convRows = supabase.restGet(
                 table = "conversations",
                 queryParams = listOf(
+                    "select" to "id,kind,title,member_uids,member_names",
                     "member_uids" to "cs.{\"$myUid\"}",
                     "order" to "last_message_at.desc",
                     "limit" to "60"
@@ -609,7 +618,10 @@ class UChatRealtimeService : Service() {
         runCatching {
             val prefRows = supabase.restGet(
                 table = "chat_prefs",
-                queryParams = listOf("owner_id" to "eq.$myUid")
+                queryParams = listOf(
+                    "select" to "conversation_id,muted",
+                    "owner_id" to "eq.$myUid"
+                )
             )
             mutedConvIds.clear()
             for (i in 0 until prefRows.length()) {

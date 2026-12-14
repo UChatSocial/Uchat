@@ -1303,9 +1303,15 @@
       try {
         const msg = JSON.parse(evt.data);
         if (msg.event === "broadcast" || msg.event === "postgres_changes") {
-          pullPhoneHistorySync();
+          const tbl = msg.payload?.data?.table || msg.payload?.payload?.table || "";
+          if (tbl && !["messages", "conversations", "chat_prefs", "history_sync_batches"].includes(tbl)) {
+            return;
+          }
+          if (tbl === "history_sync_batches" || !tbl) pullPhoneHistorySync();
           refreshConversations();
-          if (activeConversationId) refreshMessages(activeConversationId);
+          if (activeConversationId && (tbl === "messages" || !tbl)) {
+            refreshMessages(activeConversationId);
+          }
         }
       } catch (_) {}
     };
@@ -1322,7 +1328,7 @@
     }, 25000);
 
     fallbackPollTimer = setInterval(async () => {
-      if (!activeSession) return;
+      if (!activeSession || document.hidden) return;
       try {
         const uid = await rpc("uchat_validate_session", {}, true);
         if (!uid) {
@@ -1333,7 +1339,7 @@
         refreshConversations();
         if (activeConversationId) refreshMessages(activeConversationId);
       } catch (_) {}
-    }, 8000);
+    }, 30000);
   }
 
   function handleSessionRevoked() {
@@ -1480,6 +1486,8 @@
     }
   }
 
+  let lastProfileBatchFetchMs = 0;
+
   async function refreshProfilesForConversations() {
     if (!activeSession) return;
     const idSet = new Set();
@@ -1491,8 +1499,14 @@
         });
       }
     });
-    const ids = Array.from(idSet).slice(0, 200);
+    const allIds = Array.from(idSet).slice(0, 200);
+    if (!allIds.length) return;
+    const now = Date.now();
+    const missingIds = allIds.filter((id) => !profilesById.has(id));
+    // Only re-fetch all profiles at most once per 90s; otherwise fetch only newly seen member IDs
+    const ids = (now - lastProfileBatchFetchMs >= 90000) ? allIds : missingIds;
     if (!ids.length) return;
+    if (ids.length === allIds.length) lastProfileBatchFetchMs = now;
     try {
       for (let i = 0; i < ids.length; i += 40) {
         const batch = ids.slice(i, i + 40);
@@ -1552,7 +1566,7 @@
       const [prefRows, recentIncoming] = await Promise.all([
         rest(`chat_prefs?owner_id=eq.${encodeURIComponent(uid)}`).catch(() => []),
         rest(
-          `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,read_by,deleted,created_at&member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&sender_id=neq.${encodeURIComponent(uid)}&deleted=eq.false&order=created_at.desc&limit=200`
+          `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,read_by,deleted,created_at&member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&sender_id=neq.${encodeURIComponent(uid)}&read_by=${encodeURIComponent(`not.cs.{"${uid}"}`)}&deleted=eq.false&order=created_at.desc&limit=50`
         ).catch(() => [])
       ]);
 

@@ -896,7 +896,7 @@ private fun AuthenticatedUChatApp(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 viewModel.setPresenceOnline(true)
-                delay(45_000L)
+                delay(75_000L)
             }
         }
     }
