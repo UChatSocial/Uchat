@@ -13,7 +13,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,7 +26,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -98,17 +98,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -126,10 +127,12 @@ import com.example.media.RealtimeIceBundle
 import com.example.media.WebRtcCallEngine
 import com.example.media.WebRtcCallState
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.GlassmorphismCallControlContainer
 import com.example.ui.components.IncomingVoiceBlurredBackground
 import com.example.ui.components.IncomingVoiceCallerHeader
-import com.example.ui.components.IncomingVoiceGlassBackButton
 import com.example.ui.components.IncomingVoiceSwipeGlassDock
+import com.example.ui.components.LiquidGlassCallOptionButton
+import com.example.ui.components.LiquidGlassStatusPill
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WebRtcVideoRenderer
 import com.example.ui.components.formatDurationSec
@@ -494,7 +497,8 @@ private fun CallHistoryRow(
     val extended = LocalUChatColors.current
     val isVideo = call.callType.equals("video", ignoreCase = true)
     val outgoing = call.outgoing(myUid)
-    val missed = !outgoing && (call.status == "missed" || call.status == "rejected" || call.status == "cancelled")
+    val isBusy = call.isBusySignal()
+    val missed = !outgoing && (call.status == "missed" || call.status == "rejected" || call.status == "cancelled" || isBusy)
     val directionIcon = when {
         missed -> Icons.AutoMirrored.Filled.CallMissed
         outgoing -> Icons.AutoMirrored.Filled.CallMade
@@ -552,7 +556,8 @@ private fun CallHistoryRow(
                 Icon(directionIcon, contentDescription = null, tint = statusTint, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 val typePrefix = if (isVideo) "Video • " else ""
-                val durLabel = if (call.durationSec > 0L) " • ${formatDurationSec(call.durationSec)}" else " • ${call.status}"
+                val statusLabel = if (isBusy) "Busy" else call.status
+                val durLabel = if (call.durationSec > 0L) " • ${formatDurationSec(call.durationSec)}" else " • $statusLabel"
                 Text(
                     text = "$typePrefix${formatTimestampShort(call.createdAt)}$durLabel",
                     style = MaterialTheme.typography.bodySmall,
@@ -594,6 +599,8 @@ fun ActiveCallOverlay(
     candidatesFlow: Flow<List<IceCandidateRecord>>,
     loadRealtimeIceBundle: suspend () -> RealtimeIceBundle = { CloudflareRealtimeClient.peekCachedOrFallback() },
     autoAcceptIncoming: Boolean = false,
+    isPeerBusy: Boolean = false,
+    onDismissBusy: () -> Unit = {},
     minimized: Boolean = false,
     onMinimize: () -> Unit = {},
     onCallStatusSnapshot: (elapsedSec: Long, isConnected: Boolean, isIncomingRinging: Boolean) -> Unit = { _, _, _ -> },
@@ -607,8 +614,18 @@ fun ActiveCallOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val isOutgoing = call.outgoing(myUid)
     val isVideo = call.callType.equals("video", ignoreCase = true)
+
+    // Dismiss any active chat keyboard / text focus immediately so background inputs stay sealed
+    LaunchedEffect(call.id, minimized) {
+        if (!minimized) {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+        }
+    }
 
     var micMuted by remember(call.id) { mutableStateOf(false) }
     var speakerOn by remember(call.id) { mutableStateOf(isVideo) }
@@ -706,10 +723,10 @@ fun ActiveCallOverlay(
         requestMissingCallPermissions()
     }
 
-    val isIncomingRinging = call.status == "ringing" && !isOutgoing && !calleeAccepted
+    val isIncomingRinging = !isPeerBusy && call.status == "ringing" && !isOutgoing && !calleeAccepted
 
     // Enter voice-communication audio mode once when call becomes outgoing or accepted
-    LaunchedEffect(call.id, isIncomingRinging) {
+    LaunchedEffect(call.id, isIncomingRinging, isPeerBusy) {
         if (!isIncomingRinging) {
             CallAudioController.prepareVoiceCallAudio(context, latestSpeakerOn)
         }
@@ -723,13 +740,13 @@ fun ActiveCallOverlay(
     }
 
     // Hardware proximity sensor: turn screen off when held near ear in voice earpiece mode
-    val useProximitySensor = !isIncomingRinging && !isVideo && !speakerOn
+    val useProximitySensor = !isIncomingRinging && !isPeerBusy && !isVideo && !speakerOn
     LaunchedEffect(call.id, useProximitySensor) {
         CallAudioController.setProximityScreenOffEnabled(context, useProximitySensor)
     }
 
     // Keep screen awake during active video calls or speakerphone calls
-    val keepScreenOn = !minimized && (isVideo || speakerOn)
+    val keepScreenOn = !minimized && (isVideo || speakerOn || isPeerBusy)
     DisposableEffect(call.id, keepScreenOn) {
         val window = context.findActivity()?.window
         if (keepScreenOn) {
@@ -743,8 +760,10 @@ fun ActiveCallOverlay(
     }
 
     // Start WebRTC engine immediately for video calls (even while incoming is ringing) so the
-    // camera preview opens instantly with zero delay. For voice-only calls, start once outgoing or accepted.
-    val shouldStartWebRtc = if (isVideo) {
+    // camera preview opens instantly with zero delay. Release immediately if peer is busy.
+    val shouldStartWebRtc = if (isPeerBusy) {
+        false
+    } else if (isVideo) {
         hasCameraPermission || (permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted))
     } else {
         permissionsChecked && hasAudioPermission && (isOutgoing || calleeAccepted)
@@ -805,11 +824,11 @@ fun ActiveCallOverlay(
         }
     }
     val allCandidates by candidatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val isLiveConnected = call.status == "connected" || rtcState.isConnected
+    val isLiveConnected = !isPeerBusy && (call.status == "connected" || rtcState.isConnected)
 
     // Standard call ringing timeout (45s): automatically disconnect unanswered calls
-    LaunchedEffect(call.id, call.status, calleeAccepted, isLiveConnected) {
-        val isStillRinging = call.status == "ringing" && !isLiveConnected && (isOutgoing || !calleeAccepted)
+    LaunchedEffect(call.id, call.status, calleeAccepted, isLiveConnected, isPeerBusy) {
+        val isStillRinging = !isPeerBusy && call.status == "ringing" && !isLiveConnected && (isOutgoing || !calleeAccepted)
         if (isStillRinging) {
             val createdMs = call.createdAt?.epochMillis
             val serverAgeMs = if (createdMs != null) System.currentTimeMillis() - createdMs else 0L
@@ -897,8 +916,24 @@ fun ActiveCallOverlay(
         }
     }
 
+    val latestOnDismissBusy by rememberUpdatedState(onDismissBusy)
+
+    // Busy-on-another-call tone (2-second dual-tone busy beep, then cleanly close call screen)
+    LaunchedEffect(call.id, isPeerBusy, soundEnabled) {
+        if (isPeerBusy) {
+            CallAudioController.stopAllTones()
+            if (soundEnabled) {
+                CallAudioController.playBusyTone(context, call.id, scope, latestSpeakerOn)
+            }
+            delay(2_250L)
+            CallAudioController.resetAudioRouting(context)
+            latestOnDismissBusy()
+        }
+    }
+
     // Ringtone / Ringback lifecycle (continuous PCM AudioTrack ringback for outgoing, resilient looped ringtone for incoming)
-    LaunchedEffect(call.id, call.status, calleeAccepted, soundEnabled) {
+    LaunchedEffect(call.id, call.status, calleeAccepted, soundEnabled, isPeerBusy) {
+        if (isPeerBusy) return@LaunchedEffect
         if (call.status == "ringing" && !(!isOutgoing && calleeAccepted) && soundEnabled) {
             if (isOutgoing) {
                 CallAudioController.startOutgoingRingback(context, call.id, scope, latestSpeakerOn)
@@ -944,16 +979,21 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Pressing Back during a running call minimizes it to the green top call timer bar (like WhatsApp)
+    // Consume system Back while full-screen call UI is active (no accidental minimize / background leak)
     BackHandler(enabled = !minimized) {
-        onMinimize()
+        if (isPeerBusy) {
+            CallAudioController.resetAudioRouting(context)
+            onDismissBusy()
+        }
     }
 
     // When minimized, keep all WebRTC engine/audio/timer effects alive while hiding full-screen UI
     if (minimized) return
 
     val activeIceNotice = iceNotice
+    val busyPeerLabel = peerDisplayName.trim().ifBlank { call.peerUsername(myUid).ifBlank { "User" } }
     val staticStatusLabel = when {
+        isPeerBusy -> "$busyPeerLabel Busy in Another Call"
         !hasAudioPermission && permissionsChecked -> "Microphone permission required"
         activeIceNotice != null -> activeIceNotice
         call.status == "ringing" && isOutgoing -> "Ringing..."
@@ -984,73 +1024,62 @@ fun ActiveCallOverlay(
 
     val isIncomingVoiceCall = isIncomingRinging && !isVideo
     var incomingSwipeBias by remember(call.id) { mutableFloatStateOf(0f) }
-    var incomingCompletingAccept by remember(call.id) { mutableStateOf(false) }
-    var incomingDismissingDecline by remember(call.id) { mutableStateOf(false) }
-    LaunchedEffect(isIncomingVoiceCall) {
-        if (!isIncomingVoiceCall) {
-            incomingCompletingAccept = false
-        }
-    }
-    val stageOverlayAlpha by animateFloatAsState(
-        targetValue = when {
-            incomingDismissingDecline -> 0f
-            incomingCompletingAccept -> 0.72f
-            else -> 1f
-        },
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "incoming_voice_stage_alpha"
-    )
-    val stageOverlayScale by animateFloatAsState(
-        targetValue = when {
-            incomingDismissingDecline -> 0.96f
-            incomingCompletingAccept -> 0.965f
-            else -> 1f
-        },
-        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-        label = "incoming_voice_stage_scale"
-    )
 
-    val remoteVideoTrack = if (isVideo) rtcState.remoteVideoTrack else null
-    val localVideoTrack = if (isVideo && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
-    val showRemoteFullScreen = isVideo && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
-    val showLocalFullScreenPreview = isVideo && !showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
-    val showLocalPiP = isVideo && showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
+    val remoteVideoTrack = if (isVideo && !isPeerBusy) rtcState.remoteVideoTrack else null
+    val localVideoTrack = if (isVideo && !isPeerBusy && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
+    val showRemoteFullScreen = isVideo && !isPeerBusy && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
+    val showLocalFullScreenPreview = isVideo && !isPeerBusy && !showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
+    val showLocalPiP = isVideo && !isPeerBusy && showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
+    val useBlurredVoiceBackdrop = !isVideo || (!showRemoteFullScreen && !showLocalFullScreenPreview)
 
+    // Always 100% opaque full-screen root (zero alpha/scale shrink on answer so Chat UI NEVER flashes)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .scale(stageOverlayScale)
-            .alpha(stageOverlayAlpha)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
-                )
-            )
-            .clickable(
-                enabled = showRemoteFullScreen,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                controlsVisible = !controlsVisible
-            }
+            .background(Color(0xFF0A0D14))
             .testTag("active_call_overlay")
     ) {
-        // 0. Full-bleed blurred caller profile picture backdrop for incoming voice calls with smooth accept crossfade
-        AnimatedVisibility(
-            visible = isIncomingVoiceCall,
-            enter = fadeIn(tween(240)),
-            exit = fadeOut(tween(420, easing = FastOutSlowInEasing)),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        // 0. Airtight full-screen touch shield below call controls so NO tap/scroll/focus can leak to Chat UI underneath
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(showRemoteFullScreen) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val startPos = down.position
+                        var movedPastSlop = false
+                        val touchSlop = viewConfiguration.touchSlop
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            var anyPressed = false
+                            for (change in event.changes) {
+                                if ((change.position - startPos).getDistance() > touchSlop) {
+                                    movedPastSlop = true
+                                }
+                                change.consume()
+                                if (change.pressed) anyPressed = true
+                            }
+                            if (!anyPressed) break
+                        }
+                        if (!movedPastSlop && showRemoteFullScreen) {
+                            controlsVisible = !controlsVisible
+                        }
+                    }
+                }
+        )
+
+        // 1. Continuous heavily blurred profile backdrop for ALL voice calls (incoming, outgoing, connecting, connected, busy)
+        if (useBlurredVoiceBackdrop) {
             IncomingVoiceBlurredBackground(
                 peerDisplayName = peerDisplayName,
                 peerAvatarBase64 = peerAvatarBase64,
-                swipeAmbientBias = incomingSwipeBias,
+                swipeAmbientBias = if (isIncomingVoiceCall) incomingSwipeBias else 0f,
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // 1. Full-screen remote video (when connected) or instant full-screen local camera preview (outgoing & incoming ringing)
+        // 2. Full-screen remote video (when connected) or instant full-screen local camera preview (outgoing & incoming ringing)
         if (showRemoteFullScreen && rtcEngine != null && remoteVideoTrack != null) {
             WebRtcVideoRenderer(
                 videoTrack = remoteVideoTrack,
@@ -1063,14 +1092,13 @@ fun ActiveCallOverlay(
             if (!rtcState.remoteFirstFrameReady) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF071D13), Color(0xFF030705), Color(0xFF06130C))
-                            )
-                        )
+                    modifier = Modifier.fillMaxSize()
                 ) {
+                    IncomingVoiceBlurredBackground(
+                        peerDisplayName = peerDisplayName,
+                        peerAvatarBase64 = peerAvatarBase64,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         UserAvatar(
                             name = peerDisplayName,
@@ -1081,7 +1109,7 @@ fun ActiveCallOverlay(
                         Text(
                             text = "Connecting video...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.78f)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
@@ -1102,28 +1130,28 @@ fun ActiveCallOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(220.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
                         )
                     )
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(240.dp)
+                    .height(250.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
                         )
                     )
             )
         }
 
-        // 2. Floating Picture-in-Picture local camera preview (tap to switch front/back camera)
+        // 3. Floating Picture-in-Picture local camera preview (tap to switch front/back camera)
         if (showLocalPiP && rtcEngine != null && localVideoTrack != null) {
             Box(
                 modifier = Modifier
@@ -1134,7 +1162,7 @@ fun ActiveCallOverlay(
                     .height(158.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0xFF101316))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
                     .clickable { rtcEngine.switchCamera() }
                     .testTag("call_local_pip_preview")
             ) {
@@ -1149,52 +1177,13 @@ fun ActiveCallOverlay(
             }
         }
 
-        // 3. Top-left Minimize / Back button so users can collapse the running call into the green top bar
-        AnimatedVisibility(
-            visible = !showRemoteFullScreen || controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(
-                    start = if (isIncomingVoiceCall) 20.dp else 16.dp,
-                    top = if (isIncomingVoiceCall) 16.dp else 12.dp
-                )
-        ) {
-            if (isIncomingVoiceCall) {
-                IncomingVoiceGlassBackButton(onClick = onMinimize)
-            } else {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.46f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .clickable(onClick = onMinimize)
-                        .testTag("call_minimize_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Minimize call",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 4. Caller / Peer header identity & live status pill
+        // 4. Caller / Peer header identity & live glass status pill
         val headerTopPadding by animateDpAsState(
             targetValue = when {
-                isIncomingVoiceCall -> 74.dp
                 showRemoteFullScreen -> 18.dp
-                else -> 72.dp
+                else -> 58.dp
             },
-            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
             label = "call_header_top_padding"
         )
         AnimatedVisibility(
@@ -1206,45 +1195,97 @@ fun ActiveCallOverlay(
                 .statusBarsPadding()
                 .padding(
                     top = headerTopPadding,
-                    start = if (showRemoteFullScreen) 72.dp else 24.dp,
-                    end = if (showLocalPiP) 136.dp else 24.dp
+                    start = if (showRemoteFullScreen) 24.dp else 20.dp,
+                    end = if (showLocalPiP) 136.dp else 20.dp
                 )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AnimatedContent(
-                    targetState = isIncomingVoiceCall,
-                    transitionSpec = {
-                        (fadeIn(tween(320, delayMillis = 60)) + scaleIn(tween(340, delayMillis = 60), initialScale = 0.94f)) togetherWith
-                            (fadeOut(tween(220)) + scaleOut(tween(240), targetScale = 1.03f))
-                    },
-                    label = "call_header_mode_transition"
-                ) { incomingVoiceHeader ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (incomingVoiceHeader) {
-                            IncomingVoiceCallerHeader(
-                                peerDisplayName = peerDisplayName,
-                                peerUsername = call.peerUsername(myUid),
-                                peerAvatarBase64 = peerAvatarBase64,
-                                callVerification = callVerification,
-                                onShowEncryptionDialog = { showEncryptionDialog = true }
-                            )
+                val routePrefix = if (isLiveConnected) {
+                    if (speakerOn) "Speaker • " else "Earpiece • "
+                } else ""
+                val transportSuffix = when {
+                    isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
+                    isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
+                    else -> ""
+                }
+
+                if (!isVideo || isPeerBusy) {
+                    val voiceEyebrow = when {
+                        isPeerBusy -> "LINE BUSY"
+                        isIncomingVoiceCall -> "INCOMING CALL"
+                        call.status == "ringing" && isOutgoing -> "CALLING..."
+                        isLiveConnected -> "VOICE CALL"
+                        else -> "CONNECTING..."
+                    }
+                    val voiceEyebrowColor = if (isPeerBusy) {
+                        Color(0xFFFFB4AB)
+                    } else {
+                        Color.White.copy(alpha = 0.90f)
+                    }
+                    val showVoicePulses = !isPeerBusy && (isIncomingVoiceCall || (call.status == "ringing" && isOutgoing))
+
+                    IncomingVoiceCallerHeader(
+                        peerDisplayName = peerDisplayName,
+                        peerUsername = call.peerUsername(myUid),
+                        peerAvatarBase64 = peerAvatarBase64,
+                        callVerification = callVerification,
+                        onShowEncryptionDialog = { showEncryptionDialog = true },
+                        eyebrowText = voiceEyebrow,
+                        eyebrowColor = voiceEyebrowColor,
+                        showPulseRings = showVoicePulses,
+                        statusContent = if (isIncomingVoiceCall) {
+                            null
                         } else {
+                            {
+                                LiquidGlassStatusPill(
+                                    dotColor = when {
+                                        isPeerBusy -> Color(0xFFFF5252)
+                                        isLiveConnected -> Color(0xFF25D366)
+                                        else -> Color(0xFF60A5FA)
+                                    },
+                                    isAlert = isPeerBusy,
+                                    modifier = Modifier.testTag(if (isPeerBusy) "call_peer_busy_pill" else "call_status_pill")
+                                ) {
+                                    if (isPeerBusy) {
+                                        Text(
+                                            text = "$busyPeerLabel Busy in Another Call",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2
+                                        )
+                                    } else {
+                                        CallStatusPillText(
+                                            isLiveConnected = isLiveConnected,
+                                            elapsedSecFlow = elapsedSecFlow,
+                                            staticStatusLabel = staticStatusLabel,
+                                            routePrefix = routePrefix,
+                                            transportSuffix = transportSuffix
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    // Video call header (compact when remote video is full-screen)
                     if (!showRemoteFullScreen) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(116.dp)
+                                .size(118.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                                .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.62f), CircleShape)
                         ) {
                             UserAvatar(
                                 name = peerDisplayName,
                                 avatarBase64 = peerAvatarBase64,
-                                size = 96.dp
+                                size = 104.dp
                             )
                         }
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
                     Text(
                         text = peerDisplayName,
@@ -1259,54 +1300,32 @@ fun ActiveCallOverlay(
                         Text(
                             text = "@${call.peerUsername(myUid)}",
                             style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
                     Spacer(Modifier.height(if (showRemoteFullScreen) 6.dp else 14.dp))
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                    LiquidGlassStatusPill(
+                        dotColor = if (isLiveConnected) Color(0xFF25D366) else Color(0xFF60A5FA),
+                        isAlert = false,
+                        modifier = Modifier.testTag("call_status_pill")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isLiveConnected) Color(0xFF25D366) else MaterialTheme.colorScheme.primary
-                                    )
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            val routePrefix = if (isLiveConnected) {
-                                if (speakerOn) "Speaker • " else "Earpiece • "
-                            } else ""
-                            val transportSuffix = when {
-                                isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
-                                isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
-                                else -> ""
-                            }
-                            CallStatusPillText(
-                                isLiveConnected = isLiveConnected,
-                                elapsedSecFlow = elapsedSecFlow,
-                                staticStatusLabel = staticStatusLabel,
-                                routePrefix = routePrefix,
-                                transportSuffix = transportSuffix
-                            )
-                        }
+                        CallStatusPillText(
+                            isLiveConnected = isLiveConnected,
+                            elapsedSecFlow = elapsedSecFlow,
+                            staticStatusLabel = staticStatusLabel,
+                            routePrefix = routePrefix,
+                            transportSuffix = transportSuffix
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
                     Surface(
-                        color = Color.Black.copy(alpha = 0.48f),
+                        color = Color.Black.copy(alpha = 0.42f),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .border(
                                 1.dp,
-                                Color(0xFF25D366).copy(alpha = if (callVerification.isVerifiedReady) 0.45f else 0.24f),
+                                Color.White.copy(alpha = if (callVerification.isVerifiedReady) 0.48f else 0.30f),
                                 RoundedCornerShape(50)
                             )
                             .clickable { showEncryptionDialog = true }
@@ -1334,11 +1353,9 @@ fun ActiveCallOverlay(
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                        }
-                        }
                     }
                 }
-                if (!hasAudioPermission && permissionsChecked) {
+                if (!isPeerBusy && !hasAudioPermission && permissionsChecked) {
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = { requestMissingCallPermissions() },
@@ -1346,7 +1363,7 @@ fun ActiveCallOverlay(
                     ) {
                         Text("Allow Microphone")
                     }
-                } else if (isVideo && !hasCameraPermission && permissionsChecked) {
+                } else if (!isPeerBusy && isVideo && !hasCameraPermission && permissionsChecked) {
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = { requestMissingCallPermissions() },
@@ -1355,7 +1372,7 @@ fun ActiveCallOverlay(
                         Text("Allow Camera")
                     }
                 }
-                if (isVideo && rtcState.cameraError != null && hasCameraPermission) {
+                if (!isPeerBusy && isVideo && rtcState.cameraError != null && hasCameraPermission) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(
                         onClick = { rtcEngine?.retryCamera() },
@@ -1368,7 +1385,7 @@ fun ActiveCallOverlay(
                         )
                     }
                 }
-                if (rtcState.errorMessage != null) {
+                if (!isPeerBusy && rtcState.errorMessage != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = rtcState.errorMessage ?: "",
@@ -1380,11 +1397,11 @@ fun ActiveCallOverlay(
             }
         }
 
-        // 5. Bottom Floating Call Controls Dock (animated liquid-glass swipe pill -> live call dock)
+        // 5. Bottom Floating Call Controls Dock (incoming swipe pill -> glassmorphism liquid-glass controls dock)
         AnimatedVisibility(
             visible = isIncomingVoiceCall,
-            enter = fadeIn(tween(260)) + slideInVertically(tween(300)) { it / 3 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(260)) { it / 2 },
+            enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 3 },
+            exit = fadeOut(tween(200)) + slideOutVertically(tween(220)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeNavigationBarsPadding()
@@ -1397,13 +1414,8 @@ fun ActiveCallOverlay(
             ) {
                 IncomingVoiceSwipeGlassDock(
                     onSwipeAmbientBiasChanged = { bias -> incomingSwipeBias = bias },
-                    onCommitTransitionStarted = { accepted ->
+                    onCommitTransitionStarted = {
                         CallAudioController.stopAllTones()
-                        if (accepted) {
-                            incomingCompletingAccept = true
-                        } else {
-                            incomingDismissingDecline = true
-                        }
                     },
                     onAccept = {
                         CallAudioController.stopAllTones()
@@ -1419,70 +1431,86 @@ fun ActiveCallOverlay(
         }
 
         AnimatedVisibility(
-            visible = !isIncomingVoiceCall && (!showRemoteFullScreen || controlsVisible || isIncomingRinging),
-            enter = fadeIn(tween(280, delayMillis = 90)) + slideInVertically(tween(320, delayMillis = 90)) { it / 3 },
-            exit = fadeOut(tween(200)),
+            visible = !isIncomingVoiceCall && (!showRemoteFullScreen || controlsVisible || isIncomingRinging || isPeerBusy),
+            enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 3 },
+            exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .safeNavigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 20.dp)
+                .padding(horizontal = 20.dp, vertical = 22.dp)
                 .fillMaxWidth()
         ) {
-                Surface(
-                    color = Color(0xFF121417).copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(32.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
-                ) {
-                    if (isIncomingRinging) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 22.dp, horizontal = 40.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CallCircleButton(
-                                icon = Icons.Filled.CallEnd,
-                                label = "Decline",
-                                bg = Color(0xFFFF453A),
-                                onClick = {
-                                    CallAudioController.stopAllTones()
-                                    onReject()
-                                },
-                                testTag = "call_reject_button"
-                            )
-                            CallCircleButton(
-                                icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                                label = "Accept",
-                                bg = Color(0xFF25D366),
-                                iconTint = Color.Black,
-                                onClick = {
-                                    CallAudioController.stopAllTones()
-                                    requestMissingCallPermissions()
-                                    calleeAccepted = true
-                                },
-                                testTag = "call_accept_button"
-                            )
-                        }
-                    } else {
+            GlassmorphismCallControlContainer(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isPeerBusy) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp, horizontal = 24.dp)
+                    ) {
+                        LiquidGlassCallOptionButton(
+                            icon = Icons.Filled.CallEnd,
+                            label = "Close",
+                            destructive = true,
+                            buttonSizeDp = 64,
+                            onClick = {
+                                CallAudioController.resetAudioRouting(context)
+                                onDismissBusy()
+                            },
+                            testTag = "call_busy_close_button"
+                        )
+                    }
+                } else if (isIncomingRinging) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 22.dp, horizontal = 40.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LiquidGlassCallOptionButton(
+                            icon = Icons.Filled.CallEnd,
+                            label = "Decline",
+                            destructive = true,
+                            buttonSizeDp = 64,
+                            onClick = {
+                                CallAudioController.stopAllTones()
+                                onReject()
+                            },
+                            testTag = "call_reject_button"
+                        )
+                        LiquidGlassCallOptionButton(
+                            icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                            label = "Accept",
+                            active = true,
+                            activeAccent = Color(0xFF22C55E),
+                            buttonSizeDp = 64,
+                            onClick = {
+                                CallAudioController.stopAllTones()
+                                requestMissingCallPermissions()
+                                calleeAccepted = true
+                            },
+                            testTag = "call_accept_button"
+                        )
+                    }
+                } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 18.dp, horizontal = 14.dp),
+                            .padding(vertical = 20.dp, horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            CallCircleButton(
+                            LiquidGlassCallOptionButton(
                                 icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                                 label = if (micMuted) "Unmute" else "Mute",
-                                bg = if (micMuted) Color.White else Color.White.copy(alpha = 0.16f),
-                                iconTint = if (micMuted) Color.Black else Color.White,
-                                buttonSizeDp = if (isVideo) 54 else 58,
+                                active = micMuted,
+                                buttonSizeDp = if (isVideo) 56 else 62,
                                 onClick = {
                                     micMuted = !micMuted
                                     rtcEngine?.setMicMuted(micMuted)
@@ -1491,12 +1519,11 @@ fun ActiveCallOverlay(
                                 testTag = "call_mute_button"
                             )
                             if (isVideo) {
-                                CallCircleButton(
+                                LiquidGlassCallOptionButton(
                                     icon = if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
                                     label = if (cameraOn) "Video" else "Cam Off",
-                                    bg = if (!cameraOn) Color.White else Color.White.copy(alpha = 0.16f),
-                                    iconTint = if (!cameraOn) Color.Black else Color.White,
-                                    buttonSizeDp = 54,
+                                    active = !cameraOn,
+                                    buttonSizeDp = 56,
                                     onClick = {
                                         if (!hasCameraPermission) {
                                             requestMissingCallPermissions()
@@ -1507,12 +1534,11 @@ fun ActiveCallOverlay(
                                     },
                                     testTag = "call_camera_toggle_button"
                                 )
-                                CallCircleButton(
+                                LiquidGlassCallOptionButton(
                                     icon = Icons.Filled.Cameraswitch,
                                     label = "Flip",
-                                    bg = Color.White.copy(alpha = 0.16f),
-                                    iconTint = Color.White,
-                                    buttonSizeDp = 54,
+                                    active = false,
+                                    buttonSizeDp = 56,
                                     onClick = {
                                         if (hasCameraPermission && cameraOn) {
                                             rtcEngine?.switchCamera()
@@ -1521,12 +1547,12 @@ fun ActiveCallOverlay(
                                     testTag = "call_flip_camera_button"
                                 )
                             }
-                            CallCircleButton(
+                            LiquidGlassCallOptionButton(
                                 icon = if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
                                 label = if (speakerOn) "Speaker" else "Earpiece",
-                                bg = if (speakerOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-                                iconTint = if (speakerOn) Color.Black else Color.White,
-                                buttonSizeDp = if (isVideo) 54 else 58,
+                                active = speakerOn,
+                                activeAccent = Color(0xFF22C55E),
+                                buttonSizeDp = if (isVideo) 56 else 62,
                                 onClick = {
                                     speakerOn = !speakerOn
                                 },
@@ -1534,10 +1560,10 @@ fun ActiveCallOverlay(
                             )
                         }
                         Spacer(Modifier.height(18.dp))
-                        CallCircleButton(
+                        LiquidGlassCallOptionButton(
                             icon = Icons.Filled.CallEnd,
                             label = if (call.status == "ringing" && isOutgoing) "Cancel" else "End Call",
-                            bg = Color(0xFFFF453A),
+                            destructive = true,
                             buttonSizeDp = 64,
                             onClick = {
                                 rtcEngine?.release()
@@ -1689,41 +1715,3 @@ private fun CallStatusPillText(
     )
 }
 
-@Composable
-private fun CallCircleButton(
-    icon: ImageVector,
-    label: String,
-    bg: Color,
-    iconTint: Color = Color.White,
-    buttonSizeDp: Int = 58,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(
-            color = bg,
-            shape = CircleShape,
-            modifier = Modifier
-                .size(buttonSizeDp.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .testTag(testTag)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    icon,
-                    contentDescription = label,
-                    tint = iconTint,
-                    modifier = Modifier.size((buttonSizeDp * 0.45f).dp)
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.9f),
-            maxLines = 1
-        )
-    }
-}

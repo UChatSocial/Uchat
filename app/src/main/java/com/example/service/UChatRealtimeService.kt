@@ -458,6 +458,45 @@ class UChatRealtimeService : Service() {
                 continue
             }
 
+            // If user is already busy in ANOTHER active call, immediately signal busy to the second caller
+            val currentBusyCallId = ongoingCallState?.callId ?: UChatAppVisibility.activeCallId
+            if (!currentBusyCallId.isNullOrBlank() && currentBusyCallId != callId) {
+                clearRingTracking(callId)
+                NotificationHelper.cancelCallNotification(applicationContext, callId)
+                serviceScope.launch {
+                    runCatching {
+                        val now = nowIso(System.currentTimeMillis())
+                        val busyBody = JSONObject().apply {
+                            put("status", "busy")
+                            put("sdp_answer", CallRecord.BUSY_SIGNAL_MARKER)
+                            put("duration_sec", 0L)
+                            put("updated_at", now)
+                        }
+                        try {
+                            supabase.restPatch(
+                                table = "calls",
+                                queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                                body = busyBody
+                            )
+                        } catch (_: Exception) {
+                            val fallbackBody = JSONObject().apply {
+                                put("status", "rejected")
+                                put("sdp_answer", CallRecord.BUSY_SIGNAL_MARKER)
+                                put("duration_sec", 0L)
+                                put("updated_at", now)
+                            }
+                            supabase.restPatch(
+                                table = "calls",
+                                queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                                body = fallbackBody
+                            )
+                        }
+                        supabase.notifyLocalChange("calls")
+                    }
+                }
+                continue
+            }
+
             ringStartedAtElapsedMs.putIfAbsent(callId, elapsedNowMs)
             val localRingAgeMs = elapsedNowMs - (ringStartedAtElapsedMs[callId] ?: elapsedNowMs)
             val serverAgeMs = nowMs - createdMs

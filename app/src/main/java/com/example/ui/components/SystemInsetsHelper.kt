@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.Gravity
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.foundation.layout.WindowInsets
@@ -63,24 +66,44 @@ private fun rememberActivityRootInsetsPx(): Triple<Int, Int, Int> {
     var imeBottomPx by remember(decorView) { mutableIntStateOf(0) }
 
     fun readLatest() {
-        val root = decorView?.let { ViewCompat.getRootWindowInsets(it) } ?: return
-        val statusAndCutout = root.getInsets(
-            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
-        )
-        val statusIgnoringVis = root.getInsetsIgnoringVisibility(
-            WindowInsetsCompat.Type.statusBars()
-        )
-        val nav = root.getInsets(
-            WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
-        )
-        val navIgnoringVis = root.getInsetsIgnoringVisibility(
-            WindowInsetsCompat.Type.navigationBars()
-        )
-        val ime = root.getInsets(WindowInsetsCompat.Type.ime())
+        val root = decorView?.let { ViewCompat.getRootWindowInsets(it) }
+        if (root != null) {
+            val statusAndCutout = root.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val statusIgnoringVis = root.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.statusBars()
+            )
+            val nav = root.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.tappableElement() or
+                    WindowInsetsCompat.Type.mandatorySystemGestures()
+            )
+            val navIgnoringVis = root.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.navigationBars() or
+                    WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.tappableElement()
+            )
+            val ime = root.getInsets(WindowInsetsCompat.Type.ime())
 
-        topPx = maxOf(statusAndCutout.top, statusIgnoringVis.top)
-        navBottomPx = maxOf(nav.bottom, navIgnoringVis.bottom)
-        imeBottomPx = ime.bottom
+            topPx = maxOf(statusAndCutout.top, statusIgnoringVis.top)
+            navBottomPx = maxOf(nav.bottom, navIgnoringVis.bottom)
+            imeBottomPx = ime.bottom
+        }
+        // OEM safety fallback: if WindowInsets reported 0px for bottom nav on a device with software nav bar
+        if (navBottomPx == 0 && context != null) {
+            val hasHwMenu = ViewConfiguration.get(context).hasPermanentMenuKey()
+            if (!hasHwMenu) {
+                val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+                if (resId > 0) {
+                    val dimenPx = context.resources.getDimensionPixelSize(resId)
+                    if (dimenPx > 0) {
+                        navBottomPx = dimenPx
+                    }
+                }
+            }
+        }
     }
 
     // Read immediately on composition so the very first frame is already safely padded
@@ -174,6 +197,24 @@ fun ConfigureEdgeToEdgeDialogWindow(
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         if (dialogWindow != null) {
             WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+            dialogWindow.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            dialogWindow.setGravity(Gravity.FILL)
+            dialogWindow.addFlags(
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+            )
+            if (dimAmount <= 0f) {
+                dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                dialogWindow.attributes = dialogWindow.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dialogWindow.attributes = dialogWindow.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
             dialogWindow.setLayout(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT

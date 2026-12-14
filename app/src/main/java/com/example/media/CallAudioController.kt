@@ -220,6 +220,113 @@ object CallAudioController {
         }
     }
 
+    /**
+     * Plays a clear 2-second telephony busy tone (480 Hz + 620 Hz, 4 pulses of 250ms ON / 250ms OFF)
+     * when the callee is busy in another call.
+     */
+    fun playBusyTone(
+        context: Context,
+        callId: String,
+        scope: CoroutineScope,
+        speakerOn: Boolean = lastDesiredSpeakerOn
+    ) {
+        val toneKey = "busy_$callId"
+        if (activeCallIdForTone == toneKey && ringbackJob?.isActive == true) return
+        stopAllTones()
+        activeCallIdForTone = toneKey
+        prepareVoiceCallAudio(context, speakerOn)
+        ringbackJob = scope.launch(Dispatchers.IO) {
+            val sampleRate = RINGBACK_SAMPLE_RATE
+            val chunkSamples = sampleRate / 20 // 50ms chunks
+            val pulseOnMs = 250
+            val pulseOffMs = 250
+            val pulseCount = 4 // 4 * (250 + 250) = 2000ms (2 seconds)
+            val toneSamples = (sampleRate * pulseOnMs) / 1000
+            val silenceSamples = (sampleRate * pulseOffMs) / 1000
+            val fadeSamples = (sampleRate * 15) / 1000
+
+            val tonePcm = ShortArray(toneSamples)
+            for (i in 0 until toneSamples) {
+                val env = when {
+                    i < fadeSamples -> i.toDouble() / fadeSamples
+                    i > toneSamples - fadeSamples -> (toneSamples - i).toDouble() / fadeSamples
+                    else -> 1.0
+                }
+                val t = i.toDouble() / sampleRate
+                val mixed = 0.5 * (sin(2.0 * PI * 480.0 * t) + sin(2.0 * PI * 620.0 * t))
+                tonePcm[i] = (mixed * env * 0.42 * Short.MAX_VALUE).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+            val silenceChunk = ShortArray(chunkSamples)
+
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(chunkSamples * 2)
+
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    currentCommunicationDevice?.let { dev ->
+                        runCatching { track.preferredDevice = dev }
+                    }
+                }
+                activeRingbackTrack = track
+                track.play()
+
+                for (pulse in 0 until pulseCount) {
+                    if (activeCallIdForTone != toneKey) break
+                    var offset = 0
+                    while (offset < tonePcm.size && activeCallIdForTone == toneKey) {
+                        val count = minOf(chunkSamples, tonePcm.size - offset)
+                        val written = track.write(tonePcm, offset, count)
+                        if (written < 0) break
+                        offset += count
+                    }
+                    var silentWritten = 0
+                    while (silentWritten < silenceSamples && activeCallIdForTone == toneKey) {
+                        val count = minOf(chunkSamples, silenceSamples - silentWritten)
+                        val written = track.write(silenceChunk, 0, count)
+                        if (written < 0) break
+                        silentWritten += count
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(CALL_AUDIO_TAG, "Busy tone stopped: ${e.message}")
+            } finally {
+                if (activeRingbackTrack === track) activeRingbackTrack = null
+                runCatching {
+                    track?.pause()
+                    track?.flush()
+                    track?.stop()
+                    track?.release()
+                }
+                if (activeCallIdForTone == toneKey) {
+                    activeCallIdForTone = null
+                }
+            }
+        }
+    }
+
     private suspend fun playSynthesizedRingCadence(
         callId: String,
         usage: Int,

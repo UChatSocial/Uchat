@@ -394,6 +394,8 @@ data class CallRecord(
 
     fun activeCall(): Boolean = status == "ringing" || status == "connecting" || status == "connected"
 
+    fun isBusySignal(): Boolean = status == "busy" || sdpAnswer == BUSY_SIGNAL_MARKER
+
     fun isStaleRinging(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (status != "ringing") return false
         val createdMs = createdAt?.epochMillis ?: return false
@@ -406,6 +408,8 @@ data class CallRecord(
         const val RING_TIMEOUT_MS = 45_000L
         /** Ignore ancient leftover ringing rows from crashed sessions (> 5 minutes old). */
         const val STALE_RINGING_CUTOFF_MS = 300_000L
+        /** Marker stored in sdp_answer when callee auto-declines because they are busy in another call. */
+        const val BUSY_SIGNAL_MARKER = "__UCHAT_CALL_BUSY__"
     }
 }
 

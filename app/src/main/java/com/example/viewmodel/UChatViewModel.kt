@@ -1832,6 +1832,11 @@ class UChatViewModel(
             showStatus("You blocked this user. Unblock them before calling.")
             return
         }
+        val currentCalls = (callsState.value as? UiState.Success)?.data ?: emptyList()
+        if (currentCalls.any { it.activeCall() && !it.isStaleRinging() }) {
+            showStatus("You are already in another call")
+            return
+        }
         val normalizedType = if (callType.equals("video", ignoreCase = true)) "video" else "audio"
         viewModelScope.launch {
             launch { runCatching { callRepo.getRealtimeIceBundle() } }
@@ -1879,6 +1884,12 @@ class UChatViewModel(
     fun finishCall(callId: String, status: String, durationSec: Long) {
         viewModelScope.launch {
             callRepo.finishCall(callId, status, durationSec)
+        }
+    }
+
+    fun markCallBusy(callId: String) {
+        viewModelScope.launch {
+            callRepo.markCallBusy(callId)
         }
     }
 

@@ -27,6 +27,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -91,6 +94,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -114,6 +118,7 @@ import com.example.data.UChatDeepLinks
 import com.example.data.cache.LocalChatCache
 import com.example.data.local.LocalMediaStore
 import com.example.data.local.UChatDatabase
+import com.example.data.model.CallRecord
 import com.example.data.model.MainTab
 import com.example.data.model.UiState
 import com.example.data.repository.AdminRepository
@@ -903,9 +908,92 @@ private fun AuthenticatedUChatApp(
         }
     }
 
-    // Real-time incoming call notification trigger, active call minimization & green ongoing-call notification
+    // Real-time incoming call notification trigger, active call pinning, busy auto-reply & ongoing-call notification
     val allCalls = (callsState as? UiState.Success)?.data ?: emptyList()
-    val activeCall = remember(allCalls) { allCalls.firstOrNull { it.activeCall() && !it.isStaleRinging() } }
+    val activeCalls = remember(allCalls) { allCalls.filter { it.activeCall() && !it.isStaleRinging() } }
+    var pinnedActiveCallId by remember { mutableStateOf<String?>(null) }
+    var busyOverlayCall by remember { mutableStateOf<CallRecord?>(null) }
+    var lastTrackedOutgoingCallId by remember { mutableStateOf<String?>(null) }
+    val autoBusyRepliedIds = remember { mutableSetOf<String>() }
+    val shownBusyOverlayIds = remember { mutableSetOf<String>() }
+
+    // Keep the user's primary active call pinned so a newer incoming call can NEVER hijack an ongoing call
+    val activeCall = remember(activeCalls, pinnedActiveCallId) {
+        val pinned = pinnedActiveCallId?.let { id -> activeCalls.firstOrNull { it.id == id } }
+        pinned
+            ?: activeCalls.firstOrNull { it.status == "connected" || it.status == "connecting" }
+            ?: activeCalls.lastOrNull()
+    }
+
+    LaunchedEffect(activeCall?.id) {
+        pinnedActiveCallId = activeCall?.id
+        if (activeCall != null) {
+            busyOverlayCall = null
+            if (activeCall.outgoing(currentUserId)) {
+                lastTrackedOutgoingCallId = activeCall.id
+            }
+        }
+    }
+
+    // Automatically reply BUSY to any secondary incoming call while already in a call
+    LaunchedEffect(activeCall?.id, activeCalls) {
+        val primary = activeCall ?: return@LaunchedEffect
+        activeCalls
+            .filter { other ->
+                other.id != primary.id &&
+                    !other.outgoing(currentUserId) &&
+                    other.status == "ringing" &&
+                    other.id !in autoBusyRepliedIds
+            }
+            .forEach { secondary ->
+                autoBusyRepliedIds.add(secondary.id)
+                NotificationHelper.cancelCallNotification(context, secondary.id)
+                viewModel.markCallBusy(secondary.id)
+            }
+    }
+
+    // Detect when our outgoing call receives a BUSY response from a peer who is on another call
+    LaunchedEffect(allCalls, activeCall?.id, lastTrackedOutgoingCallId) {
+        val trackedId = lastTrackedOutgoingCallId
+        if (activeCall == null) {
+            val trackedFinished = trackedId?.let { id -> allCalls.firstOrNull { it.id == id } }
+            val recentInstantBusy = if (trackedFinished == null) {
+                val nowMs = System.currentTimeMillis()
+                allCalls.firstOrNull { c ->
+                    c.outgoing(currentUserId) &&
+                        c.isBusySignal() &&
+                        c.id !in shownBusyOverlayIds &&
+                        ((c.createdAt?.epochMillis?.let { nowMs - it in 0L..12_000L }) == true)
+                }
+            } else {
+                null
+            }
+            val busyTarget = when {
+                trackedFinished != null && trackedFinished.isBusySignal() && trackedFinished.id !in shownBusyOverlayIds -> trackedFinished
+                recentInstantBusy != null -> recentInstantBusy
+                else -> null
+            }
+            if (busyTarget != null) {
+                shownBusyOverlayIds.add(busyTarget.id)
+                busyOverlayCall = busyTarget
+                lastTrackedOutgoingCallId = null
+            } else if (trackedFinished != null && !trackedFinished.activeCall()) {
+                lastTrackedOutgoingCallId = null
+            }
+        }
+    }
+
+    // Safety cap on pendingAutoAcceptCallId when resuming from a notification if the call already ended
+    LaunchedEffect(pendingAutoAcceptCallId, activeCall?.id) {
+        if (pendingAutoAcceptCallId != null && activeCall == null) {
+            delay(4_000L)
+            pendingAutoAcceptCallId = null
+        }
+    }
+
+    val displayedCall = activeCall ?: busyOverlayCall
+    val isDisplayedCallPeerBusy = activeCall == null && busyOverlayCall != null
+
     var lastNotifiedCallId by remember { mutableStateOf<String?>(null) }
     var isCallMinimized by remember(activeCall?.id) { mutableStateOf(false) }
     val ongoingCallElapsedSecFlow = remember(activeCall?.id) { MutableStateFlow(0L) }
@@ -932,8 +1020,8 @@ private fun AuthenticatedUChatApp(
             putAll(presenceByUid)
         }
     }
-    val liveCallPeerName = activeCall?.peerName(currentUserId, liveCallProfiles).orEmpty()
-    val liveCallPeerProfile = activeCall?.let { liveCallProfiles[it.peerUid(currentUserId)] }
+    val liveCallPeerName = displayedCall?.peerName(currentUserId, liveCallProfiles).orEmpty()
+    val liveCallPeerProfile = displayedCall?.let { liveCallProfiles[it.peerUid(currentUserId)] }
     val liveCallPeerAvatar = liveCallPeerProfile?.takeIf { it.showProfilePhoto }?.avatarBase64
 
     LaunchedEffect(activeCall?.id, activeCall?.status, ongoingCallConnected, ongoingCallConnectedAtMs, ongoingCallIncomingRinging, liveCallPeerName) {
@@ -942,7 +1030,6 @@ private fun AuthenticatedUChatApp(
             lastNotifiedCallId?.let { NotificationHelper.cancelCallNotification(context, it) }
             NotificationHelper.cancelOngoingCallNotification(context)
             lastNotifiedCallId = null
-            pendingAutoAcceptCallId = null
         } else {
             if (activeCall.status != "ringing") {
                 NotificationHelper.cancelCallNotification(context, activeCall.id)
@@ -1057,7 +1144,8 @@ private fun AuthenticatedUChatApp(
                         val activeLockFlowOverlay by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
                         val showMinimizedGreenBar = activeCall != null && isCallMinimized
                         val isAlwaysDarkOverlay = adminOverlayStage == 1 ||
-                            (activeCall != null && !isCallMinimized) ||
+                            (displayedCall != null && !isCallMinimized) ||
+                            (pendingAutoAcceptCallId != null && activeCall == null) ||
                             showMinimizedGreenBar ||
                             activeLockFlowOverlay != null ||
                             showProfileQrOverlay
@@ -1503,13 +1591,13 @@ private fun AuthenticatedUChatApp(
             }
         }
 
-        // Real-time Incoming / Outgoing / Connected WebRTC Call Overlay (renders immediately even on cold start!)
-        if (activeCall != null) {
-            val candidatesFlow = remember(activeCall.id) {
-                viewModel.observeCallCandidates(activeCall.id)
+        // Real-time Incoming / Outgoing / Connected / Busy WebRTC Call Overlay (renders immediately even on cold start!)
+        if (displayedCall != null) {
+            val candidatesFlow = remember(displayedCall.id) {
+                viewModel.observeCallCandidates(displayedCall.id)
             }
             ActiveCallOverlay(
-                call = activeCall,
+                call = displayedCall,
                 myUid = currentUserId,
                 peerDisplayName = liveCallPeerName,
                 peerAvatarBase64 = liveCallPeerAvatar,
@@ -1518,8 +1606,10 @@ private fun AuthenticatedUChatApp(
                 soundEnabled = settings.soundEnabled,
                 candidatesFlow = candidatesFlow,
                 loadRealtimeIceBundle = { viewModel.loadRealtimeIceBundle() },
-                autoAcceptIncoming = pendingAutoAcceptCallId == activeCall.id,
-                minimized = isCallMinimized,
+                autoAcceptIncoming = !isDisplayedCallPeerBusy && pendingAutoAcceptCallId == displayedCall.id,
+                isPeerBusy = isDisplayedCallPeerBusy,
+                onDismissBusy = { busyOverlayCall = null },
+                minimized = !isDisplayedCallPeerBusy && isCallMinimized,
                 onMinimize = { isCallMinimized = true },
                 onCallStatusSnapshot = { sec, connected, incomingRinging ->
                     ongoingCallElapsedSecFlow.value = sec
@@ -1527,39 +1617,69 @@ private fun AuthenticatedUChatApp(
                     if (ongoingCallIncomingRinging != incomingRinging) ongoingCallIncomingRinging = incomingRinging
                 },
                 onPublishOffer = { offerSdp ->
-                    viewModel.publishSdpOffer(activeCall, offerSdp)
+                    viewModel.publishSdpOffer(displayedCall, offerSdp)
                 },
                 onAcceptWithAnswer = { answerSdp ->
-                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                    viewModel.acceptCall(activeCall, answerSdp)
+                    NotificationHelper.cancelCallNotification(context, displayedCall.id)
+                    viewModel.acceptCall(displayedCall, answerSdp)
                 },
                 onMarkConnected = {
-                    NotificationHelper.cancelCallNotification(context, activeCall.id)
-                    viewModel.markCallConnected(activeCall.id)
+                    NotificationHelper.cancelCallNotification(context, displayedCall.id)
+                    viewModel.markCallConnected(displayedCall.id)
                 },
                 onSendIceCandidate = { sdp, sdpMid, sdpMLineIndex ->
-                    viewModel.sendIceCandidate(activeCall, sdp, sdpMid, sdpMLineIndex)
+                    viewModel.sendIceCandidate(displayedCall, sdp, sdpMid, sdpMLineIndex)
                 },
                 onReject = {
-                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelCallNotification(context, displayedCall.id)
                     NotificationHelper.cancelOngoingCallNotification(context)
-                    viewModel.finishCall(activeCall.id, "rejected", 0L)
+                    viewModel.finishCall(displayedCall.id, "rejected", 0L)
                 },
                 onRingTimeout = {
-                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelCallNotification(context, displayedCall.id)
                     NotificationHelper.cancelOngoingCallNotification(context)
                     viewModel.timeoutUnansweredCall(
-                        callId = activeCall.id,
-                        isOutgoing = activeCall.outgoing(currentUserId)
+                        callId = displayedCall.id,
+                        isOutgoing = displayedCall.outgoing(currentUserId)
                     )
                 },
                 onEnd = { dur ->
-                    NotificationHelper.cancelCallNotification(context, activeCall.id)
+                    NotificationHelper.cancelCallNotification(context, displayedCall.id)
                     NotificationHelper.cancelOngoingCallNotification(context)
-                    val terminal = if (activeCall.status == "ringing") "cancelled" else "ended"
-                    viewModel.finishCall(activeCall.id, terminal, dur)
+                    val terminal = if (displayedCall.status == "ringing") "cancelled" else "ended"
+                    viewModel.finishCall(displayedCall.id, terminal, dur)
                 }
             )
+        } else if (pendingAutoAcceptCallId != null) {
+            // Opaque connecting veil when answering from a notification while call state hydrates (prevents Chat UI flash)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0D14))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false).consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                        }
+                    }
+                    .testTag("call_connecting_veil")
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Connecting call...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
         // Thin Green -> Blue -> Violet status-bar top loading line while app update is in progress

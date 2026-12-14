@@ -94,6 +94,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -107,6 +108,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.UserProfile
 import com.example.data.security.E2eeCryptoManager
 import com.example.media.MediaUtils
@@ -143,9 +145,86 @@ private val FallbackBlurPalettes = listOf(
 )
 
 /**
- * Full-bleed heavily blurred caller profile photo backdrop matching `.ambient-bg`, `.ambient-tint`,
- * and `.completion-flash` (blur 36dp, saturate 1.15, scale 1.20, 16% neutral dark tint, plus
- * expanding radial emerald/crimson glass aura on drag & accept/decline completion).
+ * Creates a silky, heavily blurred low-resolution bokeh backdrop bitmap on every Android version
+ * (including Android 8–11 where Compose `Modifier.blur` is a no-op). Downscaling to 56px +
+ * 3-pass separable box blur runs in ~2ms and stretches smoothly with zero harsh edges.
+ */
+private fun createHeavyBlurredBackdrop(sourceBase64: String?): ImageBitmap? {
+    if (sourceBase64.isNullOrBlank()) return null
+    return try {
+        val raw = sourceBase64.substringAfter("base64,", sourceBase64).trim()
+        val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDim / (sample * 2) >= 72) sample *= 2
+        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            ?: return null
+        val targetW = 48
+        val targetH = ((decoded.height.toFloat() / decoded.width.coerceAtLeast(1)) * targetW)
+            .roundToInt().coerceIn(36, 72)
+        val small = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        if (small !== decoded) decoded.recycle()
+
+        val w = small.width
+        val h = small.height
+        val pix = IntArray(w * h)
+        small.getPixels(pix, 0, w, 0, 0, w, h)
+        val tmp = IntArray(w * h)
+        val radius = 5
+        val div = radius * 2 + 1
+
+        // 3 separable horizontal + vertical box-blur passes ≈ true Gaussian heavy bokeh blur
+        repeat(3) {
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    for (k in -radius..radius) {
+                        val nx = (x + k).coerceIn(0, w - 1)
+                        val c = pix[row + nx]
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                    }
+                    tmp[row + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                }
+            }
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    for (k in -radius..radius) {
+                        val ny = (y + k).coerceIn(0, h - 1)
+                        val c = tmp[ny * w + x]
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                    }
+                    pix[y * w + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                }
+            }
+        }
+        small.setPixels(pix, 0, w, 0, 0, w, h)
+        small.asImageBitmap()
+    } catch (_: Exception) {
+        MediaUtils.decodeBase64ToImageBitmap(sourceBase64)
+    }
+}
+
+/**
+ * Full-bleed ultra-blurred caller/callee profile photo backdrop used for both incoming and
+ * outgoing/active voice calls, paired with a balanced dark atmospheric legibility vignette so
+ * white typography and glass controls stay effortlessly readable over any bright or dark avatar.
  */
 @Composable
 fun IncomingVoiceBlurredBackground(
@@ -154,20 +233,32 @@ fun IncomingVoiceBlurredBackground(
     swipeAmbientBias: Float = 0f,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val isServiceMarker = peerAvatarBase64 == UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER ||
         peerAvatarBase64 == "__uchat_service_logo__"
     val isRemoteUrl = remember(peerAvatarBase64, isServiceMarker) {
         !isServiceMarker && !peerAvatarBase64.isNullOrBlank() &&
             (peerAvatarBase64.startsWith("https://") || peerAvatarBase64.startsWith("http://"))
     }
-    val bitmap = remember(peerAvatarBase64, isRemoteUrl, isServiceMarker) {
-        if (isRemoteUrl || isServiceMarker) null else MediaUtils.decodeBase64ToImageBitmap(peerAvatarBase64)
+    val blurredBitmap = remember(peerAvatarBase64, isRemoteUrl, isServiceMarker) {
+        if (isRemoteUrl || isServiceMarker) null else createHeavyBlurredBackdrop(peerAvatarBase64)
+    }
+    val remoteBlurRequest = remember(context, peerAvatarBase64, isRemoteUrl) {
+        if (isRemoteUrl && !peerAvatarBase64.isNullOrBlank()) {
+            ImageRequest.Builder(context)
+                .data(peerAvatarBase64)
+                .size(56, 56)
+                .crossfade(false)
+                .build()
+        } else {
+            null
+        }
     }
     val fallbackColors = remember(peerDisplayName) {
         FallbackBlurPalettes[abs(peerDisplayName.hashCode()) % FallbackBlurPalettes.size]
     }
     val saturateFilter = remember {
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.15f) })
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.18f) })
     }
     val smoothBias by animateFloatAsState(
         targetValue = swipeAmbientBias.coerceIn(-1f, 1f),
@@ -178,7 +269,7 @@ fun IncomingVoiceBlurredBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF1C1F26))
+            .background(Color(0xFF0E121A))
     ) {
         // Fallback atmospheric gradient when avatar is not present
         Box(
@@ -187,35 +278,63 @@ fun IncomingVoiceBlurredBackground(
                 .background(Brush.verticalGradient(fallbackColors))
         )
 
-        if (isRemoteUrl && !peerAvatarBase64.isNullOrBlank()) {
+        if (remoteBlurRequest != null) {
             AsyncImage(
-                model = peerAvatarBase64,
+                model = remoteBlurRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = saturateFilter,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.2f)
-                    .blur(36.dp)
+                    .scale(1.28f)
+                    .blur(64.dp)
             )
-        } else if (bitmap != null) {
+        } else if (blurredBitmap != null) {
             Image(
-                bitmap = bitmap,
+                bitmap = blurredBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = saturateFilter,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.2f)
-                    .blur(36.dp)
+                    .scale(1.28f)
+                    .blur(56.dp)
             )
         }
 
-        // Subtle balanced translucent dark tint preserving natural photo colors (rgba(0,0,0,0.16))
+        // Balanced dark atmospheric legibility scrim so white text & glass pills pop crisply
+        // over even pure-white or bright-pastel profile photos while preserving lush ambient color
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.16f))
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color(0xFF060910).copy(alpha = 0.50f),
+                            0.36f to Color(0xFF070B12).copy(alpha = 0.38f),
+                            0.68f to Color(0xFF070B12).copy(alpha = 0.44f),
+                            1.00f to Color(0xFF05080E).copy(alpha = 0.62f)
+                        )
+                    )
+                )
+        )
+
+        // Subtle radial center-top readability cushion behind caller name & status labels
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF05080F).copy(alpha = 0.24f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.36f),
+                            radius = size.maxDimension * 0.46f
+                        )
+                    )
+                }
         )
 
         // Soft expanding radial glass ripple aura on drag / accept / decline (circle at 50% 80%)
@@ -359,7 +478,11 @@ fun IncomingVoiceCallerHeader(
     peerAvatarBase64: String?,
     callVerification: E2eeCryptoManager.CallSecurityVerification,
     onShowEncryptionDialog: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    eyebrowText: String = "INCOMING CALL",
+    eyebrowColor: Color = Color.White.copy(alpha = 0.88f),
+    showPulseRings: Boolean = true,
+    statusContent: (@Composable () -> Unit)? = null
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "incoming_header_animations")
 
@@ -446,8 +569,10 @@ fun IncomingVoiceCallerHeader(
                     }
                 }
 
-                drawStaggeredPulse(pulseRaw)
-                drawStaggeredPulse((pulseRaw + 0.5f) % 1f)
+                if (showPulseRings) {
+                    drawStaggeredPulse(pulseRaw)
+                    drawStaggeredPulse((pulseRaw + 0.5f) % 1f)
+                }
 
                 // Soft breathing outer ambient drop shadow + white halo glow
                 drawCircle(
@@ -533,13 +658,13 @@ fun IncomingVoiceCallerHeader(
 
         Spacer(Modifier.height(10.dp))
 
-        // `.incoming-label` (strictly zero shadow)
+        // Uppercase eyebrow label (INCOMING CALL / CALLING / VOICE CALL / BUSY)
         Text(
-            text = "INCOMING CALL",
+            text = eyebrowText,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 2.8.sp,
-            color = Color.White.copy(alpha = 0.78f),
+            color = eyebrowColor,
             textAlign = TextAlign.Center
         )
 
@@ -556,20 +681,25 @@ fun IncomingVoiceCallerHeader(
 
         if (peerUsername.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
-            // `.caller-handle` (strictly zero shadow)
             Text(
                 text = "@$peerUsername",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 0.35.sp,
-                color = Color.White.copy(alpha = 0.84f),
+                color = Color.White.copy(alpha = 0.90f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Spacer(Modifier.height(20.dp))
+        if (statusContent != null) {
+            Spacer(Modifier.height(14.dp))
+            statusContent()
+            Spacer(Modifier.height(10.dp))
+        } else {
+            Spacer(Modifier.height(20.dp))
+        }
 
         // `.encrypted-pill` (liquid-glass capsule pill + radiant emerald `.lock-badge`)
         val pillShape = RoundedCornerShape(50)
@@ -855,16 +985,16 @@ private fun renderSourceAlphaLiquidGlassBitmaps(
     val resultBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
     val outCanvas = android.graphics.Canvas(resultBmp)
 
-    // Layer A: Rich vertical translucent liquid-glass fill (0.92 -> 0.52 -> 0.34 -> 0.78 white)
+    // Layer A: High-clarity vertical translucent liquid-glass fill (0.98 -> 0.80 -> 0.68 -> 0.92 white)
     val topY = baselineY + fm.ascent
     val bottomY = baselineY + fm.descent
     paint.shader = LinearGradient(
         0f, topY, 0f, bottomY,
         intArrayOf(
-            android.graphics.Color.argb((0.92f * 255).roundToInt(), 255, 255, 255),
-            android.graphics.Color.argb((0.52f * 255).roundToInt(), 255, 255, 255),
-            android.graphics.Color.argb((0.34f * 255).roundToInt(), 255, 255, 255),
-            android.graphics.Color.argb((0.78f * 255).roundToInt(), 255, 255, 255)
+            android.graphics.Color.argb((0.98f * 255).roundToInt(), 255, 255, 255),
+            android.graphics.Color.argb((0.80f * 255).roundToInt(), 255, 255, 255),
+            android.graphics.Color.argb((0.68f * 255).roundToInt(), 255, 255, 255),
+            android.graphics.Color.argb((0.92f * 255).roundToInt(), 255, 255, 255)
         ),
         floatArrayOf(0f, 0.38f, 0.68f, 1f),
         Shader.TileMode.CLAMP
@@ -1570,6 +1700,324 @@ private fun PdfCascadingChevrons(
                     join = StrokeJoin.Round
                 )
             )
+        }
+    }
+}
+
+/**
+ * Translucent glassmorphism container for active & outgoing voice/video call controls,
+ * matching the crystal optical highlights and luminous rim of the incoming liquid-glass dock.
+ */
+@Composable
+fun GlassmorphismCallControlContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val dockShape = RoundedCornerShape(36.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 400.dp)
+            .clip(dockShape)
+            // Subtle dark-frosted depth layer so buttons & white labels stay crisp on bright blurred photos
+            .background(Color(0xFF0A0F1A).copy(alpha = 0.36f))
+            // Layered translucent glass sheen gradient
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.White.copy(alpha = 0.24f),
+                        0.45f to Color.White.copy(alpha = 0.10f),
+                        1.00f to Color.White.copy(alpha = 0.16f)
+                    )
+                )
+            )
+            .drawWithContent {
+                drawContent()
+                val cr = 36.dp.toPx()
+                // Soft inner luminous glass rim
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.18f),
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.10f)
+                        )
+                    ),
+                    cornerRadius = CornerRadius(cr, cr),
+                    style = Stroke(width = 4.dp.toPx())
+                )
+                // Top-left optical specular edge glint
+                val topLeftX = size.width * 0.08f
+                val topGlintW = size.width * 0.56f
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.38f to Color.White.copy(alpha = 0.88f),
+                            0.78f to Color.White.copy(alpha = 0.38f),
+                            1.00f to Color.Transparent
+                        ),
+                        startX = topLeftX,
+                        endX = topLeftX + topGlintW
+                    ),
+                    topLeft = Offset(topLeftX, 1.dp.toPx()),
+                    size = Size(topGlintW, 1.8.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+                // Bottom-right specular catch-light
+                val botGlintW = size.width * 0.44f
+                val botLeftX = size.width - size.width * 0.10f - botGlintW
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.55f to Color.White.copy(alpha = 0.65f),
+                            1.00f to Color.Transparent
+                        ),
+                        startX = botLeftX,
+                        endX = botLeftX + botGlintW
+                    ),
+                    topLeft = Offset(botLeftX, size.height - 2.2.dp.toPx()),
+                    size = Size(botGlintW, 1.4.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+            }
+            .border(1.2.dp, Color.White.copy(alpha = 0.46f), dockShape)
+    ) {
+        content()
+    }
+}
+
+/**
+ * Liquid-glass circular option button for voice/video call controls (Mute, Speaker, Video, Flip, End Call).
+ * Features translucent crystal fill, top specular highlight dome, rim lighting, and spring press feedback.
+ */
+@Composable
+fun LiquidGlassCallOptionButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    activeAccent: Color? = null,
+    destructive: Boolean = false,
+    buttonSizeDp: Int = 60,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.91f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "liquid_option_scale"
+    )
+
+    val iconTint = when {
+        destructive -> Color.White
+        active && activeAccent == null -> Color(0xFF0A101B)
+        active && activeAccent != null -> Color.White
+        else -> Color.White
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(buttonSizeDp.dp)
+                .scale(pressScale)
+                .drawBehind {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val r = size.minDimension / 2f
+                    val glowTint = when {
+                        destructive -> Color(0xFFEF3829)
+                        active && activeAccent != null -> activeAccent
+                        active -> Color.White
+                        else -> Color.Black
+                    }
+                    val glowAlpha = when {
+                        destructive -> 0.40f
+                        active -> 0.30f
+                        else -> 0.22f
+                    }
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glowTint.copy(alpha = glowAlpha), Color.Transparent),
+                            center = Offset(center.x, center.y + 4.dp.toPx()),
+                            radius = r + 12.dp.toPx()
+                        ),
+                        radius = r + 12.dp.toPx(),
+                        center = Offset(center.x, center.y + 4.dp.toPx())
+                    )
+                }
+                .clip(CircleShape)
+                .drawBehind {
+                    when {
+                        destructive -> {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to Color(0xFFFF6B57),
+                                        0.62f to Color(0xFFEF3829),
+                                        1.00f to Color(0xFFD42014)
+                                    ),
+                                    center = Offset(size.width * 0.50f, size.height * 0.28f),
+                                    radius = size.maxDimension * 0.82f
+                                )
+                            )
+                        }
+                        active && activeAccent != null -> {
+                            drawCircle(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        activeAccent.copy(alpha = 0.72f),
+                                        activeAccent.copy(alpha = 0.42f)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                        }
+                        active -> {
+                            // Luminous frosted pearl liquid glass when toggled on
+                            drawCircle(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.95f),
+                                        Color(0xFFE6EEF8).copy(alpha = 0.82f)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                        }
+                        else -> {
+                            // Translucent frosted liquid glass orb
+                            drawCircle(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (isPressed) 0.34f else 0.26f),
+                                        Color.White.copy(alpha = if (isPressed) 0.16f else 0.10f)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                        }
+                    }
+                }
+                .drawWithContent {
+                    // Top liquid-glass specular dome highlight
+                    drawOval(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (destructive) 0.56f else if (active && activeAccent == null) 0.70f else 0.48f),
+                                Color.Transparent
+                            ),
+                            startY = 3.dp.toPx(),
+                            endY = (buttonSizeDp * 0.38f).dp.toPx()
+                        ),
+                        topLeft = Offset((buttonSizeDp * 0.18f).dp.toPx(), 3.dp.toPx()),
+                        size = Size(size.width - (buttonSizeDp * 0.36f).dp.toPx(), (buttonSizeDp * 0.34f).dp.toPx())
+                    )
+                    // Subtle bottom inner depth arc
+                    drawArc(
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                if (destructive) Color(0xFFB91C1C).copy(alpha = 0.30f) else Color.White.copy(alpha = 0.16f)
+                            )
+                        ),
+                        startAngle = 25f,
+                        sweepAngle = 130f,
+                        useCenter = false,
+                        topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+                        size = Size(size.width - 3.dp.toPx(), size.height - 3.dp.toPx()),
+                        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawContent()
+                }
+                .border(
+                    width = 1.1.dp,
+                    color = when {
+                        destructive -> Color.White.copy(alpha = 0.60f)
+                        active && activeAccent != null -> Color.White.copy(alpha = 0.72f)
+                        active -> Color.White.copy(alpha = 0.88f)
+                        else -> Color.White.copy(alpha = 0.52f)
+                    },
+                    shape = CircleShape
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+                .testTag(testTag)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size((buttonSizeDp * 0.44f).dp)
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White.copy(alpha = 0.94f),
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Frosted liquid-glass status capsule pill for live call timer, ringing status, or busy alert.
+ */
+@Composable
+fun LiquidGlassStatusPill(
+    dotColor: Color,
+    isAlert: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val pillShape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(pillShape)
+            .background(
+                if (isAlert) Color(0xFF3A1214).copy(alpha = 0.56f)
+                else Color(0xFF0A0F1A).copy(alpha = 0.34f)
+            )
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        if (isAlert) Color(0xFFFF6B57).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.22f),
+                        if (isAlert) Color(0xFFFF453A).copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = if (isAlert) Color(0xFFFF8A80).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.48f),
+                shape = pillShape
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.width(8.dp))
+            content()
         }
     }
 }

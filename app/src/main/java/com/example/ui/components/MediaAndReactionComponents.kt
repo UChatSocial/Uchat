@@ -457,6 +457,7 @@ fun FullScreenImageViewer(
             decorFitsSystemWindows = false
         )
     ) {
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
         val view = LocalView.current
         DisposableEffect(view) {
             val dialogWindow = (view.parent as? DialogWindowProvider)?.window
@@ -480,11 +481,7 @@ fun FullScreenImageViewer(
                 ctrl.isAppearanceLightStatusBars = false
                 ctrl.isAppearanceLightNavigationBars = false
             }
-            dialogWindow?.setLayout(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            dialogWindow?.setDimAmount(0f)
+            dialogWindow?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
 
             onDispose {
                 if (activityWindow != null) {
@@ -499,7 +496,9 @@ fun FullScreenImageViewer(
         }
 
         val safeTopDp = rememberSafeStatusBarTopDp()
-        val safeBottomDp = rememberSafeNavigationBarBottomDp()
+        val rawSafeBottomDp = rememberSafeNavigationBarBottomDp()
+        // Guarantee generous bottom clearance even on OEM devices that under-report gesture wire / 3-button nav bars
+        val safeBottomDp = maxOf(rawSafeBottomDp, 28.dp)
 
         Box(
             modifier = Modifier
@@ -707,12 +706,16 @@ fun FullScreenImageViewer(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f), Color.Black)
                             )
                         )
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = safeBottomDp + 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                     if (payload.caption.isNotBlank()) {
                         Text(
                             text = payload.caption,
@@ -786,7 +789,7 @@ fun FullScreenImageViewer(
                                 color = Color(0xFF1F272B),
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable { showReactionBar = !showReactionBar }
                                     .testTag("fullscreen_viewer_add_reaction_button")
@@ -802,6 +805,14 @@ fun FullScreenImageViewer(
                             }
                         }
                     }
+                    }
+                    // Dedicated opaque black spacer reserving the entire 3-button / gesture navigation zone
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(safeBottomDp)
+                            .background(Color.Black)
+                    )
                 }
             }
         }

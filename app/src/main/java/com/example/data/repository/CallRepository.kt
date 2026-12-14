@@ -374,7 +374,7 @@ class CallRepository(
 
     suspend fun finishCall(callId: String, terminalStatus: String, durationSec: Long): Result<Unit> {
         val status = when (terminalStatus) {
-            "ended", "rejected", "missed", "cancelled" -> terminalStatus
+            "ended", "rejected", "missed", "cancelled", "busy" -> terminalStatus
             else -> "ended"
         }
         return try {
@@ -385,6 +385,51 @@ class CallRepository(
                 put("updated_at", nowIso())
             }
             supabase.restPatch("calls", listOf("id" to "eq.$callId"), body)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Marks a secondary incoming ringing call as busy because the callee is already in another call.
+     * Writes BUSY_SIGNAL_MARKER in sdp_answer and attempts status="busy", falling back gracefully to
+     * status="rejected" + BUSY_SIGNAL_MARKER if the remote table has a status CHECK constraint.
+     */
+    suspend fun markCallBusy(callId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val now = nowIso()
+            val busyBody = JSONObject().apply {
+                put("status", "busy")
+                put("sdp_answer", CallRecord.BUSY_SIGNAL_MARKER)
+                put("duration_sec", 0L)
+                put("updated_at", now)
+            }
+            try {
+                supabase.restPatch(
+                    table = "calls",
+                    queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                    body = busyBody
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                val fallbackBody = JSONObject().apply {
+                    put("status", "rejected")
+                    put("sdp_answer", CallRecord.BUSY_SIGNAL_MARKER)
+                    put("duration_sec", 0L)
+                    put("updated_at", now)
+                }
+                supabase.restPatch(
+                    table = "calls",
+                    queryParams = listOf("id" to "eq.$callId", "status" to "eq.ringing"),
+                    body = fallbackBody
+                )
+            }
+            supabase.notifyLocalChange("calls")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
