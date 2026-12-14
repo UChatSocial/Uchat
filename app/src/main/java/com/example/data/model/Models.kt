@@ -557,6 +557,7 @@ data class AdminTesterAccount(
     val lastBlockedDevice: String = "",
     val lastBlockedAt: AppTimestamp? = null,
     val isRevoked: Boolean = false,
+    val expiresAt: AppTimestamp? = null,
     val createdAt: AppTimestamp? = null
 ) {
     val invitePageUrl: String

@@ -691,6 +691,7 @@ class AdminRepository(
             lastBlockedDevice = obj.optString("last_blocked_device", ""),
             lastBlockedAt = AppTimestamp.parseIso(optNullableString(obj, "last_blocked_at")),
             isRevoked = obj.optBoolean("is_revoked", false),
+            expiresAt = AppTimestamp.parseIso(optNullableString(obj, "expires_at")),
             createdAt = AppTimestamp.parseIso(optNullableString(obj, "created_at"))
         )
     }

@@ -135,7 +135,7 @@ private fun buildFullInviteMessage(account: AdminTesterAccount, plainPassword: S
         appendLine("Password: $plainPassword")
     }
     appendLine()
-    append("Note: Sign-Up is disabled in this tester build. Your account locks permanently to your phone on first login and cannot be shared.")
+    append("Note: Works only in the Exclusive Tester APK (not the main UChat app). Sign-Up, profile editing, and Linked Devices are disabled. Locks permanently to your phone on first login and auto-deletes after 7 days (Admin can also delete anytime).")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -692,10 +692,28 @@ private fun TesterAccountCard(
 
             Spacer(Modifier.height(6.dp))
             val boundTime = tester.boundAt?.let { " • Bound ${formatTimestampShort(it)}" }.orEmpty()
+            val expiryMs = tester.expiresAt?.epochMillis
+                ?: tester.createdAt?.epochMillis?.plus(7L * 24L * 60L * 60L * 1000L)
+            val expiryLabel = if (expiryMs != null) {
+                val remMs = (expiryMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val daysLeft = ((remMs + 86_399_999L) / 86_400_000L).toInt()
+                if (remMs <= 0L) "Expired • Purging from server"
+                else if (daysLeft <= 1) "Auto-deletes in <1 day"
+                else "Auto-deletes in ${daysLeft}d"
+            } else {
+                "Auto-deletes after 7 days"
+            }
             Text(
                 text = "Downloads: ${tester.downloadCount} • Logins: ${tester.loginCount}$boundTime",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "$expiryLabel • Profile & Linked Devices locked",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFF59E0B)
             )
 
             if (tester.blockedAttempts > 0) {
@@ -831,7 +849,7 @@ private fun CreateTestIdSheetContent(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Creates a dedicated tester account and a unique APK download link. On first login, the account permanently locks to that tester's phone.",
+            text = "Creates a locked tester account and unique APK link. Locks to 1 phone on first login, disables profile edits & Linked Devices, blocks main-app login, and auto-deletes after 7 days (you can also delete anytime).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

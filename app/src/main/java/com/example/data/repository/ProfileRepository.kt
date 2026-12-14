@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
 import com.example.data.cache.LocalChatCache
 import com.example.data.model.AppTimestamp
 import com.example.data.model.BlockedUser
@@ -270,6 +271,9 @@ class ProfileRepository(
         }
 
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (BuildConfig.TESTER_ONLY_BUILD || uid.startsWith("tst_")) {
+            return Result.failure(IllegalStateException("Profile editing is disabled on Exclusive Tester accounts."))
+        }
         return try {
             if (newUsername != currentUsername) {
                 val avail = isUsernameAvailable(newUsername).getOrElse { return Result.failure(it) }
@@ -450,6 +454,9 @@ class ProfileRepository(
 
     suspend fun updateBirthday(birthday: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (BuildConfig.TESTER_ONLY_BUILD || uid.startsWith("tst_")) {
+            return Result.failure(IllegalStateException("Profile editing is disabled on Exclusive Tester accounts."))
+        }
         val clean = birthday.trim().take(40)
         cache?.getMyProfile(uid)?.let { existing ->
             cache.putMyProfile(uid, existing.copy(birthday = clean))

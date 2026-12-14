@@ -146,6 +146,14 @@ class UChatAuthManager(private val appContext: Context) {
     }
 
     private suspend fun verifyRestoredSession(token: String) {
+        val current = _session.value
+        if (current != null && current.sessionToken == token) {
+            val isTesterUid = current.userId.startsWith("tst_")
+            if ((BuildConfig.TESTER_ONLY_BUILD && !isTesterUid) || (!BuildConfig.TESTER_ONLY_BUILD && isTesterUid)) {
+                clearLocalSession()
+                return
+            }
+        }
         if (!SupabaseConfig.isConfigured) return
         runCatching {
             val req = Request.Builder()
@@ -445,7 +453,8 @@ class UChatAuthManager(private val appContext: Context) {
                 _savedAccounts.value
             }
 
-            if (switchToNextIfAvailable && remaining.isNotEmpty()) {
+            val allowSwitch = switchToNextIfAvailable && !BuildConfig.TESTER_ONLY_BUILD && current?.userId?.startsWith("tst_") != true
+            if (allowSwitch && remaining.isNotEmpty()) {
                 val nextAccount = remaining.first()
                 _savedAccounts.value = remaining
                 persistSavedAccounts(remaining)
@@ -583,7 +592,11 @@ class UChatAuthManager(private val appContext: Context) {
     }
 
     private fun upsertSavedAccount(session: UChatSession) {
-        val next = listOf(session) + _savedAccounts.value.filterNot { it.userId == session.userId }
+        val next = if (BuildConfig.TESTER_ONLY_BUILD || session.userId.startsWith("tst_")) {
+            listOf(session)
+        } else {
+            listOf(session) + _savedAccounts.value.filterNot { it.userId == session.userId }
+        }
         _savedAccounts.value = next.take(5)
         persistSavedAccounts(_savedAccounts.value)
     }

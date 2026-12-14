@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
@@ -125,10 +127,16 @@ fun SettingsTabScreen(
     val profileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data
+    val isTesterLocked = BuildConfig.TESTER_ONLY_BUILD || profile?.userId?.startsWith("tst_") == true
     var activeSubpage by remember { mutableStateOf<SettingsSubpage?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshStorageSummary()
+    }
+    LaunchedEffect(isTesterLocked, activeSubpage) {
+        if (isTesterLocked && activeSubpage == SettingsSubpage.LINKED_DEVICES) {
+            activeSubpage = null
+        }
     }
 
     AnimatedContent(
@@ -146,6 +154,7 @@ fun SettingsTabScreen(
             null -> SettingsMainOverview(
                 profile = profile,
                 settings = settings,
+                isTesterLocked = isTesterLocked,
                 viewModel = viewModel,
                 onOpenSubpage = { activeSubpage = it },
                 onOpenAdminPanel = onOpenAdminPanel,
@@ -181,10 +190,22 @@ fun SettingsTabScreen(
                 viewModel = viewModel,
                 onBack = { activeSubpage = null }
             )
-            SettingsSubpage.LINKED_DEVICES -> LinkedDevicesSubpage(
-                viewModel = viewModel,
-                onBack = { activeSubpage = null }
-            )
+            SettingsSubpage.LINKED_DEVICES -> if (!isTesterLocked) {
+                LinkedDevicesSubpage(
+                    viewModel = viewModel,
+                    onBack = { activeSubpage = null }
+                )
+            } else {
+                SettingsMainOverview(
+                    profile = profile,
+                    settings = settings,
+                    isTesterLocked = true,
+                    viewModel = viewModel,
+                    onOpenSubpage = { activeSubpage = it },
+                    onOpenAdminPanel = onOpenAdminPanel,
+                    onOpenProfileQr = onOpenProfileQr
+                )
+            }
             SettingsSubpage.APP_LANGUAGE -> AppLanguageSubpage(
                 onBack = { activeSubpage = null }
             )
@@ -200,6 +221,7 @@ fun SettingsTabScreen(
 private fun SettingsMainOverview(
     profile: UserProfile?,
     settings: UserSettings,
+    isTesterLocked: Boolean,
     viewModel: UChatViewModel,
     onOpenSubpage: (SettingsSubpage) -> Unit,
     onOpenAdminPanel: () -> Unit,
@@ -236,65 +258,81 @@ private fun SettingsMainOverview(
         }
     }
 
-    val primaryEntries = remember(strings, currentLanguage) {
-        listOf(
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.MY_PROFILE,
-                title = strings.myProfile,
-                subtitle = strings.myProfileSub,
-                icon = Icons.Filled.Person,
-                badgeColor = Color(0xFF3B82F6),
-                testTag = "settings_row_my_profile"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.CHAT_AND_DISPLAY,
-                title = strings.chatAndDisplay,
-                subtitle = strings.chatAndDisplaySub,
-                icon = Icons.Filled.ChatBubble,
-                badgeColor = Color(0xFFF59E0B),
-                testTag = "settings_row_chat_display"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.PRIVACY_AND_SAFETY,
-                title = strings.privacyAndSafety,
-                subtitle = strings.privacyAndSafetySub,
-                icon = Icons.Filled.Shield,
-                badgeColor = Color(0xFF22C55E),
-                testTag = "settings_row_privacy_safety"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.ALERTS_AND_SOUNDS,
-                title = strings.alertsAndSounds,
-                subtitle = strings.alertsAndSoundsSub,
-                icon = Icons.Filled.Notifications,
-                badgeColor = Color(0xFFEF4444),
-                testTag = "settings_row_alerts_sounds"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.MEDIA_AND_STORAGE,
-                title = strings.mediaAndStorage,
-                subtitle = strings.mediaAndStorageSub,
-                icon = Icons.Filled.Storage,
-                badgeColor = Color(0xFF0EA5E9),
-                testTag = "settings_row_media_storage"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.LINKED_DEVICES,
-                title = strings.linkedDevices,
-                subtitle = strings.linkedDevicesSub,
-                icon = Icons.Filled.Devices,
-                badgeColor = Color(0xFFA855F7),
-                testTag = "settings_row_linked_devices"
-            ),
-            SettingsMenuEntry(
-                subpage = SettingsSubpage.APP_LANGUAGE,
-                title = strings.appLanguage,
-                subtitle = "${currentLanguage.nativeName} (${currentLanguage.englishName})",
-                icon = Icons.Filled.Language,
-                badgeColor = Color(0xFF6366F1),
-                testTag = "settings_row_app_language"
+    val primaryEntries = remember(strings, currentLanguage, isTesterLocked) {
+        buildList {
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.MY_PROFILE,
+                    title = strings.myProfile,
+                    subtitle = if (isTesterLocked) "Locked tester profile • Log out" else strings.myProfileSub,
+                    icon = Icons.Filled.Person,
+                    badgeColor = Color(0xFF3B82F6),
+                    testTag = "settings_row_my_profile"
+                )
             )
-        )
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.CHAT_AND_DISPLAY,
+                    title = strings.chatAndDisplay,
+                    subtitle = strings.chatAndDisplaySub,
+                    icon = Icons.Filled.ChatBubble,
+                    badgeColor = Color(0xFFF59E0B),
+                    testTag = "settings_row_chat_display"
+                )
+            )
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.PRIVACY_AND_SAFETY,
+                    title = strings.privacyAndSafety,
+                    subtitle = strings.privacyAndSafetySub,
+                    icon = Icons.Filled.Shield,
+                    badgeColor = Color(0xFF22C55E),
+                    testTag = "settings_row_privacy_safety"
+                )
+            )
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.ALERTS_AND_SOUNDS,
+                    title = strings.alertsAndSounds,
+                    subtitle = strings.alertsAndSoundsSub,
+                    icon = Icons.Filled.Notifications,
+                    badgeColor = Color(0xFFEF4444),
+                    testTag = "settings_row_alerts_sounds"
+                )
+            )
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.MEDIA_AND_STORAGE,
+                    title = strings.mediaAndStorage,
+                    subtitle = strings.mediaAndStorageSub,
+                    icon = Icons.Filled.Storage,
+                    badgeColor = Color(0xFF0EA5E9),
+                    testTag = "settings_row_media_storage"
+                )
+            )
+            if (!isTesterLocked) {
+                add(
+                    SettingsMenuEntry(
+                        subpage = SettingsSubpage.LINKED_DEVICES,
+                        title = strings.linkedDevices,
+                        subtitle = strings.linkedDevicesSub,
+                        icon = Icons.Filled.Devices,
+                        badgeColor = Color(0xFFA855F7),
+                        testTag = "settings_row_linked_devices"
+                    )
+                )
+            }
+            add(
+                SettingsMenuEntry(
+                    subpage = SettingsSubpage.APP_LANGUAGE,
+                    title = strings.appLanguage,
+                    subtitle = "${currentLanguage.nativeName} (${currentLanguage.englishName})",
+                    icon = Icons.Filled.Language,
+                    badgeColor = Color(0xFF6366F1),
+                    testTag = "settings_row_app_language"
+                )
+            )
+        }
     }
 
     val query = searchQuery.trim()
@@ -416,11 +454,17 @@ private fun SettingsMainOverview(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clickable {
-                                    quickAvatarPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
+                                .then(
+                                    if (!isTesterLocked) {
+                                        Modifier.clickable {
+                                            quickAvatarPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .testTag("settings_profile_avatar_hero")
                         ) {
                             Box(
@@ -453,21 +497,23 @@ private fun SettingsMainOverview(
                                     size = 98.dp
                                 )
                             }
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(32.dp)
-                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CameraAlt,
-                                        contentDescription = strings.changePhoto,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                            if (!isTesterLocked) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(32.dp)
+                                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CameraAlt,
+                                            contentDescription = strings.changePhoto,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -503,6 +549,52 @@ private fun SettingsMainOverview(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        if (isTesterLocked) {
+                            val daysLeftText = remember(profile?.createdAt) {
+                                val createdMs = profile?.createdAt?.epochMillis
+                                if (createdMs != null && createdMs > 0L) {
+                                    val expiresMs = createdMs + 7L * 24L * 60L * 60L * 1000L
+                                    val remMs = (expiresMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                                    val days = ((remMs + 86_399_999L) / 86_400_000L).toInt()
+                                    if (days <= 1) "Test ID • <1 day left (auto-deletes after 7 days)"
+                                    else "Test ID • ${days}d left (auto-deletes after 7 days)"
+                                } else {
+                                    "Exclusive Tester • Auto-deletes after 7 days"
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        Color(0xFFF59E0B).copy(alpha = 0.36f),
+                                        RoundedCornerShape(50)
+                                    )
+                                    .testTag("settings_tester_expiry_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Schedule,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF59E0B),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = daysLeftText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

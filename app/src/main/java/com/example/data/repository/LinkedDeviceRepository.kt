@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.ServiceNotificationManager
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
@@ -58,6 +59,9 @@ class LinkedDeviceRepository(
         code: String,
         customDeviceName: String? = null
     ): Result<LinkedDevice> = runCatching {
+        if (BuildConfig.TESTER_ONLY_BUILD || supabase.currentUserId().orEmpty().startsWith("tst_")) {
+            throw IllegalStateException("Linked Devices is disabled on Exclusive Tester accounts.")
+        }
         val cleanedCode = normalizeCode(code)
             ?: throw IllegalArgumentException("Invalid UChat Web QR or pairing code.")
         val loginInfo = appContext?.let { ctx ->

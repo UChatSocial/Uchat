@@ -44,7 +44,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.UChatDeepLinks
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
@@ -136,6 +139,22 @@ fun MyProfileSubpage(
     val presenceByUid by viewModel.presenceByUidState.collectAsStateWithLifecycle()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val isTesterLocked = BuildConfig.TESTER_ONLY_BUILD || profile?.userId?.startsWith("tst_") == true
+    val isDark = LocalUChatColors.current.isDarkTheme
+
+    val testerExpirySummary = remember(profile?.createdAt) {
+        val createdMs = profile?.createdAt?.epochMillis
+        if (createdMs != null && createdMs > 0L) {
+            val expiresMs = createdMs + 7L * 24L * 60L * 60L * 1000L
+            val remainingMs = (expiresMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val daysLeft = ((remainingMs + 86_399_999L) / 86_400_000L).toInt()
+            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(expiresMs))
+            if (daysLeft <= 1) "Less than 1 day left • Auto-deletes $dateStr"
+            else "$daysLeft days remaining • Auto-deletes $dateStr"
+        } else {
+            "Automatically suspended & deleted after 7 days"
+        }
+    }
 
     var displayName by remember(profile?.userId, profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
     var username by remember(profile?.userId, profile?.username) { mutableStateOf(profile?.username.orEmpty()) }
@@ -192,11 +211,17 @@ fun MyProfileSubpage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clickable {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                            .then(
+                                if (!isTesterLocked) {
+                                    Modifier.clickable {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .testTag("profile_change_photo_button")
                     ) {
                         Box(
@@ -221,42 +246,74 @@ fun MyProfileSubpage(
                                 size = 102.dp
                             )
                         }
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(34.dp)
-                                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.CameraAlt,
-                                    contentDescription = strings.changePhoto,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
+                        if (!isTesterLocked) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(34.dp)
+                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = strings.changePhoto,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        TextButton(
-                            onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    if (isTesterLocked) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.34f),
+                                RoundedCornerShape(50)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Exclusive Tester Account • Profile Locked",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                        ) {
-                            Text(
-                                text = strings.changePhoto,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
                         }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            ) {
+                                Text(
+                                    text = strings.changePhoto,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         val shareHandle = (profile?.username?.takeIf { it.isNotBlank() } ?: username).trim().removePrefix("@").lowercase()
                         if (shareHandle.isNotBlank()) {
                             val profileLink = UChatDeepLinks.profileWebLink(shareHandle)
@@ -311,16 +368,123 @@ fun MyProfileSubpage(
                             }
                         }
                     }
+                    }
                 }
             }
 
-            // Profile Details Form Card
-            item {
-                GlassCard {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+            // Profile Details Form Card (Read-only locked card for Exclusive Tester accounts)
+            if (isTesterLocked) {
+                item {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Admin-Managed Test Profile",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = strings.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = displayName.ifBlank { "@$username" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.testTag("tester_readonly_display_name")
+                                )
+                            }
+                            GlassDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = strings.username,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "@${username.ifBlank { "tester" }}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.testTag("tester_readonly_username")
+                                )
+                            }
+                            GlassDivider()
+                            Text(
+                                text = "Name, username, photo, and profile details are locked on Exclusive Tester builds. You can log out below and log back in on this same device using the credentials provided by Admin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    GlassCard(highlightColor = Color(0xFFF59E0B).copy(alpha = 0.65f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp)
+                                .testTag("tester_seven_day_notice_card"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Schedule,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "7-Day Account Notice",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
+                                )
+                            }
+                            Text(
+                                text = testerExpirySummary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "After 7 days, this Exclusive Tester account will be automatically suspended and permanently deleted from the server. Admin can also delete this account at any time. Linked Devices is disabled and this ID cannot be used on any other device or in the main UChat app.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                item {
+                    GlassCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it.take(60) },
@@ -456,8 +620,10 @@ fun MyProfileSubpage(
                     }
                 }
             }
+            }
 
-            // Accounts & Add Account Card
+            // Accounts & Add Account Card (hidden on Exclusive Tester builds/accounts)
+            if (!isTesterLocked) {
             item {
                 GlassCard {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -550,6 +716,7 @@ fun MyProfileSubpage(
                     }
                 }
             }
+            }
 
             // Log Out Card
             item {
@@ -613,8 +780,8 @@ fun MyProfileSubpage(
     }
 
     if (showSignOutConfirm) {
-        val otherAccounts = remember(savedAccounts, profile?.userId) {
-            savedAccounts.filterNot { it.userId == profile?.userId }
+        val otherAccounts = remember(savedAccounts, profile?.userId, isTesterLocked) {
+            if (isTesterLocked) emptyList() else savedAccounts.filterNot { it.userId == profile?.userId }
         }
         val hasMultipleAccounts = otherAccounts.isNotEmpty()
         AlertDialog(

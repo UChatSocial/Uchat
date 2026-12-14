@@ -831,15 +831,25 @@
     if (testerUsernamePillEl) testerUsernamePillEl.textContent = `@${handle}`;
     document.title = `@${handle} — UChat Exclusive Tester`;
 
+    let expiryNote = "Auto-deletes after 7 days";
+    if (invite.expires_at) {
+      const expMs = Date.parse(String(invite.expires_at));
+      if (!Number.isNaN(expMs)) {
+        const remMs = Math.max(0, expMs - Date.now());
+        const daysLeft = Math.ceil(remMs / 86400000);
+        expiryNote = daysLeft <= 1 ? "Expires in <1 day" : `Expires in ${daysLeft} days`;
+      }
+    }
+
     if (testerStatusChipEl) {
       testerStatusChipEl.textContent = isClaimed
-        ? "Account Locked to Registered Device"
-        : "Active Invite • Locks on First Login";
+        ? `Locked to Registered Device • ${expiryNote}`
+        : `Active Invite • ${expiryNote}`;
     }
     if (testerLockNoticeEl) {
       testerLockNoticeEl.textContent = isClaimed
-        ? "This Test ID is already locked to its original device. Anyone else who installs this APK will not be able to sign in with this ID or create a new account."
-        : "This Exclusive Tester APK has Sign-Up disabled. Only your admin-generated Test ID can sign in, and your account locks permanently to your phone on first login.";
+        ? "This Test ID is locked to its registered phone and cannot be used on another device or in the main UChat app. Profile editing and Linked Devices are disabled. This test account will be automatically suspended and deleted from the server after 7 days (Admin can also delete it anytime)."
+        : "This Exclusive Tester APK has Sign-Up, profile editing, and Linked Devices disabled. Your Test ID works only in this tester APK (not the main UChat app), locks permanently to your phone on first login, and will be automatically suspended and deleted after 7 days (Admin can also delete it anytime).";
     }
 
     if (testerDownloadApkBtn) {

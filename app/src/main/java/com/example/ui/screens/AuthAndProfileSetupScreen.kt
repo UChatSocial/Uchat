@@ -614,6 +614,28 @@ private fun AuthFormStage(
                 textAlign = TextAlign.Center
             )
 
+            if (!allowSignUp) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = Color(0xFFFFF8E1),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFFFFCA28).copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .testTag("auth_tester_seven_day_notice")
+                ) {
+                    Text(
+                        text = "Notice: Test accounts are automatically suspended and deleted from the server after 7 days (Admin can also delete anytime). Profile editing, Linked Devices, and login on other devices or the main UChat app are disabled.",
+                        fontFamily = AuthBodyFont,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Color(0xFF7C4A03),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(24.dp))
 
             if (!SupabaseConfig.isConfigured) {
