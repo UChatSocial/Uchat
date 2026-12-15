@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             NotificationHelper.ensureChannels(this@MainActivity)
             AppIconManager.syncFromPackageManager(this@MainActivity)
+            com.example.data.klipy.KlipyClient.warmUpAsync(this@MainActivity)
         }
         applyCallLockscreenFlags(intent)
         captureIncomingIntent(intent)

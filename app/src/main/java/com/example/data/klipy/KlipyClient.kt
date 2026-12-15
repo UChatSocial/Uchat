@@ -1,10 +1,17 @@
 package com.example.data.klipy
 
+import android.content.Context
+import android.os.Build
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.BuildConfig
+import com.example.ui.components.UChatGifImageLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,10 +20,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class KlipyMediaKind(val pathSegment: String) {
     GIFS("gifs"),
@@ -41,21 +50,29 @@ data class KlipyPageResult(
 )
 
 /**
- * Lightweight OkHttp client for KLIPY's free GIF & Sticker REST API (https://api.klipy.com).
- * Reads [BuildConfig.KLIPY_API_KEY] injected from `.env` / AI Studio Secrets panel.
- * Includes in-memory TTL caching so reopening the picker does not refetch identical pages.
+ * Lightweight OkHttp client for KLIPY's GIF & Sticker REST API (https://api.klipy.com).
+ * Features:
+ * - Animated WebP priority on Android 9+ (5x-10x faster loading & alpha transparency on stickers),
+ *   with automatic GIF fallback on older Android versions.
+ * - Memory + disk trending cache so opening the picker shows GIFs & stickers immediately.
+ * - App-launch warm-up prefetching JSON + top thumbnails into Coil's cache.
  */
 object KlipyClient {
     private const val BASE_URL = "https://api.klipy.com/api/v1"
-    private const val CACHE_TTL_MS = 3 * 60_000L
-    private const val MAX_CACHE_ENTRIES = 48
+    private const val MEM_CACHE_TTL_MS = 4 * 60_000L
+    private const val DISK_CACHE_TTL_MS = 30 * 60_000L
+    private const val MAX_CACHE_ENTRIES = 64
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val warmedUp = AtomicBoolean(false)
+
+    @Volatile
+    private var appCacheDir: File? = null
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
     }
@@ -75,6 +92,65 @@ object KlipyClient {
         return key.isNotBlank() &&
             !key.equals("YOUR_KLIPY_API_KEY", ignoreCase = true) &&
             !key.startsWith("YOUR_", ignoreCase = true)
+    }
+
+    /**
+     * Initializes disk cache and pre-warms Trending GIFs & Stickers + top thumbnails in the background
+     * when the app launches so opening the picker feels instant.
+     */
+    fun warmUpAsync(context: Context, customerId: String = "uchat_startup") {
+        val appCtx = context.applicationContext
+        val cacheRoot = File(appCtx.cacheDir, "klipy_trending_cache").apply { mkdirs() }
+        appCacheDir = cacheRoot
+
+        if (!isConfigured() || !warmedUp.compareAndSet(false, true)) return
+
+        bgScope.launch {
+            runCatching {
+                // Pre-load disk cache into memory immediately
+                KlipyMediaKind.entries.forEach { kind ->
+                    readTrendingFromDiskCache(kind)?.let { diskPage ->
+                        val locale = currentLocaleCountry()
+                        val key = buildCacheKey(kind, "", 1, 24, locale)
+                        pageCache.putIfAbsent(key, diskPage)
+                    }
+                }
+
+                // Fetch fresh page 1 for both GIFs & Stickers concurrently and pre-cache thumbnails
+                coroutineScope {
+                    val gifsDeferred = async {
+                        fetchTrending(KlipyMediaKind.GIFS, customerId, page = 1, perPage = 24)
+                    }
+                    val stickersDeferred = async {
+                        fetchTrending(KlipyMediaKind.STICKERS, customerId, page = 1, perPage = 24)
+                    }
+                    val gifItems = gifsDeferred.await().getOrNull()?.items.orEmpty()
+                    val stickerItems = stickersDeferred.await().getOrNull()?.items.orEmpty()
+
+                    val imageLoader = UChatGifImageLoader.get(appCtx)
+                    (gifItems.take(10) + stickerItems.take(12)).forEach { item ->
+                        val req = ImageRequest.Builder(appCtx)
+                            .data(item.previewUrl)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                        imageLoader.enqueue(req)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously returns cached Trending page 1 (memory or disk) if available so the UI
+     * renders items immediately on the very first frame without waiting for network.
+     */
+    fun peekCachedTrending(kind: KlipyMediaKind, perPage: Int = 24): KlipyPageResult? {
+        val key = buildCacheKey(kind, "", 1, perPage, currentLocaleCountry())
+        pageCache[key]?.let { return it.result }
+        val fromDisk = readTrendingFromDiskCache(kind) ?: return null
+        pageCache.putIfAbsent(key, fromDisk)
+        return fromDisk.result
     }
 
     suspend fun fetchTrending(
@@ -134,6 +210,17 @@ object KlipyClient {
         }
     }
 
+    private fun currentLocaleCountry(): String =
+        Locale.getDefault().country.takeIf { it.length == 2 }?.uppercase(Locale.US) ?: "US"
+
+    private fun buildCacheKey(
+        kind: KlipyMediaKind,
+        normalizedQuery: String,
+        page: Int,
+        perPage: Int,
+        locale: String
+    ): String = "${kind.pathSegment}|$normalizedQuery|$page|$perPage|$locale"
+
     private suspend fun fetchFeed(
         kind: KlipyMediaKind,
         query: String?,
@@ -148,13 +235,13 @@ object KlipyClient {
         }
         val safePage = page.coerceAtLeast(1)
         val safePerPage = perPage.coerceIn(8, 36)
-        val locale = Locale.getDefault().country.takeIf { it.length == 2 }?.uppercase(Locale.US) ?: "US"
+        val locale = currentLocaleCountry()
         val normalizedQuery = query?.trim()?.lowercase(Locale.US).orEmpty()
-        val cacheKey = "${kind.pathSegment}|$normalizedQuery|$safePage|$safePerPage|$locale"
+        val cacheKey = buildCacheKey(kind, normalizedQuery, safePage, safePerPage, locale)
 
         val now = System.currentTimeMillis()
         pageCache[cacheKey]?.let { cached ->
-            if ((now - cached.fetchedAtMs) < CACHE_TTL_MS) {
+            if ((now - cached.fetchedAtMs) < MEM_CACHE_TTL_MS) {
                 return@withContext Result.success(cached.result)
             }
         }
@@ -190,11 +277,34 @@ object KlipyClient {
                 if (oldestKey != null) pageCache.remove(oldestKey)
             }
             pageCache[cacheKey] = CachedPage(fetchedAtMs = System.currentTimeMillis(), result = parsed)
+            if (normalizedQuery.isEmpty() && safePage == 1 && parsed.items.isNotEmpty()) {
+                writeTrendingToDiskCache(kind, bodyString)
+            }
             Result.success(parsed)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun readTrendingFromDiskCache(kind: KlipyMediaKind): CachedPage? {
+        val dir = appCacheDir ?: return null
+        val file = File(dir, "trending_${kind.pathSegment}_p1.json")
+        if (!file.exists() || file.length() == 0L) return null
+        if ((System.currentTimeMillis() - file.lastModified()) > DISK_CACHE_TTL_MS) return null
+        return runCatching {
+            val parsed = parseFeedResponse(file.readText(), kind, fallbackPage = 1)
+            if (parsed.items.isEmpty()) null else CachedPage(fetchedAtMs = file.lastModified(), result = parsed)
+        }.getOrNull()
+    }
+
+    private fun writeTrendingToDiskCache(kind: KlipyMediaKind, rawJson: String) {
+        val dir = appCacheDir ?: return
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, "trending_${kind.pathSegment}_p1.json")
+            file.writeText(rawJson)
         }
     }
 
@@ -210,7 +320,26 @@ object KlipyClient {
             else -> root.optJSONArray("data") ?: JSONArray()
         }
         val currentPage = dataWrapper?.optInt("current_page", fallbackPage) ?: fallbackPage
-        val hasNext = dataWrapper?.optBoolean("has_next", false) ?: false
+        val rawHasNext = when {
+            dataWrapper == null -> false
+            dataWrapper.has("has_next") -> {
+                val v = dataWrapper.opt("has_next")
+                v == true || v == 1 || v?.toString()?.equals("true", ignoreCase = true) == true
+            }
+            else -> itemsArray.length() > 0
+        }
+
+        val supportsAnimatedWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val previewFormats = if (supportsAnimatedWebp) {
+            listOf("webp", "gif", "png", "jpg")
+        } else {
+            listOf("gif", "webp", "png", "jpg")
+        }
+        val sendFormats = if (supportsAnimatedWebp) {
+            listOf("webp", "gif", "png")
+        } else {
+            listOf("gif", "webp", "png")
+        }
 
         val items = ArrayList<KlipyMediaItem>(itemsArray.length())
         for (i in 0 until itemsArray.length()) {
@@ -222,17 +351,17 @@ object KlipyClient {
             val previewAsset = pickFirstMediaAsset(
                 fileObj = fileObj,
                 tierOrder = listOf("sm", "xs", "md", "hd"),
-                formatOrder = listOf("gif", "webp", "jpg")
+                formatOrder = previewFormats
             ) ?: continue
 
             val sendAsset = pickFirstMediaAsset(
                 fileObj = fileObj,
                 tierOrder = listOf("md", "sm", "hd", "xs"),
-                formatOrder = listOf("gif", "webp")
+                formatOrder = sendFormats
             ) ?: previewAsset
 
             val slug = obj.optString("slug", "").trim()
-            val rawId = obj.optString("id", "").trim().ifBlank { slug }.ifBlank { "klipy_$i" }
+            val rawId = obj.optString("id", "").trim().ifBlank { slug }.ifBlank { "klipy_${fallbackPage}_$i" }
             val title = obj.optString("title", "").trim().take(80)
 
             items.add(
@@ -252,7 +381,7 @@ object KlipyClient {
         return KlipyPageResult(
             items = items,
             currentPage = currentPage,
-            hasNext = hasNext
+            hasNext = rawHasNext && itemsArray.length() > 0
         )
     }
 

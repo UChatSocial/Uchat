@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,19 +41,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -60,7 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.klipy.KlipyClient
 import com.example.data.klipy.KlipyMediaItem
@@ -77,6 +80,30 @@ private val StickerQuickCategories = listOf(
     "Trending", "Hello", "Love", "Haha", "Angry", "Cute", "Party"
 )
 
+private val GifTrendingFallbackQueries = listOf(
+    "funny", "happy", "love", "reaction", "dance", "party",
+    "cool", "wow", "cute", "excited", "laugh", "hello", "clap", "cat"
+)
+
+private val StickerTrendingFallbackQueries = listOf(
+    "happy", "love", "cute", "funny", "hello", "party",
+    "cat", "dance", "cool", "heart", "wow", "sad", "wink", "hug"
+)
+
+private fun prewarmThumbnails(context: Context, items: List<KlipyMediaItem>) {
+    if (items.isEmpty()) return
+    val appCtx = context.applicationContext
+    val imageLoader = UChatGifImageLoader.get(appCtx)
+    items.take(12).forEach { item ->
+        val request = ImageRequest.Builder(appCtx)
+            .data(item.previewUrl)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+        imageLoader.enqueue(request)
+    }
+}
+
 @Composable
 fun KlipyMediaTrayContent(
     kind: KlipyMediaKind,
@@ -84,19 +111,33 @@ fun KlipyMediaTrayContent(
     onSelectItem: (KlipyMediaItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val categories = if (kind == KlipyMediaKind.GIFS) GifQuickCategories else StickerQuickCategories
+    val fallbackQueries = if (kind == KlipyMediaKind.GIFS) {
+        GifTrendingFallbackQueries
+    } else {
+        StickerTrendingFallbackQueries
+    }
+
+    val initialCached = remember(kind) { KlipyClient.peekCachedTrending(kind) }
 
     var searchQuery by remember(kind) { mutableStateOf("") }
     var selectedCategory by remember(kind) { mutableStateOf("Trending") }
-    var items by remember(kind) { mutableStateOf<List<KlipyMediaItem>>(emptyList()) }
-    var currentPage by remember(kind) { mutableIntStateOf(1) }
-    var hasNext by remember(kind) { mutableStateOf(false) }
+    var items by remember(kind) { mutableStateOf(initialCached?.items.orEmpty()) }
+    var loadedQueryKey by remember(kind) { mutableStateOf(if (initialCached != null) "" else null as String?) }
+    var currentPage by remember(kind) { mutableIntStateOf(initialCached?.currentPage ?: 1) }
+    var hasNext by remember(kind) { mutableStateOf(initialCached?.hasNext ?: true) }
     var isLoading by remember(kind) { mutableStateOf(false) }
     var isLoadingMore by remember(kind) { mutableStateOf(false) }
     var errorMessage by remember(kind) { mutableStateOf<String?>(null) }
+    var loadMoreError by remember(kind) { mutableStateOf<String?>(null) }
     var retryToken by remember(kind) { mutableIntStateOf(0) }
+    var loadMoreRetryTick by remember(kind) { mutableIntStateOf(0) }
+    var activeFallbackIdx by remember(kind) { mutableIntStateOf(-1) }
+    var fallbackExhausted by remember(kind) { mutableStateOf(false) }
+    var consecutiveEmptyPages by remember(kind) { mutableIntStateOf(0) }
 
     val configured = remember { KlipyClient.isConfigured() }
 
@@ -109,13 +150,42 @@ fun KlipyMediaTrayContent(
         }
     }
 
+    // Initial load / query change (keeps cached Trending visible immediately with zero flash)
     LaunchedEffect(kind, effectiveQuery, retryToken, configured) {
         if (!configured) return@LaunchedEffect
         if (searchQuery.isNotBlank()) {
-            delay(360L)
+            delay(320L)
         }
-        isLoading = true
+
+        val queryChanged = loadedQueryKey != effectiveQuery
+        if (queryChanged) {
+            if (effectiveQuery.isBlank()) {
+                val cached = KlipyClient.peekCachedTrending(kind)
+                if (cached != null) {
+                    items = cached.items
+                    currentPage = cached.currentPage
+                    hasNext = cached.hasNext
+                } else {
+                    items = emptyList()
+                    currentPage = 1
+                    hasNext = true
+                }
+            } else {
+                items = emptyList()
+                currentPage = 1
+                hasNext = true
+            }
+        }
+
+        activeFallbackIdx = -1
+        fallbackExhausted = false
+        consecutiveEmptyPages = 0
+        loadMoreError = null
         errorMessage = null
+        if (items.isEmpty()) {
+            isLoading = true
+        }
+
         val res = if (effectiveQuery.isBlank()) {
             KlipyClient.fetchTrending(kind = kind, customerId = customerId, page = 1, perPage = 24)
         } else {
@@ -123,8 +193,10 @@ fun KlipyMediaTrayContent(
         }
         res.onSuccess { pageResult ->
             items = pageResult.items
+            loadedQueryKey = effectiveQuery
             currentPage = pageResult.currentPage
             hasNext = pageResult.hasNext
+            prewarmThumbnails(context, pageResult.items)
         }.onFailure { err ->
             if (items.isEmpty()) {
                 errorMessage = err.message ?: "Unable to load ${kind.pathSegment}."
@@ -134,30 +206,111 @@ fun KlipyMediaTrayContent(
     }
 
     val gridState = rememberLazyGridState()
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            hasNext && !isLoading && !isLoadingMore && items.isNotEmpty() && lastVisible >= items.size - 4
-        }
-    }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (!shouldLoadMore || !configured) return@LaunchedEffect
-        isLoadingMore = true
-        val nextPage = currentPage + 1
-        val res = if (effectiveQuery.isBlank()) {
-            KlipyClient.fetchTrending(kind = kind, customerId = customerId, page = nextPage, perPage = 24)
-        } else {
-            KlipyClient.search(kind = kind, query = effectiveQuery, customerId = customerId, page = nextPage, perPage = 24)
+    // Continuous infinite pagination without cancellation-on-scroll or infinite spinner loops
+    LaunchedEffect(kind, effectiveQuery, retryToken, configured) {
+        if (!configured) return@LaunchedEffect
+        snapshotFlow {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(lastVisible, items.size, loadMoreRetryTick)
+        }.collect { (lastVisible, totalCount, _) ->
+            if (isLoading || isLoadingMore || totalCount == 0 || loadMoreError != null) return@collect
+            val canContinue = hasNext || (effectiveQuery.isBlank() && !fallbackExhausted)
+            if (!canContinue) return@collect
+
+            val prefetchThreshold = (totalCount - 8).coerceAtLeast(0)
+            if (lastVisible < prefetchThreshold) return@collect
+
+            isLoadingMore = true
+            try {
+                // Loop up to 2 attempts if a page only contained duplicates, then pause or move to next fallback
+                var attempts = 0
+                while (attempts < 2) {
+                    attempts++
+                    val nextRes = when {
+                        effectiveQuery.isNotBlank() -> {
+                            if (!hasNext) break
+                            val targetPage = currentPage + 1
+                            KlipyClient.search(
+                                kind = kind,
+                                query = effectiveQuery,
+                                customerId = customerId,
+                                page = targetPage,
+                                perPage = 24
+                            ) to targetPage
+                        }
+                        activeFallbackIdx < 0 && hasNext -> {
+                            val targetPage = currentPage + 1
+                            KlipyClient.fetchTrending(
+                                kind = kind,
+                                customerId = customerId,
+                                page = targetPage,
+                                perPage = 24
+                            ) to targetPage
+                        }
+                        hasNext && activeFallbackIdx in fallbackQueries.indices -> {
+                            val targetPage = currentPage + 1
+                            KlipyClient.search(
+                                kind = kind,
+                                query = fallbackQueries[activeFallbackIdx],
+                                customerId = customerId,
+                                page = targetPage,
+                                perPage = 24
+                            ) to targetPage
+                        }
+                        else -> {
+                            // Trending or current fallback category reached its end -> move to next discovery query
+                            val nextIdx = activeFallbackIdx + 1
+                            if (nextIdx >= fallbackQueries.size) {
+                                fallbackExhausted = true
+                                hasNext = false
+                                break
+                            }
+                            activeFallbackIdx = nextIdx
+                            consecutiveEmptyPages = 0
+                            KlipyClient.search(
+                                kind = kind,
+                                query = fallbackQueries[nextIdx],
+                                customerId = customerId,
+                                page = 1,
+                                perPage = 24
+                            ) to 1
+                        }
+                    }
+
+                    val (res, requestedPage) = nextRes
+                    var shouldStopAfterAttempt = true
+                    res.onSuccess { pageResult ->
+                        val existingIds = items.asSequence().map { it.id }.toHashSet()
+                        val newItems = pageResult.items.filter { it.id !in existingIds }
+                        currentPage = pageResult.currentPage.coerceAtLeast(requestedPage)
+                        hasNext = pageResult.hasNext
+
+                        if (newItems.isNotEmpty()) {
+                            items = items + newItems
+                            consecutiveEmptyPages = 0
+                            prewarmThumbnails(context, newItems)
+                            shouldStopAfterAttempt = true
+                        } else {
+                            consecutiveEmptyPages++
+                            if (effectiveQuery.isBlank() && consecutiveEmptyPages >= 2) {
+                                hasNext = false
+                            } else if (effectiveQuery.isNotBlank() && consecutiveEmptyPages >= 3) {
+                                hasNext = false
+                            }
+                            shouldStopAfterAttempt = !hasNext && effectiveQuery.isNotBlank()
+                        }
+                    }.onFailure { err ->
+                        loadMoreError = err.message ?: "Tap to load more"
+                        shouldStopAfterAttempt = true
+                    }
+
+                    if (shouldStopAfterAttempt || fallbackExhausted) break
+                }
+            } finally {
+                isLoadingMore = false
+            }
         }
-        res.onSuccess { pageResult ->
-            val existingIds = items.asSequence().map { it.id }.toHashSet()
-            val merged = items + pageResult.items.filter { it.id !in existingIds }
-            items = merged
-            currentPage = pageResult.currentPage
-            hasNext = pageResult.hasNext
-        }
-        isLoadingMore = false
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -397,6 +550,25 @@ fun KlipyMediaTrayContent(
                                         modifier = Modifier.size(22.dp),
                                         strokeWidth = 2.dp
                                     )
+                                }
+                            }
+                        } else if (loadMoreError != null) {
+                            item(span = { GridItemSpan(columns) }) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            loadMoreError = null
+                                            loadMoreRetryTick++
+                                        },
+                                        modifier = Modifier.testTag("klipy_load_more_retry_${kind.pathSegment}")
+                                    ) {
+                                        Text("Tap to retry")
+                                    }
                                 }
                             }
                         }
