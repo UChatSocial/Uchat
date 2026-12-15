@@ -161,19 +161,18 @@ fun KlipyMediaTrayContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Mandatory KLIPY Search Bar ("Search KLIPY") + Attribution
+        // Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .height(38.dp)
                     .border(1.dp, LocalUChatColors.current.divider, RoundedCornerShape(50))
             ) {
@@ -196,7 +195,10 @@ fun KlipyMediaTrayContent(
                     ) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.search_klipy_hint),
+                                text = stringResource(
+                                    if (kind == KlipyMediaKind.GIFS) R.string.search_gifs_hint
+                                    else R.string.search_stickers_hint
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -233,14 +235,6 @@ fun KlipyMediaTrayContent(
                     }
                 }
             }
-
-            Text(
-                text = stringResource(R.string.powered_by_klipy),
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                fontWeight = FontWeight.Medium
-            )
         }
 
         // Quick Categories Row

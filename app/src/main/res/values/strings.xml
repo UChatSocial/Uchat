@@ -21,6 +21,6 @@
     <string name="tray_tab_stickers">Stickers</string>
     <string name="tray_tab_gifs">GIFs</string>
     <string name="tray_tab_emojis">Emojis</string>
-    <string name="search_klipy_hint">Search KLIPY</string>
-    <string name="powered_by_klipy">Powered by KLIPY</string>
+    <string name="search_gifs_hint">Search GIFs</string>
+    <string name="search_stickers_hint">Search stickers</string>
 </resources>

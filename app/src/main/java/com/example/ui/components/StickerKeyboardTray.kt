@@ -182,7 +182,7 @@ fun StickerKeyboardTray(
                                     Text(text = "✨", fontSize = 16.sp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "KLIPY Stickers",
+                                        text = "Online Stickers",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
