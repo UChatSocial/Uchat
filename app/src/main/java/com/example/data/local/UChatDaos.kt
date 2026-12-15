@@ -292,6 +292,12 @@ interface LocalMediaDao {
     @Query("DELETE FROM local_media WHERE ownerUid = :ownerUid")
     suspend fun deleteAllForUser(ownerUid: String)
 
+    @Query("SELECT * FROM local_media WHERE ownerUid = :ownerUid AND messageId = :messageId")
+    suspend fun getByMessageIdForOwner(ownerUid: String, messageId: String): List<LocalMediaEntity>
+
+    @Query("DELETE FROM local_media WHERE ownerUid = :ownerUid AND messageId = :messageId")
+    suspend fun deleteByMessageIdForOwner(ownerUid: String, messageId: String)
+
     @Query("SELECT * FROM local_media WHERE messageId = :messageId")
     suspend fun getByMessageIdAllOwners(messageId: String): List<LocalMediaEntity>
 

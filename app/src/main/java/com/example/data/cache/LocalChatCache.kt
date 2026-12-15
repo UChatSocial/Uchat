@@ -42,10 +42,8 @@ class LocalChatCache(private val appContext: Context) {
     private val chatPrefsMem = ConcurrentHashMap<String, Map<String, ChatPref>>()
     private val messagesMem = ConcurrentHashMap<String, List<ChatMessage>>()
     private val callsMem = ConcurrentHashMap<String, List<CallRecord>>()
-    @Volatile
-    private var channelsMem: List<Channel>? = null
-    @Volatile
-    private var discoverableProfilesMem: List<UserProfile>? = null
+    private val channelsMem = ConcurrentHashMap<String, List<Channel>>()
+    private val discoverableProfilesMem = ConcurrentHashMap<String, List<UserProfile>>()
 
     private fun userDir(userId: String): File {
         val safeUid = userId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80).ifBlank { "default" }
@@ -174,20 +172,20 @@ class LocalChatCache(private val appContext: Context) {
     }
 
     fun getDiscoverableProfiles(userId: String): List<UserProfile>? {
-        discoverableProfilesMem?.let { return it }
+        discoverableProfilesMem[userId]?.let { return it }
         val text = readFileText(File(userDir(userId), "discoverable_profiles.json")) ?: return null
         return runCatching {
             val arr = JSONArray(text)
             List(arr.length()) { i -> decodeProfile(arr.getJSONObject(i)) }
         }.getOrNull()?.also {
-            discoverableProfilesMem = it
+            discoverableProfilesMem[userId] = it
         }
     }
 
     fun putDiscoverableProfiles(userId: String, profiles: List<UserProfile>) {
-        discoverableProfilesMem = profiles
+        discoverableProfilesMem[userId] = profiles
         val arr = JSONArray().apply {
-            profiles.take(100).forEach { put(encodeProfile(it, forDisk = true)) }
+            profiles.take(100).forEach { put(encodeProfile(it, forDisk = true, allowInlineAvatar = false)) }
         }
         writeFileAtomicAsync(File(userDir(userId), "discoverable_profiles.json"), arr.toString())
     }
@@ -215,22 +213,31 @@ class LocalChatCache(private val appContext: Context) {
     }
 
     fun getChannels(userId: String): List<Channel>? {
-        channelsMem?.let { return it }
+        channelsMem[userId]?.let { return it }
         val text = readFileText(File(userDir(userId), "channels.json")) ?: return null
         return runCatching {
             val arr = JSONArray(text)
             List(arr.length()) { i -> decodeChannel(arr.getJSONObject(i)) }
         }.getOrNull()?.also {
-            channelsMem = it
+            channelsMem[userId] = it
         }
     }
 
     fun putChannels(userId: String, channels: List<Channel>) {
-        channelsMem = channels
+        channelsMem[userId] = channels
         val arr = JSONArray().apply {
             channels.take(80).forEach { put(encodeChannel(it, forDisk = true)) }
         }
         writeFileAtomicAsync(File(userDir(userId), "channels.json"), arr.toString())
+    }
+
+    fun clearLegacyMessagesFolder(userId: String) {
+        val prefix = "$userId|"
+        messagesMem.keys.filter { it.startsWith(prefix) }.forEach { messagesMem.remove(it) }
+        runCatching {
+            val msgDir = File(userDir(userId), "messages")
+            if (msgDir.exists()) msgDir.deleteRecursively()
+        }
     }
 
     fun clearUserCache(userId: String) {
@@ -239,8 +246,8 @@ class LocalChatCache(private val appContext: Context) {
         conversationsMem.remove(userId)
         chatPrefsMem.remove(userId)
         callsMem.remove(userId)
-        channelsMem = null
-        discoverableProfilesMem = null
+        channelsMem.remove(userId)
+        discoverableProfilesMem.remove(userId)
         val prefix = "$userId|"
         messagesMem.keys.filter { it.startsWith(prefix) }.forEach { messagesMem.remove(it) }
         runCatching { userDir(userId).deleteRecursively() }
@@ -261,14 +268,15 @@ class LocalChatCache(private val appContext: Context) {
         }
     }
 
-    private fun trimMediaForDisk(value: String?, forDisk: Boolean): String? {
+    private fun trimMediaForDisk(value: String?, forDisk: Boolean, allowInline: Boolean = true): String? {
         if (value.isNullOrBlank()) return null
         if (!forDisk) return value
         if (value.startsWith("https://") || value.startsWith("http://")) return value
+        if (!allowInline) return null
         return if (value.length <= MAX_INLINE_MEDIA_CHARS_FOR_DISK) value else null
     }
 
-    private fun encodeProfile(p: UserProfile, forDisk: Boolean): JSONObject = JSONObject().apply {
+    private fun encodeProfile(p: UserProfile, forDisk: Boolean, allowInlineAvatar: Boolean = true): JSONObject = JSONObject().apply {
         put("id", p.id)
         put("userId", p.userId)
         put("username", p.username)
@@ -276,7 +284,7 @@ class LocalChatCache(private val appContext: Context) {
         put("displayName", p.displayName)
         put("displayNameLower", p.displayNameLower)
         put("about", p.about)
-        trimMediaForDisk(p.avatarBase64, forDisk)?.let { put("avatarBase64", it) }
+        trimMediaForDisk(p.avatarBase64, forDisk, allowInline = allowInlineAvatar)?.let { put("avatarBase64", it) }
         put("online", p.online)
         p.lastSeen?.epochMillis?.let { put("lastSeen", it) }
         put("showLastSeen", p.showLastSeen)

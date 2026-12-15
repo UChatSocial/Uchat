@@ -165,23 +165,28 @@ jobs:
             echo "cert_sha256=${CERT_SHA256:-unknown}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Configure Supabase environment (optional secrets)
+      - name: Configure environment secrets (optional secrets)
         shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          KLIPY_API_KEY: ${{ secrets.KLIPY_API_KEY }}
         run: |
           set -euo pipefail
           CLEAN_URL="$(printf '%s' "${SUPABASE_URL:-}" | tr -d '\r\n' | sed -E 's/^[[:space:]"'\'']+|[[:space:]"'\'']+$//g')"
           CLEAN_KEY="$(printf '%s' "${SUPABASE_ANON_KEY:-}" | tr -d '\r\n' | sed -E 's/^[[:space:]"'\'']+|[[:space:]"'\'']+$//g')"
+          CLEAN_KLIPY="$(printf '%s' "${KLIPY_API_KEY:-}" | tr -d '\r\n' | sed -E 's/^[[:space:]"'\'']+|[[:space:]"'\'']+$//g')"
           if [ -n "$CLEAN_URL" ] && [ -n "$CLEAN_KEY" ]; then
             {
               printf 'SUPABASE_URL=%s\n' "$CLEAN_URL"
               printf 'SUPABASE_ANON_KEY=%s\n' "$CLEAN_KEY"
+              if [ -n "$CLEAN_KLIPY" ]; then
+                printf 'KLIPY_API_KEY=%s\n' "$CLEAN_KLIPY"
+              fi
             } > .env
-            echo "Configured Supabase environment from repository secrets."
+            echo "Configured environment secrets for APK build."
           else
-            echo "Using .env.example defaults for build (set SUPABASE_URL and SUPABASE_ANON_KEY repository secrets to enable Supabase in the APK)."
+            echo "Using .env.example defaults for build (set SUPABASE_URL, SUPABASE_ANON_KEY, and KLIPY_API_KEY repository secrets to enable all services in the APK)."
           fi
 
       - name: Build debug APK

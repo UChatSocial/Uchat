@@ -25,6 +25,11 @@ class ProfileRepository(
     private val supabase: SupabaseClient,
     private val cache: LocalChatCache? = null
 ) {
+    @Volatile
+    private var lastOnlineHeartbeatUid: String? = null
+    @Volatile
+    private var lastOnlineHeartbeatMs: Long = 0L
+
     private fun requireUserId(): String = supabase.requireUserId()
 
     private fun nowIso(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
@@ -129,7 +134,7 @@ class ProfileRepository(
     fun observeDirectoryProfiles(includePrivate: Boolean): Flow<List<UserProfile>> =
         supabase.observeTable(
             tables = setOf("profiles"),
-            fallbackPollMs = 120_000L,
+            fallbackPollMs = 180_000L,
             initialCached = {
                 val uid = supabase.currentUserId()
                 if (uid != null) cache?.getDiscoverableProfiles(uid) else null
@@ -473,6 +478,10 @@ class ProfileRepository(
 
     suspend fun setOnlineStatus(online: Boolean): Result<Unit> {
         val uid = supabase.currentUserId() ?: return Result.success(Unit)
+        val nowMs = System.currentTimeMillis()
+        if (online && lastOnlineHeartbeatUid == uid && (nowMs - lastOnlineHeartbeatMs) < 20_000L) {
+            return Result.success(Unit)
+        }
         return try {
             val now = nowIso()
             val updates = JSONObject().apply {
@@ -487,6 +496,13 @@ class ProfileRepository(
                 returnRepresentation = false,
                 broadcast = false
             )
+            if (online) {
+                lastOnlineHeartbeatUid = uid
+                lastOnlineHeartbeatMs = nowMs
+            } else {
+                lastOnlineHeartbeatUid = null
+                lastOnlineHeartbeatMs = 0L
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -528,7 +544,7 @@ class ProfileRepository(
                 if (settings.ringtoneUri != null) put("ringtone_uri", settings.ringtoneUri.take(500))
                 put("updated_at", nowIso())
             }
-            supabase.restPost("user_settings", body, upsert = true, onConflict = "user_id")
+            supabase.restPost("user_settings", body, upsert = true, onConflict = "user_id", returnRepresentation = false)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -675,7 +691,13 @@ class ProfileRepository(
             val body = JSONObject().apply {
                 put("e2ee_public_key", publicKeyBase64)
             }
-            supabase.restPatch("profiles", listOf("id" to "eq.$userId"), body)
+            supabase.restPatch(
+                table = "profiles",
+                queryParams = listOf("id" to "eq.$userId"),
+                body = body,
+                returnRepresentation = false,
+                broadcast = false
+            )
         }
     }
 

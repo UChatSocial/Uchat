@@ -40,6 +40,14 @@ private const val SB_TAG = "SupabaseClient"
 private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 private const val MEDIA_BUCKET = "uchat-media"
 private const val REALTIME_TOPIC = "realtime:uchat-sync"
+private val PRIVATE_USER_TABLES = setOf(
+    "chat_prefs",
+    "contacts",
+    "blocked_users",
+    "followed_channels",
+    "user_settings",
+    "user_sessions"
+)
 
 object SupabaseConfig {
     private fun sanitize(raw: String): String =
@@ -135,7 +143,10 @@ class SupabaseClient(
     fun notifyLocalChange(vararg tables: String) {
         tables.forEach { table ->
             _tableChanges.tryEmit(table)
-            broadcastTableChange(table)
+            // User-private tables never need global cross-user WebSocket broadcasts
+            if (table !in PRIVATE_USER_TABLES) {
+                broadcastTableChange(table)
+            }
         }
     }
 
@@ -211,8 +222,8 @@ class SupabaseClient(
         val clean = table.ifBlank { "*" }
         // Throttle noisy remote profile presence updates so one user's heartbeat never triggers N^2 fan-out
         val minGapMs = when (clean) {
-            "profiles" -> 15_000L
-            "channels", "followed_channels", "contacts", "blocked_users", "user_settings" -> 5_000L
+            "profiles" -> 45_000L
+            "channels", "followed_channels", "contacts", "blocked_users", "user_settings" -> 8_000L
             else -> 250L
         }
         val now = System.currentTimeMillis()
@@ -220,6 +231,58 @@ class SupabaseClient(
         if (now - prev >= minGapMs) {
             lastRealtimeEmitMs[clean] = now
             _tableChanges.tryEmit(clean)
+        }
+    }
+
+    private fun isPostgresChangeRelevantForCurrentUser(table: String, data: JSONObject?): Boolean {
+        val uid = currentUserId() ?: return false
+        val record = data?.optJSONObject("record")?.takeIf { it.length() > 0 }
+            ?: data?.optJSONObject("old_record")?.takeIf { it.length() > 0 }
+            ?: return true
+
+        return when (table) {
+            "messages", "conversations" -> {
+                val members = record.optJSONArray("member_uids")
+                if (members != null && members.length() > 0) {
+                    var found = false
+                    for (i in 0 until members.length()) {
+                        if (members.optString(i, "") == uid) {
+                            found = true
+                            break
+                        }
+                    }
+                    found
+                } else {
+                    val senderId = record.optString("sender_id", "")
+                    senderId.isBlank() || senderId == uid
+                }
+            }
+            "calls", "call_ice_candidates" -> {
+                val participants = record.optJSONArray("participant_uids")
+                if (participants != null && participants.length() > 0) {
+                    var found = false
+                    for (i in 0 until participants.length()) {
+                        if (participants.optString(i, "") == uid) {
+                            found = true
+                            break
+                        }
+                    }
+                    found
+                } else {
+                    val caller = record.optString("caller_id", "")
+                    val callee = record.optString("callee_id", "")
+                    (caller.isBlank() && callee.isBlank()) || caller == uid || callee == uid
+                }
+            }
+            "chat_prefs", "contacts", "blocked_users", "followed_channels" -> {
+                val ownerId = record.optString("owner_id", "")
+                ownerId.isBlank() || ownerId == uid
+            }
+            "user_settings", "user_sessions" -> {
+                val userId = record.optString("user_id", "")
+                userId.isBlank() || userId == uid
+            }
+            else -> true
         }
     }
 
@@ -317,11 +380,16 @@ class SupabaseClient(
                         "postgres_changes" -> {
                             val data = msg.optJSONObject("payload")?.optJSONObject("data")
                             val table = data?.optString("table", "").orEmpty()
-                            emitTableChangeThrottled(table)
+                            if (isPostgresChangeRelevantForCurrentUser(table, data)) {
+                                emitTableChangeThrottled(table)
+                            }
                         }
                         "INSERT", "UPDATE", "DELETE" -> {
-                            val table = msg.optJSONObject("payload")?.optString("table", "").orEmpty()
-                            emitTableChangeThrottled(table)
+                            val payloadObj = msg.optJSONObject("payload")
+                            val table = payloadObj?.optString("table", "").orEmpty()
+                            if (isPostgresChangeRelevantForCurrentUser(table, payloadObj)) {
+                                emitTableChangeThrottled(table)
+                            }
                         }
                     }
                 } catch (_: Exception) {

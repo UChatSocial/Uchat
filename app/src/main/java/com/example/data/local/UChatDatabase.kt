@@ -23,6 +23,14 @@ abstract class UChatDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun localMediaDao(): LocalMediaDao
 
+    fun checkpointWal() {
+        runCatching {
+            openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                cursor.moveToFirst()
+            }
+        }
+    }
+
     companion object {
         @Volatile
         private var instance: UChatDatabase? = null

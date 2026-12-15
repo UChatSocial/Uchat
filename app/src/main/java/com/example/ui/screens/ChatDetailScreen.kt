@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -101,6 +102,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +136,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.klipy.KlipyClient
+import com.example.data.klipy.KlipyMediaKind
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UiState
@@ -153,6 +157,7 @@ import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.KlipyAnimatedImage
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.RichTextFormattingToolbar
@@ -290,13 +295,24 @@ fun ChatDetailScreen(
         showStickerTray = false
     }
 
-    // Typing indicator debounce
+    // Typing indicator debounce (throttled to avoid per-keystroke Supabase PATCH + conversation reloads)
+    var wasTypingSent by remember(conversation.id) { mutableStateOf(false) }
+    var lastTypingSentMs by remember(conversation.id) { mutableStateOf(0L) }
     LaunchedEffect(composerText.text) {
         if (!peerBlocksReplies && composerText.text.isNotBlank()) {
-            viewModel.setTyping(conversation.id, true)
-            delay(2500L)
-            viewModel.setTyping(conversation.id, false)
-        } else {
+            val now = System.currentTimeMillis()
+            if (!wasTypingSent || (now - lastTypingSentMs) >= 2_000L) {
+                wasTypingSent = true
+                lastTypingSentMs = now
+                viewModel.setTyping(conversation.id, true)
+            }
+            delay(2_500L)
+            if (wasTypingSent) {
+                wasTypingSent = false
+                viewModel.setTyping(conversation.id, false)
+            }
+        } else if (wasTypingSent) {
+            wasTypingSent = false
             viewModel.setTyping(conversation.id, false)
         }
     }
@@ -1013,7 +1029,8 @@ fun ChatDetailScreen(
                             )
                             Text(
                                 text = when (target.messageType) {
-                                    "sticker" -> if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
+                                    "sticker", "klipy_sticker" -> if (!target.mediaName.isNullOrBlank()) "🎨 Sticker • ${target.mediaName}" else "🎨 Sticker"
+                                    "gif" -> if (!target.mediaName.isNullOrBlank()) "🎞️ GIF • ${target.mediaName}" else "🎞️ GIF"
                                     "animated_emoji" -> "${target.text.ifBlank { "✨" }} Animated Emoji"
                                     else -> stripRichFormatting(target.text).ifBlank { "[${target.messageType}]" }
                                 },
@@ -1358,6 +1375,7 @@ fun ChatDetailScreen(
 
                         AnimatedVisibility(visible = showStickerTray) {
                             StickerKeyboardTray(
+                                customerId = myUid,
                                 onSelectSticker = { sticker ->
                                     viewModel.sendMessage(
                                         conversation = conversation,
@@ -1374,6 +1392,30 @@ fun ChatDetailScreen(
                                         messageType = "animated_emoji",
                                         text = emojiItem.emoji,
                                         mediaName = emojiItem.id,
+                                        replyTo = replyTarget
+                                    )
+                                    replyTarget = null
+                                },
+                                onSelectKlipyGif = { gifItem ->
+                                    KlipyClient.trackShareAsync(KlipyMediaKind.GIFS, gifItem.slug, myUid)
+                                    viewModel.sendMessage(
+                                        conversation = conversation,
+                                        messageType = "gif",
+                                        text = "",
+                                        mediaBase64 = gifItem.sendUrl,
+                                        mediaName = gifItem.title.ifBlank { "GIF" },
+                                        replyTo = replyTarget
+                                    )
+                                    replyTarget = null
+                                },
+                                onSelectKlipySticker = { stickerItem ->
+                                    KlipyClient.trackShareAsync(KlipyMediaKind.STICKERS, stickerItem.slug, myUid)
+                                    viewModel.sendMessage(
+                                        conversation = conversation,
+                                        messageType = "klipy_sticker",
+                                        text = "",
+                                        mediaBase64 = stickerItem.sendUrl,
+                                        mediaName = stickerItem.title.ifBlank { "Sticker" },
                                         replyTo = replyTarget
                                     )
                                     replyTarget = null
@@ -2147,26 +2189,39 @@ private fun MessageBubbleItem(
         }
     }
 
+    val isKlipySticker = remember(message.messageType, message.mediaBase64, message.deleted) {
+        message.messageType == "klipy_sticker" && !message.deleted &&
+            !message.mediaBase64.isNullOrBlank() &&
+            (message.mediaBase64.startsWith("https://") || message.mediaBase64.startsWith("http://"))
+    }
+    val isKlipyGif = remember(message.messageType, message.mediaBase64, message.deleted) {
+        message.messageType == "gif" && !message.deleted &&
+            !message.mediaBase64.isNullOrBlank() &&
+            (message.mediaBase64.startsWith("https://") || message.mediaBase64.startsWith("http://"))
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 1.dp),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
-        if (resolvedSticker != null || resolvedAnimatedEmoji != null) {
+        if (resolvedSticker != null || resolvedAnimatedEmoji != null || isKlipySticker || isKlipyGif) {
             val isPineappleSticker = resolvedSticker is ChatSticker.AnimatedPineappleSticker
             var stickerBurstTick by remember(message.id) { mutableIntStateOf(0) }
-            // WhatsApp & Telegram-style borderless transparent sticker or animated emoji
+            // WhatsApp & Telegram-style borderless transparent sticker, GIF, or animated emoji
             Column(
                 horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                 modifier = Modifier
-                    .widthIn(max = 224.dp)
+                    .widthIn(max = if (isKlipyGif) 252.dp else 224.dp)
                     .zIndex(if (isPineappleSticker && stickerBurstTick > 0) 6f else 0f)
                     .graphicsLayer { clip = false }
                     .combinedClickable(
                         onClick = {
                             if (isPineappleSticker) {
                                 stickerBurstTick++
+                            } else if (isKlipyGif) {
+                                onOpenImage()
                             }
                         },
                         onLongClick = onLongPress
@@ -2267,6 +2322,51 @@ private fun MessageBubbleItem(
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("animated_emoji_message_${resolvedAnimatedEmoji.id}")
                     )
+                } else if (isKlipySticker && !message.mediaBase64.isNullOrBlank()) {
+                    KlipyAnimatedImage(
+                        url = message.mediaBase64,
+                        contentDescription = message.mediaName ?: "KLIPY sticker",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(168.dp)
+                            .testTag("klipy_sticker_message_${message.id}")
+                    )
+                } else if (isKlipyGif && !message.mediaBase64.isNullOrBlank()) {
+                    var gifRatio by remember(message.id, message.mediaBase64) { mutableFloatStateOf(1.35f) }
+                    Box(
+                        modifier = Modifier
+                            .widthIn(min = 164.dp, max = 248.dp)
+                            .heightIn(min = 100.dp, max = 236.dp)
+                            .aspectRatio(gifRatio.coerceIn(0.68f, 1.85f), matchHeightConstraintsFirst = false)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                            .border(1.dp, bubbleBorderColor, RoundedCornerShape(16.dp))
+                            .testTag("gif_message_card_${message.id}")
+                    ) {
+                        KlipyAnimatedImage(
+                            url = message.mediaBase64,
+                            contentDescription = message.mediaName ?: "GIF",
+                            contentScale = ContentScale.Crop,
+                            onSuccessRatio = { ratio -> gifRatio = ratio.coerceIn(0.68f, 1.85f) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.52f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(7.dp)
+                        ) {
+                            Text(
+                                text = "GIF",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Floating translucent timestamp & ticks pill like WhatsApp / Telegram

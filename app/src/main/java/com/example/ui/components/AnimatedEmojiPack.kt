@@ -18,9 +18,11 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.disk.DiskCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.repeatCount
+import java.io.File
 
 data class AnimatedEmojiItem(
     val id: String,
@@ -39,7 +41,7 @@ data class AnimatedEmojiPack(
 /**
  * Shared Coil ImageLoader configured with native animated GIF decoding
  * (ImageDecoder on Android 9+ and GifDecoder on Android 7–8) so transparent
- * animated GIF emojis loop smoothly everywhere without frame ghosting.
+ * animated GIF emojis and remote KLIPY GIFs/Stickers loop smoothly everywhere.
  */
 object UChatGifImageLoader {
     @Volatile
@@ -47,13 +49,20 @@ object UChatGifImageLoader {
 
     fun get(context: Context): ImageLoader {
         return instance ?: synchronized(this) {
-            instance ?: ImageLoader.Builder(context.applicationContext)
+            val appCtx = context.applicationContext
+            instance ?: ImageLoader.Builder(appCtx)
                 .components {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         add(ImageDecoderDecoder.Factory())
                     } else {
                         add(GifDecoder.Factory())
                     }
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(appCtx.cacheDir, "coil_gif_cache"))
+                        .maxSizeBytes(50L * 1024L * 1024L)
+                        .build()
                 }
                 .crossfade(false)
                 .build()
@@ -144,4 +153,41 @@ fun AnimatedEmojiGlyph(
                 .background(Color.Transparent)
         )
     }
+}
+
+/**
+ * Renders a remote KLIPY animated GIF or transparent sticker URL smoothly using [UChatGifImageLoader].
+ */
+@Composable
+fun KlipyAnimatedImage(
+    url: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
+    onSuccessRatio: ((Float) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val gifImageLoader = remember(context) { UChatGifImageLoader.get(context) }
+    val request = remember(context, url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .repeatCount(-1)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        imageLoader = gifImageLoader,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onSuccess = { state ->
+            val s = state.painter.intrinsicSize
+            if (s.width > 0f && s.height > 0f) {
+                onSuccessRatio?.invoke(s.width / s.height)
+            }
+        },
+        modifier = modifier
+    )
 }

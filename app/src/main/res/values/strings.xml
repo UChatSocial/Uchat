@@ -18,4 +18,9 @@
     <string name="no_calls_title">No recent calls</string>
     <string name="no_calls_body">Start an audio or video call from any chat or tap the call button below.</string>
     <string name="sign_out">Sign out</string>
+    <string name="tray_tab_stickers">Stickers</string>
+    <string name="tray_tab_gifs">GIFs</string>
+    <string name="tray_tab_emojis">Emojis</string>
+    <string name="search_klipy_hint">Search KLIPY</string>
+    <string name="powered_by_klipy">Powered by KLIPY</string>
 </resources>

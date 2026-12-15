@@ -1502,6 +1502,7 @@ class UChatViewModel(
     fun refreshStorageSummary() {
         viewModelScope.launch {
             _storageLoading.value = true
+            updateChecker?.cleanupOldApks()
             val conversations = (conversationsState.value as? UiState.Success)?.data ?: emptyList()
             _storageSummary.value = chatRepo.computeStorageSummary(currentUserId, conversations)
             _storageLoading.value = false
@@ -1961,6 +1962,11 @@ class UChatViewModel(
 
     suspend fun checkSevenDayInactivityDeletion(): Boolean {
         return profileRepo.checkAndDeleteIfInactiveSevenDays(currentUserId).getOrDefault(false)
+    }
+
+    suspend fun purgeCurrentAccountLocalBackup() {
+        chatRepo.purgeUserLocalBackup(currentUserId)
+        com.example.data.security.E2eeCryptoManager.clearUserKeys(currentUserId)
     }
 
     fun refreshAdminData() {

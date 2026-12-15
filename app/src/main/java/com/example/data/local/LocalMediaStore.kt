@@ -283,7 +283,7 @@ class LocalMediaStore(
         }
 
         val record = LocalMediaEntity(
-            id = "${messageId}_${category}",
+            id = "${safeUid(ownerUid)}_${messageId}_${category}",
             ownerUid = ownerUid,
             messageId = messageId,
             conversationId = conversationId,
@@ -312,6 +312,7 @@ class LocalMediaStore(
         ownerUid: String,
         conversations: List<Conversation>
     ): LocalStorageSummary = withContext(Dispatchers.IO) {
+        sweepOrphanedMediaFiles(ownerUid)
         val dbBytes = UChatDatabase.getDatabaseSizeBytes(appContext)
         val cacheBytes = MediaUtils.calculateCacheBytes(appContext)
         val titleMap = conversations.associate { it.id to it.displayTitle(ownerUid) }
@@ -430,6 +431,7 @@ class LocalMediaStore(
                 runCatching { File(path).delete() }
             }
         }
+        database.checkpointWal()
         targets.size
     }
 
@@ -454,26 +456,78 @@ class LocalMediaStore(
         messageDao.clearAllLocalMediaForUser(ownerUid)
         val userMediaRoot = File(File(appContext.filesDir, "uchat_media"), safeUid(ownerUid))
         runCatching { userMediaRoot.deleteRecursively() }
+        database.checkpointWal()
         all.size
     }
 
     /**
+     * Deletes local media rows & unreferenced physical files for a message strictly for [ownerUid],
+     * preserving sibling accounts on the same device and deduplicated files still used by other messages.
+     */
+    suspend fun deleteMediaForMessage(ownerUid: String, messageId: String) = withContext(Dispatchers.IO) {
+        if (ownerUid.isBlank() || messageId.isBlank()) return@withContext
+        runCatching {
+            val rows = mediaDao.getByMessageIdForOwner(ownerUid, messageId)
+            mediaDao.deleteByMessageIdForOwner(ownerUid, messageId)
+            rows.map { it.localPath }.distinct().forEach { path ->
+                if (path.isNotBlank() && mediaDao.countReferencesToPath(ownerUid, path) == 0) {
+                    runCatching { File(path).delete() }
+                }
+            }
+        }
+    }
+
+    /**
      * Permanently deletes local media files and Room media index rows for a specific deleted message
-     * across all logged-in accounts on this device.
+     * across all logged-in accounts on this device (respecting content-hash deduplication references).
      */
     suspend fun deleteMediaForMessageEverywhere(messageId: String) = withContext(Dispatchers.IO) {
         if (messageId.isBlank()) return@withContext
         runCatching {
             val rows = mediaDao.getByMessageIdAllOwners(messageId)
             mediaDao.deleteByMessageIdAllOwners(messageId)
-            rows.forEach { rec ->
-                if (rec.localPath.isNotBlank()) {
+            rows.distinctBy { it.ownerUid to it.localPath }.forEach { rec ->
+                if (rec.localPath.isNotBlank() && mediaDao.countReferencesToPath(rec.ownerUid, rec.localPath) == 0) {
                     runCatching { File(rec.localPath).delete() }
                 }
             }
             val playCache = File(appContext.cacheDir, "uchat_play_${messageId.hashCode()}.m4a")
             if (playCache.exists()) {
                 runCatching { playCache.delete() }
+            }
+        }
+    }
+
+    /**
+     * Removes stray `.tmp` downloads, unreferenced orphaned media files in `uchat_media/<uid>`,
+     * and stale playback/voice cache files older than 24h so local backup never wastes space.
+     */
+    suspend fun sweepOrphanedMediaFiles(ownerUid: String) = withContext(Dispatchers.IO) {
+        if (ownerUid.isBlank()) return@withContext
+        val nowMs = System.currentTimeMillis()
+        runCatching {
+            val userMediaRoot = File(File(appContext.filesDir, "uchat_media"), safeUid(ownerUid))
+            if (userMediaRoot.exists()) {
+                val trackedPaths = mediaDao.getAllMediaSync(ownerUid).map { it.localPath }.toHashSet()
+                userMediaRoot.walkBottomUp().forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val isTmp = file.name.endsWith(".tmp")
+                    val ageMs = nowMs - file.lastModified()
+                    if ((isTmp && ageMs > 60_000L) || (ageMs > 60_000L && file.absolutePath !in trackedPaths)) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+        }
+        runCatching {
+            val staleCutoffMs = nowMs - (24L * 60L * 60L * 1000L)
+            appContext.cacheDir?.listFiles()?.forEach { child ->
+                val name = child.name
+                if ((name.startsWith("uchat_play_") || name.startsWith("uchat_voice_")) &&
+                    child.lastModified() in 1L until staleCutoffMs
+                ) {
+                    runCatching { child.deleteRecursively() }
+                }
             }
         }
     }

@@ -717,7 +717,7 @@ private fun AuthenticatedUChatApp(
                 android.widget.Toast.LENGTH_LONG
             ).show()
             onSignOutCurrentAccount {
-                viewModel.clearUserLocalCache()
+                viewModel.purgeCurrentAccountLocalBackup()
             }
             return@LaunchedEffect
         }

@@ -568,9 +568,12 @@ fun FullScreenImageViewer(
                         )
                     }
                     isUrl && !payload.mediaValue.isNullOrBlank() -> {
+                        val viewerCtx = androidx.compose.ui.platform.LocalContext.current
+                        val gifLoader = remember(viewerCtx) { UChatGifImageLoader.get(viewerCtx) }
                         AsyncImage(
                             model = payload.mediaValue,
-                            contentDescription = payload.caption.ifBlank { "Full screen photo" },
+                            imageLoader = gifLoader,
+                            contentDescription = payload.caption.ifBlank { "Full screen media" },
                             contentScale = ContentScale.Fit,
                             modifier = imgModifier
                         )

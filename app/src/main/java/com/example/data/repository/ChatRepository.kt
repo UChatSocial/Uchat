@@ -126,8 +126,8 @@ class ChatRepository(
             val expired = allMsgs.filter { it.createdAtMs in 1L until cutoffMs }
             if (expired.isNotEmpty()) {
                 for (m in expired) {
-                    messageDao.deleteByIdAllOwners(m.id)
-                    mediaStore.deleteMediaForMessageEverywhere(m.id)
+                    messageDao.deleteById(userId, m.id)
+                    mediaStore.deleteMediaForMessage(userId, m.id)
                     clearSeenAtMs(m.id)
                     if (m.remoteMediaUrl?.startsWith("http") == true) {
                         runCatching { supabase.deleteStorageObjectByPublicUrl(m.remoteMediaUrl) }
@@ -219,6 +219,7 @@ class ChatRepository(
                         }
                     }
                 }
+                cache?.clearLegacyMessagesFolder(userId)
             }.onFailure {
                 Log.w(CHAT_REPO_TAG, "Legacy cache migration skipped: ${it.message}")
             }
@@ -403,7 +404,8 @@ class ChatRepository(
                         table = "conversations",
                         queryParams = listOf(
                             "member_uids" to "cs.{\"$userId\"}",
-                            "order" to "last_message_at.desc"
+                            "order" to "last_message_at.desc",
+                            "limit" to "250"
                         )
                     )
                     List(rows.length()) { idx -> parseConversation(rows.getJSONObject(idx)) }
@@ -412,11 +414,13 @@ class ChatRepository(
                     val pendingConvIds = runCatching {
                         messageDao.getPendingOrFailedMessages(userId).map { it.conversationId }.toSet()
                     }.getOrDefault(emptySet())
-                    val localExisting = conversationDao.getConversationsSync(userId)
-                    for (localConv in localExisting) {
-                        if (localConv.id !in remoteIds && localConv.id !in pendingConvIds) {
-                            conversationDao.deleteById(userId, localConv.id)
-                            messageDao.deleteByConversation(userId, localConv.id)
+                    if (remoteConversations.size < 250) {
+                        val localExisting = conversationDao.getConversationsSync(userId)
+                        for (localConv in localExisting) {
+                            if (localConv.id !in remoteIds && localConv.id !in pendingConvIds) {
+                                conversationDao.deleteById(userId, localConv.id)
+                                messageDao.deleteByConversation(userId, localConv.id)
+                            }
                         }
                     }
 
@@ -516,7 +520,8 @@ class ChatRepository(
                 "voice" -> "🎤 Voice message"
                 "audio" -> "🎵 Audio"
                 "document" -> "📄 Document"
-                "sticker" -> "🎨 Sticker"
+                "sticker", "klipy_sticker" -> "🎨 Sticker"
+                "gif" -> "🎞️ GIF"
                 "location" -> "📍 Shared location"
                 "contact" -> "👤 Shared contact"
                 else -> ""
@@ -596,7 +601,8 @@ class ChatRepository(
                 "voice" -> "🎤 Voice message"
                 "audio" -> "🎵 Audio"
                 "document" -> "📄 Document"
-                "sticker" -> "🎨 Sticker"
+                "sticker", "klipy_sticker" -> "🎨 Sticker"
+                "gif" -> "🎞️ GIF"
                 else -> ""
             }
         }
@@ -741,10 +747,15 @@ class ChatRepository(
                             val inFetchedRange = remoteMessages.isNotEmpty() && local.createdAtMs >= oldestRemoteMs
                             val allDeletedOnServer = remoteMessages.isEmpty()
                             if (inFetchedRange || allDeletedOnServer) {
-                                messageDao.deleteByIdAllOwners(local.id)
-                                mediaStore.deleteMediaForMessageEverywhere(local.id)
-                                clearSeenAtMs(local.id)
-                                reconciledAnyDeletion = true
+                                if (isLikelyServerAutoPruned(local, nowSyncMs)) {
+                                    // Preserve recipient/other-session local backup after server 3h/12h post-seen prune
+                                    messageDao.markServerPruned(userId, local.id)
+                                } else {
+                                    messageDao.deleteById(userId, local.id)
+                                    mediaStore.deleteMediaForMessage(userId, local.id)
+                                    clearSeenAtMs(local.id)
+                                    reconciledAnyDeletion = true
+                                }
                             }
                         }
                         if (reconciledAnyDeletion) {
@@ -781,8 +792,8 @@ class ChatRepository(
                         for (rawMsg in remoteMessages) {
                             if (rawMsg.id.isBlank()) continue
                             if (rawMsg.deleted || rawMsg.text == "This message was deleted") {
-                                messageDao.deleteByIdAllOwners(rawMsg.id)
-                                mediaStore.deleteMediaForMessageEverywhere(rawMsg.id)
+                                messageDao.deleteById(userId, rawMsg.id)
+                                mediaStore.deleteMediaForMessage(userId, rawMsg.id)
                                 clearSeenAtMs(rawMsg.id)
                                 continue
                             }
@@ -797,8 +808,8 @@ class ChatRepository(
                                 rawMsg.text
                             }
                             if (decryptedText == "This message was deleted") {
-                                messageDao.deleteByIdAllOwners(rawMsg.id)
-                                mediaStore.deleteMediaForMessageEverywhere(rawMsg.id)
+                                messageDao.deleteById(userId, rawMsg.id)
+                                mediaStore.deleteMediaForMessage(userId, rawMsg.id)
                                 clearSeenAtMs(rawMsg.id)
                                 continue
                             }
@@ -896,6 +907,28 @@ class ChatRepository(
         remoteJob.cancel()
     }
 
+    private fun isLikelyServerAutoPruned(local: MessageEntity, nowMs: Long): Boolean {
+        if (local.deleted || local.syncStatus == "pending" || local.syncStatus == "failed") return false
+        val members = runCatching { jsonArrayToStringList(JSONArray(local.memberUidsJson)) }
+            .getOrDefault(emptyList())
+            .distinct()
+        if (members.size <= 1) return false // Saved Messages self-chats are never auto-pruned on server
+        val delivered = runCatching { jsonArrayToStringList(JSONArray(local.deliveredToJson)) }
+            .getOrDefault(emptyList())
+            .toSet()
+        val readBy = runCatching { jsonArrayToStringList(JSONArray(local.readByJson)) }
+            .getOrDefault(emptyList())
+            .toSet()
+        if (!members.all { it in delivered && it in readBy }) return false
+        val requiredAfterSeenMs = if (local.messageType.equals("image", ignoreCase = true)) {
+            SERVER_IMAGE_AFTER_SEEN_MS
+        } else {
+            SERVER_TEXT_VOICE_AFTER_SEEN_MS
+        }
+        val seenBasisMs = local.updatedAtMs.coerceAtLeast(local.createdAtMs)
+        return seenBasisMs > 0L && (nowMs - seenBasisMs) >= requiredAfterSeenMs
+    }
+
     private suspend fun acknowledgeLocalDelivery(
         conversationId: String,
         userId: String,
@@ -910,9 +943,11 @@ class ChatRepository(
                     put("updated_at", now)
                 }
                 supabase.restPatch(
-                    "messages",
-                    listOf("id" to "eq.${msg.id}", "conversation_id" to "eq.$conversationId"),
-                    body
+                    table = "messages",
+                    queryParams = listOf("id" to "eq.${msg.id}", "conversation_id" to "eq.$conversationId"),
+                    body = body,
+                    returnRepresentation = false,
+                    broadcast = false
                 )
             }
         }
@@ -1254,10 +1289,10 @@ class ChatRepository(
             contactUsername = contactUsername?.take(30),
             replyToId = replyTo?.id?.take(128),
             replyToText = replyTo?.let {
-                if (it.messageType == "sticker") {
-                    if (!it.mediaName.isNullOrBlank()) "🎨 Sticker • ${it.mediaName}" else "🎨 Sticker"
-                } else {
-                    it.text.ifBlank { "[${it.messageType}]" }
+                when (it.messageType) {
+                    "sticker", "klipy_sticker" -> if (!it.mediaName.isNullOrBlank()) "🎨 Sticker • ${it.mediaName}" else "🎨 Sticker"
+                    "gif" -> if (!it.mediaName.isNullOrBlank()) "🎞️ GIF • ${it.mediaName}" else "🎞️ GIF"
+                    else -> it.text.ifBlank { "[${it.messageType}]" }
                 }.take(200)
             },
             replyToSender = replyTo?.senderName?.take(60),
@@ -1489,7 +1524,8 @@ class ChatRepository(
         mediaDurationSec: Int?,
         contactName: String?
     ): String = when (messageType) {
-        "sticker" -> if (!mediaName.isNullOrBlank()) "🎨 Sticker • $mediaName" else "🎨 Sticker"
+        "sticker", "klipy_sticker" -> if (!mediaName.isNullOrBlank()) "🎨 Sticker • $mediaName" else "🎨 Sticker"
+        "gif" -> if (!mediaName.isNullOrBlank()) "🎞️ GIF • $mediaName" else "🎞️ GIF"
         "animated_emoji" -> cleanText.ifBlank { "✨ Emoji" }
         "image" -> if (cleanText.isNotBlank()) "📷 $cleanText" else "📷 Photo"
         "video" -> if (cleanText.isNotBlank()) "🎬 $cleanText" else "🎬 Video"
@@ -1510,7 +1546,13 @@ class ChatRepository(
                 put("typing_at", now)
                 put("updated_at", now)
             }
-            supabase.restPatch("conversations", listOf("id" to "eq.$conversationId"), body)
+            supabase.restPatch(
+                table = "conversations",
+                queryParams = listOf("id" to "eq.$conversationId"),
+                body = body,
+                returnRepresentation = false,
+                broadcast = false
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1608,7 +1650,8 @@ class ChatRepository(
             prevMsg.messageType == "voice" -> "🎤 Voice message"
             prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
             prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"
-            prevMsg.messageType == "sticker" -> "🎨 Sticker"
+            prevMsg.messageType == "sticker" || prevMsg.messageType == "klipy_sticker" -> "🎨 Sticker"
+            prevMsg.messageType == "gif" -> "🎞️ GIF"
             prevMsg.messageType == "animated_emoji" -> prevMsg.text.ifBlank { "✨ Emoji" }
             prevMsg.messageType == "location" -> "📍 Location"
             prevMsg.messageType == "contact" -> "👤 ${prevMsg.contactName ?: "Contact"}"
@@ -1752,9 +1795,11 @@ class ChatRepository(
                     put("updated_at", now)
                 }
                 supabase.restPatch(
-                    "messages",
-                    listOf("id" to "eq.${msg.id}", "conversation_id" to "eq.$conversationId"),
-                    body
+                    table = "messages",
+                    queryParams = listOf("id" to "eq.${msg.id}", "conversation_id" to "eq.$conversationId"),
+                    body = body,
+                    returnRepresentation = false,
+                    broadcast = false
                 )
             }
             Result.success(Unit)
@@ -1810,6 +1855,19 @@ class ChatRepository(
     suspend fun clearAllDownloadedMedia(userId: String): Int =
         mediaStore.clearAllDownloadedMedia(userId)
 
+    /**
+     * Completely removes all local Room conversations/messages, downloaded media files,
+     * and disk caches for a permanently deleted / expired account, then checkpoints WAL.
+     */
+    suspend fun purgeUserLocalBackup(userId: String) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        runCatching { messageDao.deleteAllForOwner(userId) }
+        runCatching { conversationDao.deleteAllForOwner(userId) }
+        runCatching { mediaStore.clearAllDownloadedMedia(userId) }
+        runCatching { cache?.clearUserCache(userId) }
+        database.checkpointWal()
+    }
+
     suspend fun updateChatPref(
         conversationId: String,
         pinned: Boolean? = null,
@@ -1838,9 +1896,11 @@ class ChatRepository(
                     put("updated_at", nowIso())
                 }
                 supabase.restPatch(
-                    "chat_prefs",
-                    listOf("owner_id" to "eq.$uid", "conversation_id" to "eq.$conversationId"),
-                    updates
+                    table = "chat_prefs",
+                    queryParams = listOf("owner_id" to "eq.$uid", "conversation_id" to "eq.$conversationId"),
+                    body = updates,
+                    returnRepresentation = false,
+                    broadcast = false
                 )
             } else {
                 val payload = JSONObject().apply {
@@ -1853,7 +1913,13 @@ class ChatRepository(
                     put("unread_count", (unreadCount ?: 0L).coerceAtLeast(0L))
                     put("updated_at", nowIso())
                 }
-                supabase.restPost("chat_prefs", payload, upsert = true, onConflict = "owner_id,conversation_id")
+                supabase.restPost(
+                    table = "chat_prefs",
+                    body = payload,
+                    upsert = true,
+                    onConflict = "owner_id,conversation_id",
+                    returnRepresentation = false
+                )
             }
             supabase.notifyLocalChange("chat_prefs")
             Result.success(Unit)
