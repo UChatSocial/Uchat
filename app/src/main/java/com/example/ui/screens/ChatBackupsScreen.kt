@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -31,7 +30,9 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,7 +41,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +66,7 @@ import com.example.data.backup.ChatBackupCoordinator
 import com.example.data.backup.ChatBackupPreferences
 import com.example.data.backup.ChatBackupScheduler
 import com.example.data.backup.DriveAuthOutcome
+import com.example.data.backup.GoogleAccountProfile
 import com.example.data.backup.GoogleDriveBackupClient
 import com.example.media.MediaUtils
 import com.example.ui.components.GlassAmbientBackdrop
@@ -101,9 +102,23 @@ fun ChatBackupsSubpage(
     var showAccountMenuDialog by remember { mutableStateOf(false) }
     var showRestoreConfirmDialog by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<PendingDriveAction?>(null) }
+    var pendingProfile by remember { mutableStateOf<GoogleAccountProfile?>(null) }
 
-    fun executeWithToken(action: PendingDriveAction, token: String) {
+    fun executeWithToken(
+        action: PendingDriveAction,
+        token: String,
+        accountProfile: GoogleAccountProfile?
+    ) {
         scope.launch {
+            if (accountProfile != null) {
+                ChatBackupPreferences.setGoogleAccount(
+                    context = context,
+                    userId = userId,
+                    email = accountProfile.email,
+                    displayName = accountProfile.displayName
+                )
+            }
+            ChatBackupPreferences.recordBackupError(context, userId, null)
             when (action) {
                 PendingDriveAction.CONNECT_ONLY -> {
                     ChatBackupCoordinator.refreshAccountAndRemoteInfo(context, userId, token)
@@ -116,7 +131,9 @@ fun ChatBackupsSubpage(
                             viewModel.showStatus(msg)
                         }
                         .onFailure { err ->
-                            viewModel.showStatus(err.message ?: "Connected to Google Drive")
+                            val errMsg = err.message ?: "Unable to verify Google Drive folder"
+                            ChatBackupPreferences.recordBackupError(context, userId, errMsg)
+                            viewModel.showStatus(errMsg)
                         }
                 }
                 PendingDriveAction.BACKUP_NOW -> {
@@ -148,39 +165,96 @@ fun ChatBackupsSubpage(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
         val action = pendingAction ?: PendingDriveAction.CONNECT_ONLY
+        val profile = pendingProfile
         pendingAction = null
-        if (activityResult.resultCode == Activity.RESULT_OK) {
-            GoogleDriveBackupClient.extractAuthResultFromIntent(context, activityResult.data)
-                .onSuccess { token ->
-                    executeWithToken(action, token)
-                }
-                .onFailure { err ->
-                    viewModel.showStatus(err.message ?: "Google Drive sign-in cancelled")
-                }
-        } else {
-            viewModel.showStatus("Google Drive access was not granted")
+        pendingProfile = null
+
+        // Always inspect activityResult.data via AuthorizationClient even when resultCode != RESULT_OK,
+        // because Play Services attaches ApiException status codes (e.g. 10 DEVELOPER_ERROR, 12500) to the intent.
+        GoogleDriveBackupClient.extractAuthResultFromIntent(
+            context = context,
+            intent = activityResult.data,
+            resultCode = activityResult.resultCode
+        ).onSuccess { token ->
+            executeWithToken(action, token, profile)
+        }.onFailure { err ->
+            val msg = err.message ?: "Google Drive access was not granted"
+            ChatBackupPreferences.recordBackupError(context, userId, msg)
+            viewModel.showStatus(msg)
         }
     }
 
-    fun startDriveAction(action: PendingDriveAction) {
+    fun startDriveAction(
+        action: PendingDriveAction,
+        forceAccountPicker: Boolean = false
+    ) {
         if (opProgress.active) return
         scope.launch {
-            when (val outcome = GoogleDriveBackupClient.authorizeDriveAccess(context)) {
-                is DriveAuthOutcome.Authorized -> executeWithToken(action, outcome.accessToken)
+            val outcome = GoogleDriveBackupClient.authorizeDriveAccess(
+                context = context,
+                knownEmail = config.googleEmail,
+                forceAccountPicker = forceAccountPicker
+            )
+            when (outcome) {
+                is DriveAuthOutcome.Authorized -> {
+                    executeWithToken(action, outcome.accessToken, outcome.accountProfile)
+                }
                 is DriveAuthOutcome.NeedsUserConsent -> {
                     pendingAction = action
+                    pendingProfile = outcome.accountProfile
                     runCatching {
                         authConsentLauncher.launch(
                             IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
                         )
                     }.onFailure { err ->
                         pendingAction = null
-                        viewModel.showStatus(err.message ?: "Unable to open Google sign-in prompt")
+                        pendingProfile = null
+                        val msg = err.message ?: "Unable to open Google sign-in prompt"
+                        ChatBackupPreferences.recordBackupError(context, userId, msg)
+                        viewModel.showStatus(msg)
                     }
                 }
                 is DriveAuthOutcome.Failed -> {
+                    ChatBackupPreferences.recordBackupError(context, userId, outcome.message)
                     viewModel.showStatus(outcome.message)
                 }
+            }
+        }
+    }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { destUri ->
+        if (destUri != null) {
+            scope.launch {
+                ChatBackupCoordinator.exportBackupToUri(context, userId, destUri)
+                    .onSuccess { pkg ->
+                        viewModel.showStatus(
+                            "Exported ${pkg.messageCount} messages (${MediaUtils.formatBytes(pkg.sizeBytes)})"
+                        )
+                    }
+                    .onFailure { err ->
+                        viewModel.showStatus(err.message ?: "Export failed")
+                    }
+            }
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { sourceUri ->
+        if (sourceUri != null) {
+            scope.launch {
+                ChatBackupCoordinator.restoreBackupFromUri(context, userId, sourceUri)
+                    .onSuccess { restored ->
+                        viewModel.refreshStorageSummary()
+                        viewModel.showStatus(
+                            "Restored ${restored.messageCount} messages across ${restored.conversationCount} chats"
+                        )
+                    }
+                    .onFailure { err ->
+                        viewModel.showStatus(err.message ?: "Restore from file failed")
+                    }
             }
         }
     }
@@ -413,7 +487,7 @@ fun ChatBackupsSubpage(
                             .fillMaxWidth()
                             .clickable {
                                 if (config.googleEmail.isNullOrBlank()) {
-                                    startDriveAction(PendingDriveAction.CONNECT_ONLY)
+                                    startDriveAction(PendingDriveAction.CONNECT_ONLY, forceAccountPicker = true)
                                 } else {
                                     showAccountMenuDialog = true
                                 }
@@ -473,6 +547,73 @@ fun ChatBackupsSubpage(
                         },
                         testTag = "chat_backup_media_switch"
                     )
+                }
+            }
+
+            // Encrypted File Export & Restore (works offline or via Android's system Drive picker)
+            item {
+                GlassCard {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Device & File Backup",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Save or restore an encrypted .uchatbak archive to your device storage or Google Drive file picker.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val fileName = GoogleDriveBackupClient.backupFileNameForUser(userId)
+                                exportFileLauncher.launch(fileName)
+                            },
+                            enabled = !opProgress.active,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("chat_backup_export_file_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SaveAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.chat_backup_export_file),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                importFileLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                            },
+                            enabled = !opProgress.active,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("chat_backup_import_file_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.chat_backup_import_file),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -541,7 +682,7 @@ fun ChatBackupsSubpage(
                         ChatBackupScheduler.syncSchedule(context, userId)
                         showFrequencyDialog = false
                         if (config.googleEmail.isNullOrBlank() && draftFreq != BackupFrequency.MANUAL) {
-                            startDriveAction(PendingDriveAction.CONNECT_ONLY)
+                            startDriveAction(PendingDriveAction.CONNECT_ONLY, forceAccountPicker = true)
                         } else {
                             viewModel.showStatus("Auto-backup schedule set to ${draftFreq.label}")
                         }
@@ -581,7 +722,7 @@ fun ChatBackupsSubpage(
                         showAccountMenuDialog = false
                         scope.launch {
                             GoogleDriveBackupClient.clearDefaultGoogleAccount(context)
-                            startDriveAction(PendingDriveAction.CONNECT_ONLY)
+                            startDriveAction(PendingDriveAction.CONNECT_ONLY, forceAccountPicker = true)
                         }
                     }
                 ) {

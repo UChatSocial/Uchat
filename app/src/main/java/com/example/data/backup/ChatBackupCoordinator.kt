@@ -1,12 +1,15 @@
 package com.example.data.backup
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 data class BackupOperationProgress(
     val active: Boolean = false,
@@ -16,7 +19,7 @@ data class BackupOperationProgress(
 )
 
 /**
- * Coordinates end-to-end encrypted Google Drive backups and restores for UChat.
+ * Coordinates end-to-end encrypted Google Drive and file backups/restores for UChat.
  */
 object ChatBackupCoordinator {
     private val _opProgress = MutableStateFlow(BackupOperationProgress())
@@ -202,6 +205,94 @@ object ChatBackupCoordinator {
         } finally {
             _opProgress.value = BackupOperationProgress()
             runCatching { tempDownload.delete() }
+        }
+    }
+
+    suspend fun exportBackupToUri(
+        context: Context,
+        userId: String,
+        destUri: Uri
+    ): Result<BackupPackageSummary> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val tempArchive = File(appCtx.cacheDir, "uchat_export_${System.currentTimeMillis()}.uchatbak")
+        try {
+            val config = ChatBackupPreferences.loadForUser(appCtx, userId)
+            _opProgress.value = BackupOperationProgress(
+                active = true,
+                isRestore = false,
+                statusLabel = "Encrypting chat backup file...",
+                progress = 0.35f
+            )
+            val packed = UChatBackupArchive.buildEncryptedBackup(
+                context = appCtx,
+                userId = userId,
+                includeMedia = config.includeMedia,
+                outputEncryptedFile = tempArchive
+            ).getOrThrow()
+
+            _opProgress.value = BackupOperationProgress(
+                active = true,
+                isRestore = false,
+                statusLabel = "Saving encrypted backup file...",
+                progress = 0.78f
+            )
+            appCtx.contentResolver.openOutputStream(destUri)?.use { out ->
+                FileInputStream(packed.archiveFile).use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            } ?: throw IllegalStateException("Unable to write to the selected file location.")
+
+            ChatBackupPreferences.recordBackupError(appCtx, userId, null)
+            Result.success(packed)
+        } catch (e: Exception) {
+            ChatBackupPreferences.recordBackupError(appCtx, userId, e.message ?: "Export failed")
+            Result.failure(e)
+        } finally {
+            _opProgress.value = BackupOperationProgress()
+            runCatching { tempArchive.delete() }
+        }
+    }
+
+    suspend fun restoreBackupFromUri(
+        context: Context,
+        userId: String,
+        sourceUri: Uri
+    ): Result<RestorePackageSummary> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val tempFile = File(appCtx.cacheDir, "uchat_import_${System.currentTimeMillis()}.uchatbak")
+        try {
+            _opProgress.value = BackupOperationProgress(
+                active = true,
+                isRestore = true,
+                statusLabel = "Reading encrypted backup file...",
+                progress = 0.30f
+            )
+            appCtx.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(tempFile).use { out ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            } ?: throw IllegalStateException("Unable to open the selected backup file.")
+
+            _opProgress.value = BackupOperationProgress(
+                active = true,
+                isRestore = true,
+                statusLabel = "Decrypting and restoring chats...",
+                progress = 0.72f
+            )
+            val restored = UChatBackupArchive.restoreEncryptedBackup(
+                context = appCtx,
+                userId = userId,
+                encryptedFile = tempFile
+            ).getOrThrow()
+
+            ChatBackupPreferences.recordBackupError(appCtx, userId, null)
+            Result.success(restored)
+        } catch (e: Exception) {
+            ChatBackupPreferences.recordBackupError(appCtx, userId, e.message ?: "Restore failed")
+            Result.failure(e)
+        } finally {
+            _opProgress.value = BackupOperationProgress()
+            runCatching { tempFile.delete() }
         }
     }
 }

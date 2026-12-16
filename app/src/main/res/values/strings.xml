@@ -35,4 +35,7 @@
     <string name="chat_backup_now">Back Up Now</string>
     <string name="chat_backup_restore">Restore from Google Drive</string>
     <string name="chat_backup_frequency_title">Back up to Google Drive</string>
+    <string name="chat_backup_export_file">Export Backup File (.uchatbak)</string>
+    <string name="chat_backup_import_file">Restore from Backup File</string>
+    <string name="default_web_client_id" translatable="false">336713809855-f2vv7tg7oj6egb2as6bpupeq5d1u96vh.apps.googleusercontent.com</string>
 </resources>

@@ -1,15 +1,29 @@
 package com.example.data.backup
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.MutableContextWrapper
+import android.util.Base64
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import com.example.R
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,9 +37,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 data class GoogleAccountProfile(
@@ -44,14 +60,29 @@ data class DriveBackupFileInfo(
 )
 
 sealed interface DriveAuthOutcome {
-    data class Authorized(val accessToken: String) : DriveAuthOutcome
-    data class NeedsUserConsent(val pendingIntent: PendingIntent) : DriveAuthOutcome
+    data class Authorized(
+        val accessToken: String,
+        val accountProfile: GoogleAccountProfile? = null
+    ) : DriveAuthOutcome
+
+    data class NeedsUserConsent(
+        val pendingIntent: PendingIntent,
+        val accountProfile: GoogleAccountProfile? = null
+    ) : DriveAuthOutcome
+
     data class Failed(val message: String) : DriveAuthOutcome
 }
 
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 /**
- * Handles Google Identity OAuth authorization (`drive.appdata` + `userinfo.email`) and
- * Google Drive REST API v3 operations in the hidden appDataFolder space (free per-user storage).
+ * Handles Google Identity Sign-In via Jetpack Credential Manager + OAuth authorization
+ * (`drive.appdata` + `userinfo.email`) and Google Drive REST API v3 operations in the
+ * hidden appDataFolder space (free per-user 15 GB quota).
  */
 object GoogleDriveBackupClient {
     private const val SCOPE_DRIVE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
@@ -71,14 +102,22 @@ object GoogleDriveBackupClient {
             .build()
     }
 
-    private fun buildAuthRequest(): AuthorizationRequest {
-        val scopes = listOf(
-            Scope(SCOPE_DRIVE_APPDATA),
-            Scope(SCOPE_USER_EMAIL)
-        )
+    private fun buildAuthRequest(includeEmailScope: Boolean): AuthorizationRequest {
+        val scopes = buildList {
+            add(Scope(SCOPE_DRIVE_APPDATA))
+            if (includeEmailScope) {
+                add(Scope(SCOPE_USER_EMAIL))
+            }
+        }
         return AuthorizationRequest.builder()
             .setRequestedScopes(scopes)
             .build()
+    }
+
+    private fun generateNonce(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
     }
 
     fun backupFileNameForUser(userId: String): String {
@@ -86,52 +125,190 @@ object GoogleDriveBackupClient {
         return "uchat_backup_${safeUid}.uchatbak"
     }
 
-    suspend fun authorizeDriveAccess(context: Context): DriveAuthOutcome = withContext(Dispatchers.IO) {
-        runCatching {
-            val result = Tasks.await(
-                Identity.getAuthorizationClient(context).authorize(buildAuthRequest())
-            )
-            if (result.hasResolution()) {
-                val pending = result.pendingIntent
-                if (pending != null) {
-                    DriveAuthOutcome.NeedsUserConsent(pending)
-                } else {
-                    DriveAuthOutcome.Failed("Google authorization requires user consent, but no prompt was returned.")
-                }
-            } else {
-                val token = result.accessToken
-                if (!token.isNullOrBlank()) {
-                    DriveAuthOutcome.Authorized(token)
-                } else {
-                    DriveAuthOutcome.Failed("Google did not return a Drive access token.")
+    /**
+     * Prompts the user to select a Google account via Credential Manager first (recommended by
+     * Google Identity docs so the app's default Google account is established cleanly), falling
+     * back to Play Services AuthorizationClient directly if Credential Manager is unavailable.
+     */
+    suspend fun authorizeDriveAccess(
+        context: Context,
+        knownEmail: String? = null,
+        forceAccountPicker: Boolean = false
+    ): DriveAuthOutcome {
+        val activity = context.findActivity()
+            ?: return DriveAuthOutcome.Failed("Unable to open Google sign-in from this screen.")
+
+        var signedInProfile: GoogleAccountProfile? = null
+        if (forceAccountPicker || knownEmail.isNullOrBlank()) {
+            val webClientId = runCatching {
+                activity.getString(R.string.default_web_client_id).trim()
+            }.getOrDefault("")
+            if (webClientId.isNotBlank()) {
+                val credResult = signInGoogleAccountWithCredentialManager(activity, webClientId)
+                when (credResult) {
+                    is CredentialStepResult.Success -> signedInProfile = credResult.profile
+                    is CredentialStepResult.UserCancelled -> {
+                        return DriveAuthOutcome.Failed("Google account selection was cancelled.")
+                    }
+                    is CredentialStepResult.UnavailableOrSkipped -> {
+                        // Gracefully fall back to AuthorizationClient's built-in account chooser.
+                    }
                 }
             }
-        }.getOrElse { err ->
-            DriveAuthOutcome.Failed(err.message ?: "Unable to connect to Google Drive.")
+        }
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val request = buildAuthRequest(includeEmailScope = signedInProfile == null)
+                val result = Tasks.await(
+                    Identity.getAuthorizationClient(activity).authorize(request)
+                )
+                if (result.hasResolution()) {
+                    val pending = result.pendingIntent
+                    if (pending != null) {
+                        DriveAuthOutcome.NeedsUserConsent(pending, signedInProfile)
+                    } else {
+                        DriveAuthOutcome.Failed("Google authorization requires user consent, but no prompt was returned.")
+                    }
+                } else {
+                    val token = result.accessToken
+                    if (!token.isNullOrBlank()) {
+                        DriveAuthOutcome.Authorized(token, signedInProfile)
+                    } else {
+                        DriveAuthOutcome.Failed("Google did not return a Drive access token.")
+                    }
+                }
+            }.getOrElse { err ->
+                DriveAuthOutcome.Failed(describeAuthThrowable(err))
+            }
+        }
+    }
+
+    private sealed interface CredentialStepResult {
+        data class Success(val profile: GoogleAccountProfile) : CredentialStepResult
+        data object UserCancelled : CredentialStepResult
+        data object UnavailableOrSkipped : CredentialStepResult
+    }
+
+    private suspend fun signInGoogleAccountWithCredentialManager(
+        activity: Activity,
+        webClientId: String
+    ): CredentialStepResult {
+        return try {
+            val credentialManager = CredentialManager.create(activity)
+            val option = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
+                .setNonce(generateNonce())
+                .build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(option)
+                .build()
+            val mutableContext = MutableContextWrapper(activity)
+            val response = credentialManager.getCredential(
+                context = mutableContext,
+                request = request
+            )
+            val cred = response.credential
+            if (cred is CustomCredential &&
+                cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val email = googleCred.id.trim()
+                val name = googleCred.displayName?.trim()?.ifBlank { null }
+                if (email.isNotBlank()) {
+                    CredentialStepResult.Success(GoogleAccountProfile(email = email, displayName = name))
+                } else {
+                    CredentialStepResult.UnavailableOrSkipped
+                }
+            } else {
+                CredentialStepResult.UnavailableOrSkipped
+            }
+        } catch (_: GetCredentialCancellationException) {
+            CredentialStepResult.UserCancelled
+        } catch (_: GoogleIdTokenParsingException) {
+            CredentialStepResult.UnavailableOrSkipped
+        } catch (_: GetCredentialException) {
+            CredentialStepResult.UnavailableOrSkipped
+        } catch (_: Throwable) {
+            CredentialStepResult.UnavailableOrSkipped
         }
     }
 
     suspend fun trySilentAccessToken(context: Context): String? = withContext(Dispatchers.IO) {
+        val targetContext: Context = context.findActivity() ?: context.applicationContext
         runCatching {
             val result = Tasks.await(
-                Identity.getAuthorizationClient(context.applicationContext).authorize(buildAuthRequest())
+                Identity.getAuthorizationClient(targetContext)
+                    .authorize(buildAuthRequest(includeEmailScope = true))
             )
             if (!result.hasResolution()) result.accessToken?.takeIf { it.isNotBlank() } else null
         }.getOrNull()
     }
 
-    fun extractAuthResultFromIntent(context: Context, intent: Intent?): Result<String> {
-        return runCatching {
-            val result: AuthorizationResult = Identity.getAuthorizationClient(context)
+    fun extractAuthResultFromIntent(
+        context: Context,
+        intent: Intent?,
+        resultCode: Int = Activity.RESULT_CANCELED
+    ): Result<String> {
+        val targetContext: Context = context.findActivity() ?: context
+        return try {
+            val result: AuthorizationResult = Identity.getAuthorizationClient(targetContext)
                 .getAuthorizationResultFromIntent(intent)
-            result.accessToken?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Google Drive permission was not granted.")
+            val token = result.accessToken?.takeIf { it.isNotBlank() }
+            if (token != null) {
+                Result.success(token)
+            } else {
+                val msg = if (resultCode == Activity.RESULT_OK) {
+                    "Google did not return a Drive access token."
+                } else {
+                    "Google Drive permission was not granted. Please tap Allow on the Google permission screen."
+                }
+                Result.failure(IllegalStateException(msg))
+            }
+        } catch (e: ApiException) {
+            Result.failure(IllegalStateException(describeApiException(e, resultCode)))
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException(describeAuthThrowable(t)))
+        }
+    }
+
+    private fun describeAuthThrowable(err: Throwable): String {
+        val root = (err as? ExecutionException)?.cause ?: err
+        return if (root is ApiException) {
+            describeApiException(root, Activity.RESULT_CANCELED)
+        } else {
+            root.message?.takeIf { it.isNotBlank() } ?: "Unable to connect to Google Drive."
+        }
+    }
+
+    private fun describeApiException(e: ApiException, resultCode: Int): String {
+        return when (e.statusCode) {
+            CommonStatusCodes.DEVELOPER_ERROR ->
+                "Google Drive OAuth error (code 10: DEVELOPER_ERROR). Ensure this app build's SHA-1 is registered in Google Cloud Console."
+            CommonStatusCodes.NETWORK_ERROR ->
+                "Network error connecting to Google Drive. Check your internet connection and try again."
+            CommonStatusCodes.SIGN_IN_REQUIRED ->
+                "Google sign-in is required. Please choose a Google account and try again."
+            CommonStatusCodes.API_NOT_CONNECTED, CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED ->
+                "Google Play Services needs to be active/updated on this device (code ${e.statusCode})."
+            12500 ->
+                "Google Drive sign-in blocked (code 12500). In Google Cloud Console, verify OAuth Consent Screen is Published (or add this email to Test Users) and Google Drive API is enabled."
+            CommonStatusCodes.CANCELED, 12501 ->
+                if (resultCode == Activity.RESULT_CANCELED) {
+                    "Google Drive permission was cancelled or blocked. If you didn't cancel, ensure the OAuth Consent Screen is Published in Google Cloud Console."
+                } else {
+                    "Google Drive sign-in was cancelled."
+                }
+            12502 ->
+                "Google sign-in is already in progress. Please wait a moment and try again."
+            else ->
+                "Google Drive authorization failed (code ${e.statusCode}: ${e.status.statusMessage ?: e.localizedMessage ?: "unknown"})."
         }
     }
 
     suspend fun clearDefaultGoogleAccount(context: Context) {
+        val targetContext: Context = context.findActivity() ?: context.applicationContext
         runCatching {
-            CredentialManager.create(context.applicationContext)
+            CredentialManager.create(targetContext)
                 .clearCredentialState(ClearCredentialStateRequest())
         }
     }
@@ -245,7 +422,6 @@ object GoogleDriveBackupClient {
             val sessionUri = http.newCall(initRequest).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty()
-                    // If existing file was deleted remotely, caller can retry without fileId
                     if (resp.code == 404 && !existingFileId.isNullOrBlank()) {
                         return@runCatching uploadBackupResumable(
                             accessToken = accessToken,
