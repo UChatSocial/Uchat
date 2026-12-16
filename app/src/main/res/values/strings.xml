@@ -21,8 +21,8 @@
     <string name="tray_tab_stickers">Stickers</string>
     <string name="tray_tab_gifs">GIFs</string>
     <string name="tray_tab_emojis">Emojis</string>
-    <string name="search_gifs_hint">Search GIFs</string>
-    <string name="search_stickers_hint">Search stickers</string>
+    <string name="search_gifs_hint">Search KLIPY</string>
+    <string name="search_stickers_hint">Search KLIPY</string>
     <string name="legal_terms_title">Terms and Conditions</string>
     <string name="legal_privacy_title">Privacy Policy</string>
     <string name="legal_viewer_close">Close</string>
