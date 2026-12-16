@@ -87,6 +87,23 @@ object KlipyClient {
     private val apiKey: String
         get() = BuildConfig.KLIPY_API_KEY.trim()
 
+    private val blockedIds = ConcurrentHashMap.newKeySet<String>()
+    private val blockedKeywords = ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(listOf("whatsapp", "telegram", "snapchat", "twitter", "telegram duck", "tg duck"))
+    }
+
+    fun blockMedia(idOrSlug: String) {
+        if (idOrSlug.isNotBlank()) {
+            blockedIds.add(idOrSlug.trim().lowercase(Locale.US))
+        }
+    }
+
+    fun blockKeyword(keyword: String) {
+        if (keyword.isNotBlank()) {
+            blockedKeywords.add(keyword.trim().lowercase(Locale.US))
+        }
+    }
+
     fun isConfigured(): Boolean {
         val key = apiKey
         return key.isNotBlank() &&
@@ -363,6 +380,13 @@ object KlipyClient {
             val slug = obj.optString("slug", "").trim()
             val rawId = obj.optString("id", "").trim().ifBlank { slug }.ifBlank { "klipy_${fallbackPage}_$i" }
             val title = obj.optString("title", "").trim().take(80)
+
+            val lowerId = rawId.lowercase(Locale.US)
+            val lowerSlug = slug.lowercase(Locale.US)
+            val lowerTitle = title.lowercase(Locale.US)
+
+            if (lowerId in blockedIds || lowerSlug in blockedIds) continue
+            if (blockedKeywords.any { kw -> lowerTitle.contains(kw) || lowerSlug.contains(kw) }) continue
 
             items.add(
                 KlipyMediaItem(
