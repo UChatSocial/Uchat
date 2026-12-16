@@ -103,8 +103,11 @@ import com.example.R
 import com.example.data.supabase.SupabaseConfig
 import com.example.data.supabase.UChatAuthManager
 import com.example.media.MediaUtils
+import androidx.compose.ui.res.stringResource
 import com.example.ui.components.AnimatedUChatHeroScene
 import com.example.ui.components.EmeraldBurstRays
+import com.example.ui.components.InAppLegalPage
+import com.example.ui.components.InAppLegalWebViewDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.WelcomeGreenBright
 import com.example.ui.components.WelcomeGreenDeep
@@ -173,13 +176,9 @@ fun AuthScreen(
     var usernameAvailable by remember { mutableStateOf<Boolean?>(null) }
     var usernameHint by remember { mutableStateOf<String?>(null) }
 
-    fun openExternalLink(url: String) {
-        runCatching {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-    }
+    var activeLegalPage by remember { mutableStateOf<InAppLegalPage?>(null) }
+    val termsTitle = stringResource(R.string.legal_terms_title)
+    val privacyTitle = stringResource(R.string.legal_privacy_title)
 
     LaunchedEffect(username, isSignUpMode) {
         if (!isSignUpMode) {
@@ -288,8 +287,8 @@ fun AuthScreen(
                         errorMessage = null
                         stage = AuthStage.LOGIN
                     },
-                    onOpenTerms = { openExternalLink(AUTH_TERMS_URL) },
-                    onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
+                    onOpenTerms = { activeLegalPage = InAppLegalPage(termsTitle, AUTH_TERMS_URL) },
+                    onOpenPrivacy = { activeLegalPage = InAppLegalPage(privacyTitle, AUTH_PRIVACY_URL) }
                 )
                 AuthStage.LOGIN, AuthStage.SIGN_UP -> AuthFormStage(
                     isSignUpMode = !isTesterOnlyBuild && currentStage == AuthStage.SIGN_UP,
@@ -320,10 +319,17 @@ fun AuthScreen(
                             stage = if (currentStage == AuthStage.SIGN_UP) AuthStage.LOGIN else AuthStage.SIGN_UP
                         }
                     },
-                    onOpenTerms = { openExternalLink(AUTH_TERMS_URL) },
-                    onOpenPrivacy = { openExternalLink(AUTH_PRIVACY_URL) }
+                    onOpenTerms = { activeLegalPage = InAppLegalPage(termsTitle, AUTH_TERMS_URL) },
+                    onOpenPrivacy = { activeLegalPage = InAppLegalPage(privacyTitle, AUTH_PRIVACY_URL) }
                 )
             }
+        }
+
+        activeLegalPage?.let { legalPage ->
+            InAppLegalWebViewDialog(
+                page = legalPage,
+                onDismiss = { activeLegalPage = null }
+            )
         }
     }
 }

@@ -95,6 +95,8 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassSubpageTopBar
+import com.example.ui.components.InAppLegalPage
+import com.example.ui.components.InAppLegalWebViewDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppLanguageManager
@@ -1259,6 +1261,7 @@ fun HelpAndLegalSubpage(
 
     var showReportDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var activeLegalPage by remember { mutableStateOf<InAppLegalPage?>(null) }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -1330,8 +1333,13 @@ fun HelpAndLegalSubpage(
                         icon = Icons.Filled.Description,
                         title = strings.termsAndConditions,
                         subtitle = UCHAT_TERMS_URL,
-                        trailing = Icons.AutoMirrored.Filled.OpenInNew,
-                        onClick = { openExternalUrl(UCHAT_TERMS_URL) },
+                        trailing = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        onClick = {
+                            activeLegalPage = InAppLegalPage(
+                                title = strings.termsAndConditions,
+                                url = UCHAT_TERMS_URL
+                            )
+                        },
                         testTag = "help_terms_row"
                     )
                     GlassDivider(startIndent = 54.dp)
@@ -1339,8 +1347,13 @@ fun HelpAndLegalSubpage(
                         icon = Icons.Filled.Policy,
                         title = strings.privacyPolicy,
                         subtitle = UCHAT_PRIVACY_URL,
-                        trailing = Icons.AutoMirrored.Filled.OpenInNew,
-                        onClick = { openExternalUrl(UCHAT_PRIVACY_URL) },
+                        trailing = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        onClick = {
+                            activeLegalPage = InAppLegalPage(
+                                title = strings.privacyPolicy,
+                                url = UCHAT_PRIVACY_URL
+                            )
+                        },
                         testTag = "help_privacy_policy_row"
                     )
                 }
@@ -1364,6 +1377,13 @@ fun HelpAndLegalSubpage(
             title = strings.helpAndLegal,
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+
+    activeLegalPage?.let { legalPage ->
+        InAppLegalWebViewDialog(
+            page = legalPage,
+            onDismiss = { activeLegalPage = null }
         )
     }
 

@@ -23,4 +23,11 @@
     <string name="tray_tab_emojis">Emojis</string>
     <string name="search_gifs_hint">Search GIFs</string>
     <string name="search_stickers_hint">Search stickers</string>
+    <string name="legal_terms_title">Terms and Conditions</string>
+    <string name="legal_privacy_title">Privacy Policy</string>
+    <string name="legal_viewer_close">Close</string>
+    <string name="legal_viewer_reload">Reload</string>
+    <string name="legal_viewer_error_title">Could not load page</string>
+    <string name="legal_viewer_error_body">Check your internet connection and try again.</string>
+    <string name="legal_viewer_retry">Retry</string>
 </resources>
