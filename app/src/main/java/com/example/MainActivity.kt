@@ -723,6 +723,7 @@ private fun AuthenticatedUChatApp(
             return@LaunchedEffect
         }
         inactivityCheckPassed = true
+        com.example.data.backup.ChatBackupScheduler.syncSchedule(context, currentUserId)
         viewModel.publishMyE2eePublicKey()
         launch {
             val authEvent = supabase.auth.consumePendingAuthEvent(currentUserId)

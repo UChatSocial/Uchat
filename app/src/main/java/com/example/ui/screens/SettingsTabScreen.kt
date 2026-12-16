@@ -100,6 +100,7 @@ private enum class SettingsSubpage {
     PRIVACY_AND_SAFETY,
     ALERTS_AND_SOUNDS,
     MEDIA_AND_STORAGE,
+    CHAT_BACKUPS,
     LINKED_DEVICES,
     APP_LANGUAGE,
     HELP_AND_LEGAL
@@ -191,7 +192,12 @@ fun SettingsTabScreen(
             )
             SettingsSubpage.MEDIA_AND_STORAGE -> MediaAndStorageSubpage(
                 viewModel = viewModel,
+                onOpenChatBackups = { activeSubpage = SettingsSubpage.CHAT_BACKUPS },
                 onBack = { activeSubpage = null }
+            )
+            SettingsSubpage.CHAT_BACKUPS -> ChatBackupsSubpage(
+                viewModel = viewModel,
+                onBack = { activeSubpage = SettingsSubpage.MEDIA_AND_STORAGE }
             )
             SettingsSubpage.LINKED_DEVICES -> if (!isTesterLocked) {
                 LinkedDevicesSubpage(

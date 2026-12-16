@@ -30,4 +30,9 @@
     <string name="legal_viewer_error_title">Could not load page</string>
     <string name="legal_viewer_error_body">Check your internet connection and try again.</string>
     <string name="legal_viewer_retry">Retry</string>
+    <string name="chat_backups_title">Chat Backups</string>
+    <string name="chat_backups_subtitle">Encrypted Google Drive backup &amp; schedule</string>
+    <string name="chat_backup_now">Back Up Now</string>
+    <string name="chat_backup_restore">Restore from Google Drive</string>
+    <string name="chat_backup_frequency_title">Back up to Google Drive</string>
 </resources>

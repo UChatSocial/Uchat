@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CommentsDisabled
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Description
@@ -103,6 +104,9 @@ import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.PrivacyAudience
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.data.backup.ChatBackupPreferences
 import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 
@@ -836,6 +840,7 @@ fun AlertsAndSoundsSubpage(
 @Composable
 fun MediaAndStorageSubpage(
     viewModel: UChatViewModel,
+    onOpenChatBackups: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -850,6 +855,7 @@ fun MediaAndStorageSubpage(
     val autoRoaming by UChatUiPreferences.autoDownloadRoaming.collectAsStateWithLifecycle()
     val networkBytes by UChatUiPreferences.networkDataUsageBytes.collectAsStateWithLifecycle()
     val grantedFolder by StorageAccessManager.folderLabel.collectAsStateWithLifecycle()
+    val backupConfig by ChatBackupPreferences.state.collectAsStateWithLifecycle()
 
     var showStorageSheet by remember { mutableStateOf(false) }
     var showDataUsageDialog by remember { mutableStateOf(false) }
@@ -865,6 +871,7 @@ fun MediaAndStorageSubpage(
 
     LaunchedEffect(Unit) {
         viewModel.refreshStorageSummary()
+        ChatBackupPreferences.loadForUser(context, viewModel.currentUserId)
     }
 
     val totalDataUsageBytes = networkBytes + storageSummary.totalMediaBytes
@@ -1051,6 +1058,60 @@ fun MediaAndStorageSubpage(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f)
                         )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Chat Backups (Google Drive Free App Folder)
+            item {
+                GlassCard {
+                    val backupSubtitle = buildString {
+                        append(backupConfig.frequency.label)
+                        if (!backupConfig.googleEmail.isNullOrBlank()) {
+                            append(" • ")
+                            append(backupConfig.googleEmail)
+                        } else if (backupConfig.lastBackupSizeBytes > 0L) {
+                            append(" • ")
+                            append(MediaUtils.formatBytes(backupConfig.lastBackupSizeBytes))
+                        } else {
+                            append(" • Google Drive")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenChatBackups)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("media_chat_backups_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.chat_backups_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = backupSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
@@ -1438,7 +1499,7 @@ fun HelpAndLegalSubpage(
 }
 
 @Composable
-private fun GlassSwitchRow(
+internal fun GlassSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
