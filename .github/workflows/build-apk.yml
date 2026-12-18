@@ -197,13 +197,30 @@ jobs:
             echo "Using .env.example defaults for build (set SUPABASE_URL, SUPABASE_ANON_KEY, and KLIPY_API_KEY repository secrets to enable all services in the APK)."
           fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install and verify Pillow for app icon sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          VENV_DIR="${RUNNER_TEMP}/icon-sync-venv"
+          python -m venv "$VENV_DIR"
+          "$VENV_DIR/bin/python" -m pip install --no-input --upgrade pip pillow
+          "$VENV_DIR/bin/python" -c "import PIL; from PIL import Image, ImageDraw; print('Verified Pillow version:', PIL.__version__)"
+          echo "ICON_PYTHON=${VENV_DIR}/bin/python" >> "$GITHUB_ENV"
+
       - name: Sync Home Screen App Icon from Admin Branding
         id: sync_branding
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PYEOF'
-          import base64, io, json, os, subprocess, sys, urllib.request
+          "${ICON_PYTHON}" -c "from PIL import Image, ImageDraw"
+          "${ICON_PYTHON}" - <<'PYEOF'
+          import base64, io, json, os, urllib.request
+          from PIL import Image, ImageDraw
 
           def read_env_file(path):
               out = {}
@@ -249,12 +266,6 @@ jobs:
                   print(f"::warning::Skipping live branding lookup: {exc}")
 
           if logo_bytes:
-              try:
-                  from PIL import Image, ImageDraw
-              except ImportError:
-                  subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "pillow"])
-                  from PIL import Image, ImageDraw
-
               src = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
               w, h = src.size
               side = min(w, h)
@@ -263,7 +274,9 @@ jobs:
               src = src.crop((left, top, left + side, top + side))
 
               # Sample opaque corner color for clean adaptive icon background
-              corners = [src.getpixel((2, 2)), src.getpixel((side - 3, 2)), src.getpixel((2, side - 3)), src.getpixel((side - 3, side - 3))]
+              p = max(0, min(2, side - 1))
+              q = max(0, side - 1 - p)
+              corners = [src.getpixel((p, p)), src.getpixel((q, p)), src.getpixel((p, q)), src.getpixel((q, q))]
               opaque = [c for c in corners if c[3] > 200]
               if opaque:
                   bg_rgba = (
