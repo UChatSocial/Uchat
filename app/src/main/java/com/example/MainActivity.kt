@@ -166,7 +166,6 @@ import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.screens.ShareTargetPickerScreen
 import com.example.ui.theme.AppIconManager
-import com.example.ui.theme.AppLogoBrandingManager
 import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
@@ -232,7 +231,6 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         AppIconManager.initialize(this)
-        AppLogoBrandingManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
         AppLockManager.init(this)
@@ -241,7 +239,6 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             NotificationHelper.ensureChannels(this@MainActivity)
             AppIconManager.syncFromPackageManager(this@MainActivity)
-            AppLogoBrandingManager.refreshPublicBranding(this@MainActivity)
             com.example.data.klipy.KlipyClient.warmUpAsync(this@MainActivity)
         }
         applyCallLockscreenFlags(intent)
@@ -359,7 +356,6 @@ fun UChatAppRoot(
                 Lifecycle.Event.ON_STOP -> AppLockManager.onAppBackgrounded(context)
                 Lifecycle.Event.ON_START -> {
                     AppLockManager.onAppForegrounded(context)
-                    rootScope.launch { AppLogoBrandingManager.refreshPublicBranding(context) }
                 }
                 else -> Unit
             }
@@ -731,17 +727,6 @@ private fun AuthenticatedUChatApp(
         inactivityCheckPassed = true
         com.example.data.backup.ChatBackupScheduler.syncSchedule(context, currentUserId)
         viewModel.publishMyE2eePublicKey()
-        launch {
-            var prevUpdatedAtMs: Long? = null
-            viewModel.observeAppBranding().collect { branding ->
-                val isSubsequentChange = prevUpdatedAtMs != null && branding.updatedAtMs != prevUpdatedAtMs
-                prevUpdatedAtMs = branding.updatedAtMs
-                AppLogoBrandingManager.applyBranding(context, branding)
-                if (isSubsequentChange) {
-                    viewModel.scheduleBrandingUpdateWatch()
-                }
-            }
-        }
         launch {
             val authEvent = supabase.auth.consumePendingAuthEvent(currentUserId)
             when {
@@ -1601,77 +1586,6 @@ private fun AuthenticatedUChatApp(
                                         modifier = Modifier.testTag("storage_access_later_button")
                                     ) {
                                         Text("Not Now")
-                                    }
-                                }
-                            )
-                        }
-
-                        // Automatic In-App Update Ready Dialog (Minor improvements / Home-Screen Icon updates)
-                        var dismissedUpdateBuild by remember { mutableStateOf<Int?>(null) }
-                        val readyUpdateRelease = when (val st = updateState) {
-                            is AppUpdateState.ReadyToInstall -> st.release
-                            is AppUpdateState.NeedsInstallPermission -> st.release
-                            else -> null
-                        }
-                        if (readyUpdateRelease != null &&
-                            dismissedUpdateBuild != readyUpdateRelease.latestBuildNumber &&
-                            activeShare == null &&
-                            !showStorageAccessDialog
-                        ) {
-                            val needsPermission = updateState is AppUpdateState.NeedsInstallPermission
-                            val updateNotes = readyUpdateRelease.notes.ifBlank { "Minor improvements" }
-                            AlertDialog(
-                                onDismissRequest = {
-                                    dismissedUpdateBuild = readyUpdateRelease.latestBuildNumber
-                                },
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                title = {
-                                    Text(
-                                        text = "Update Available",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = "UChat v${BuildConfig.VERSION_NAME}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = updateNotes,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (needsPermission) {
-                                            Text(
-                                                text = "Tap Allow & Install once to apply this update automatically.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                },
-                                confirmButton = {
-                                    Button(
-                                        onClick = {
-                                            dismissedUpdateBuild = readyUpdateRelease.latestBuildNumber
-                                            viewModel.triggerInPlaceInstall(context)
-                                        },
-                                        modifier = Modifier.testTag("auto_update_install_button")
-                                    ) {
-                                        Text(if (needsPermission) "Allow & Install" else "Install Update")
-                                    }
-                                },
-                                dismissButton = {
-                                    TextButton(
-                                        onClick = {
-                                            dismissedUpdateBuild = readyUpdateRelease.latestBuildNumber
-                                        },
-                                        modifier = Modifier.testTag("auto_update_later_button")
-                                    ) {
-                                        Text("Later")
                                     }
                                 }
                             )

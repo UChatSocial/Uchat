@@ -37,7 +37,4 @@
     <string name="chat_backup_frequency_title">Back up to Google Drive</string>
     <string name="chat_backup_export_file">Export Backup File (.uchatbak)</string>
     <string name="chat_backup_import_file">Restore from Backup File</string>
-    <string name="admin_brand_logo_title">Default App Logo</string>
-    <string name="admin_brand_logo_upload">Upload Logo</string>
-    <string name="admin_brand_logo_delete">Reset Default</string>
 </resources>

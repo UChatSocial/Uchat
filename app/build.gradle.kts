@@ -29,17 +29,11 @@ android {
         ?: "false"
     ).trim().equals("true", ignoreCase = true)
 
-    val appVersionName = (
-      (project.findProperty("UCHAT_VERSION_NAME") as? String)
-        ?: System.getenv("UCHAT_VERSION_NAME")
-        ?: "1.0"
-    ).trim().ifBlank { "1.0" }
-
     applicationId = "com.aistudio.uchat.vkmqrx"
     minSdk = 24
     targetSdk = 36
     versionCode = appBuildNumber
-    versionName = appVersionName
+    versionName = "1.$appBuildNumber"
 
     ndk {
       abiFilters += if (phoneOnlyAbis) {

@@ -571,10 +571,3 @@ data class TesterApkReleaseConfig(
     val updatedAt: AppTimestamp? = null
 )
 
-@Keep
-data class AppBrandingConfig(
-    val logoUrl: String? = null,
-    val occasionLabel: String = "",
-    val updatedAtMs: Long = 0L
-)
-

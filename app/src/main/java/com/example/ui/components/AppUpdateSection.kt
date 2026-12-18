@@ -134,16 +134,16 @@ fun AppUpdateSection(
                         val statusSubtitle = when (updateState) {
                             is AppUpdateState.Idle -> "Automatic background in-app updates enabled"
                             is AppUpdateState.Checking -> "Checking for UChat updates..."
-                            is AppUpdateState.UpToDate -> "You're on the latest version"
-                            is AppUpdateState.UpdateAvailable -> "New update available (${updateState.release.notes.ifBlank { "Minor improvements" }})"
+                            is AppUpdateState.UpToDate -> "You're on the latest build"
+                            is AppUpdateState.UpdateAvailable -> "New build available: Build #${updateState.release.latestBuildNumber}"
                             is AppUpdateState.Downloading -> {
                                 val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
-                                "Downloading update in background ($pct%)..."
+                                "Downloading Build #${updateState.release.latestBuildNumber} in background ($pct%)..."
                             }
                             is AppUpdateState.ReadyToInstall ->
-                                "Update downloaded — ready to install"
+                                "Build #${updateState.release.latestBuildNumber} downloaded — ready to install"
                             is AppUpdateState.NeedsInstallPermission ->
-                                "Update downloaded — allow app installs once to apply"
+                                "Build #${updateState.release.latestBuildNumber} downloaded — allow app installs once to apply"
                             is AppUpdateState.Installing -> updateState.statusText
                             is AppUpdateState.NeedsRepoConfig -> updateState.reason
                             is AppUpdateState.Error -> updateState.message
@@ -497,7 +497,7 @@ private fun ReleaseInfoCard(release: AppReleaseInfo) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = release.title.ifBlank { "UChat Update" },
+                    text = release.title.ifBlank { "Build #${release.latestBuildNumber}" },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
@@ -512,7 +512,7 @@ private fun ReleaseInfoCard(release: AppReleaseInfo) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = release.notes.ifBlank { "Minor improvements" },
+                text = release.notes.ifBlank { "New UChat build #${release.latestBuildNumber} ready to install." },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,

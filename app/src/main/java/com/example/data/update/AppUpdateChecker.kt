@@ -12,10 +12,8 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -27,7 +25,6 @@ import java.util.concurrent.TimeUnit
 
 private const val UPDATE_PREFS = "uchat_update_prefs"
 private const val KEY_CUSTOM_REPO = "custom_github_repo"
-private const val KEY_ADMIN_GH_TOKEN = "admin_github_workflow_token"
 private val REPO_REGEX = Regex("^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 private val BUILD_NUM_REGEX = Regex("(?:debug-apk-build-|build[-_#]?|v\\d+\\.)([0-9]+)", RegexOption.IGNORE_CASE)
 
@@ -151,68 +148,6 @@ class AppUpdateChecker(
         }
         prefs.edit().putString(KEY_CUSTOM_REPO, normalized).apply()
         return Result.success(normalized)
-    }
-
-    fun getAdminWorkflowToken(): String =
-        prefs.getString(KEY_ADMIN_GH_TOKEN, "").orEmpty().trim()
-
-    fun hasAdminAutoBuildConfigured(): Boolean =
-        isValidRepoSlug(getConfiguredRepo()) && getAdminWorkflowToken().isNotBlank()
-
-    fun saveAdminAutoBuildConfig(rawRepo: String, rawToken: String): Result<String> {
-        val repoResult = saveCustomRepo(rawRepo)
-        if (repoResult.isFailure) return repoResult
-        val effectiveRepo = repoResult.getOrNull().orEmpty()
-        if (!isValidRepoSlug(effectiveRepo)) {
-            return Result.failure(IllegalArgumentException("Enter a valid GitHub repository (owner/repo)."))
-        }
-        val cleanToken = rawToken.trim()
-        if (cleanToken.isNotBlank()) {
-            prefs.edit().putString(KEY_ADMIN_GH_TOKEN, cleanToken).apply()
-        }
-        return Result.success(effectiveRepo)
-    }
-
-    /**
-     * Triggers GitHub Actions workflow `.github/workflows/build-apk.yml` so a newly uploaded
-     * or restored Admin Default App Logo is baked into the Home Screen launcher icon and
-     * shipped automatically to all users with release note "Minor improvements".
-     */
-    suspend fun triggerBrandingUpdateBuild(
-        updateNote: String = "Minor improvements"
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val repo = getConfiguredRepo()
-        val token = getAdminWorkflowToken()
-        if (!isValidRepoSlug(repo) || token.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Auto APK build is not configured on this admin device.")
-            )
-        }
-        runCatching {
-            val payload = JSONObject()
-                .put("ref", "main")
-                .put("inputs", JSONObject().put("update_note", updateNote.ifBlank { "Minor improvements" }))
-                .toString()
-            val url = "https://api.github.com/repos/$repo/actions/workflows/build-apk.yml/dispatches"
-            val req = Request.Builder()
-                .url(url)
-                .addHeader("Authorization", "Bearer $token")
-                .addHeader("Accept", "application/vnd.github+json")
-                .addHeader("X-GitHub-Api-Version", "2022-11-28")
-                .addHeader("User-Agent", "UChat-Android/$currentVersionName")
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val msg = runCatching { JSONObject(body).optString("message") }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "GitHub Actions trigger failed (HTTP ${resp.code})"
-                    throw IllegalStateException(msg)
-                }
-            }
-            repo
-        }
     }
 
     fun canRequestPackageInstalls(): Boolean {
@@ -695,8 +630,8 @@ class AppUpdateChecker(
 
     private fun parseRelease(obj: JSONObject, repo: String): AppReleaseInfo? {
         val tagName = obj.optString("tag_name", "").trim()
-        val title = obj.optString("name", "").trim().ifBlank { "UChat v$currentVersionName" }
-        val notes = obj.optString("body", "").trim().ifBlank { "Minor improvements" }
+        val title = obj.optString("name", "").trim().ifBlank { tagName.ifBlank { "Latest Build" } }
+        val notes = obj.optString("body", "").trim()
         val publishedAt = obj.optString("published_at", "").trim()
         val rawHtmlUrl = obj.optString("html_url", "").trim()
             .ifBlank { "https://github.com/$repo/releases" }

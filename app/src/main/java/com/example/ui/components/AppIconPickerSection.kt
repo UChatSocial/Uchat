@@ -42,8 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ui.theme.AppLogoBrandingManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.ui.theme.UChatAppIcon
 
@@ -55,14 +53,6 @@ fun AppIconPickerSection(
     onToggleSyncAccent: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val branding by AppLogoBrandingManager.branding.collectAsStateWithLifecycle()
-    val hasCustomDefault = !branding.logoUrl.isNullOrBlank()
-    val effectiveSubtitle = if (selectedIcon == UChatAppIcon.DEFAULT && hasCustomDefault) {
-        branding.occasionLabel.ifBlank { "Special Edition" }
-    } else {
-        selectedIcon.subtitle
-    }
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -84,22 +74,12 @@ fun AppIconPickerSection(
                         shape = RoundedCornerShape(15.dp)
                     )
             ) {
-                if (selectedIcon == UChatAppIcon.DEFAULT) {
-                    UChatBrandLogo(
-                        contentDescription = "Active UChat logo: ${selectedIcon.displayName}",
-                        fallbackRes = selectedIcon.previewRes,
-                        defaultScale = ContentScale.Crop,
-                        customScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Image(
-                        painter = painterResource(id = selectedIcon.previewRes),
-                        contentDescription = "Active UChat logo: ${selectedIcon.displayName}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                Image(
+                    painter = painterResource(id = selectedIcon.previewRes),
+                    contentDescription = "Active UChat logo: ${selectedIcon.displayName}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -110,7 +90,7 @@ fun AppIconPickerSection(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${selectedIcon.displayName} • $effectiveSubtitle",
+                    text = "${selectedIcon.displayName} • ${selectedIcon.subtitle}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -249,36 +229,19 @@ private fun AppIconOptionTile(
                 .scale(iconScale),
             contentAlignment = Alignment.Center
         ) {
-            if (option == UChatAppIcon.DEFAULT) {
-                UChatBrandLogo(
-                    contentDescription = "${option.displayName} app logo",
-                    fallbackRes = option.previewRes,
-                    defaultScale = ContentScale.Crop,
-                    customScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = if (selected) 0.4f else 0.12f),
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = option.previewRes),
-                    contentDescription = "${option.displayName} app logo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = if (selected) 0.4f else 0.12f),
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                )
-            }
+            Image(
+                painter = painterResource(id = option.previewRes),
+                contentDescription = "${option.displayName} app logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = if (selected) 0.4f else 0.12f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+            )
             if (selected) {
                 Box(
                     modifier = Modifier

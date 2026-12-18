@@ -82,7 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.BuildConfig
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
 import com.example.data.security.AppLockManager
@@ -1422,7 +1421,7 @@ fun HelpAndLegalSubpage(
 
             item {
                 AppUpdateSection(
-                    currentVersionLabel = "v${BuildConfig.VERSION_NAME}",
+                    currentVersionLabel = viewModel.currentVersionLabel,
                     configuredRepo = configuredRepo,
                     updateState = updateState,
                     onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },

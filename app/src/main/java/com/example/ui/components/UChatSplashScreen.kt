@@ -41,7 +41,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.AppIconManager
-import com.example.ui.theme.AppLogoBrandingManager
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatAppIcon
@@ -61,7 +60,6 @@ fun UChatSplashOverlay(
     onFinished: () -> Unit
 ) {
     val activeAppIcon by AppIconManager.currentIcon.collectAsStateWithLifecycle()
-    val branding by AppLogoBrandingManager.branding.collectAsStateWithLifecycle()
     val themeMode by ThemeModeManager.themeMode.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     val isDarkTheme = when (themeMode) {
@@ -159,12 +157,11 @@ fun UChatSplashOverlay(
                     )
             ) {
                 if (activeAppIcon == UChatAppIcon.DEFAULT) {
-                    val hasCustomDefault = !branding.logoUrl.isNullOrBlank()
-                    UChatBrandLogo(
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
                         contentDescription = stringResource(R.string.app_name),
-                        defaultScale = ContentScale.Fit,
-                        customScale = ContentScale.Crop,
-                        modifier = if (hasCustomDefault) Modifier.fillMaxSize() else Modifier.size(96.dp)
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(96.dp)
                     )
                 } else {
                     Image(
