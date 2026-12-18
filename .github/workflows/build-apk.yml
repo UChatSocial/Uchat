@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      update_note:
+        description: 'Update release note shown to users'
+        required: false
+        default: 'Minor improvements'
 
 permissions:
   contents: write
@@ -157,11 +162,14 @@ jobs:
             exit 1
           fi
 
+          CERT_SHA1="$("${JAVA_HOME}/bin/keytool" -list -v -keystore "$KEYSTORE_PATH" -storepass android 2>/dev/null | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*//p' | head -n 1)"
           CERT_SHA256="$("${JAVA_HOME}/bin/keytool" -list -v -keystore "$KEYSTORE_PATH" -storepass android 2>/dev/null | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1)"
           echo "Signing keystore ready from: ${KEYSTORE_SOURCE}"
+          echo "Certificate SHA-1: ${CERT_SHA1:-unknown}"
           echo "Certificate SHA-256: ${CERT_SHA256:-unknown}"
           {
             echo "keystore_source=${KEYSTORE_SOURCE}"
+            echo "cert_sha1=${CERT_SHA1:-unknown}"
             echo "cert_sha256=${CERT_SHA256:-unknown}"
           } >> "$GITHUB_OUTPUT"
 
@@ -189,6 +197,147 @@ jobs:
             echo "Using .env.example defaults for build (set SUPABASE_URL, SUPABASE_ANON_KEY, and KLIPY_API_KEY repository secrets to enable all services in the APK)."
           fi
 
+      - name: Sync Home Screen App Icon from Admin Branding
+        id: sync_branding
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import base64, io, json, os, subprocess, sys, urllib.request
+
+          def read_env_file(path):
+              out = {}
+              if not os.path.exists(path):
+                  return out
+              with open(path, "r", encoding="utf-8") as f:
+                  for line in f:
+                      s = line.strip()
+                      if not s or s.startswith("#") or "=" not in s:
+                          continue
+                      k, v = s.split("=", 1)
+                      out[k.strip()] = v.strip().strip('"').strip("'")
+              return out
+
+          env_map = {}
+          env_map.update(read_env_file(".env.example"))
+          env_map.update(read_env_file(".env"))
+          supa_url = (os.environ.get("SUPABASE_URL") or env_map.get("SUPABASE_URL") or "").rstrip("/")
+          supa_key = (os.environ.get("SUPABASE_ANON_KEY") or env_map.get("SUPABASE_ANON_KEY") or "").strip()
+
+          custom_active = False
+          logo_bytes = None
+          if supa_url and supa_key:
+              try:
+                  req = urllib.request.Request(
+                      f"{supa_url}/rest/v1/app_branding?id=eq.default&select=logo_url,occasion_label&limit=1",
+                      headers={
+                          "apikey": supa_key,
+                          "Authorization": f"Bearer {supa_key}",
+                          "Accept": "application/json",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      rows = json.loads(resp.read().decode("utf-8"))
+                  logo_url = (rows[0].get("logo_url") or "").strip() if rows else ""
+                  if logo_url.startswith("data:") and "," in logo_url:
+                      logo_bytes = base64.b64decode(logo_url.split(",", 1)[1])
+                  elif logo_url.startswith("http://") or logo_url.startswith("https://"):
+                      img_req = urllib.request.Request(logo_url, headers={"User-Agent": "UChat-CI/1.0"})
+                      with urllib.request.urlopen(img_req, timeout=20) as img_resp:
+                          logo_bytes = img_resp.read()
+              except Exception as exc:
+                  print(f"::warning::Skipping live branding lookup: {exc}")
+
+          if logo_bytes:
+              try:
+                  from PIL import Image, ImageDraw
+              except ImportError:
+                  subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "pillow"])
+                  from PIL import Image, ImageDraw
+
+              src = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+              w, h = src.size
+              side = min(w, h)
+              left = (w - side) // 2
+              top = (h - side) // 2
+              src = src.crop((left, top, left + side, top + side))
+
+              # Sample opaque corner color for clean adaptive icon background
+              corners = [src.getpixel((2, 2)), src.getpixel((side - 3, 2)), src.getpixel((2, side - 3)), src.getpixel((side - 3, side - 3))]
+              opaque = [c for c in corners if c[3] > 200]
+              if opaque:
+                  bg_rgba = (
+                      sum(c[0] for c in opaque) // len(opaque),
+                      sum(c[1] for c in opaque) // len(opaque),
+                      sum(c[2] for c in opaque) // len(opaque),
+                      255,
+                  )
+              else:
+                  bg_rgba = (11, 36, 24, 255)
+
+              os.makedirs("app/src/main/res/drawable-nodpi", exist_ok=True)
+              bg_img = Image.new("RGBA", (432, 432), bg_rgba)
+              bg_img.save("app/src/main/res/drawable-nodpi/ic_launcher_custom_bg.png", "PNG")
+
+              fg_img = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+              safe_size = 302  # ~70% fits Android adaptive 72dp/108dp safe zone cleanly
+              scaled_fg = src.resize((safe_size, safe_size), Image.Resampling.LANCZOS)
+              offset = (432 - safe_size) // 2
+              fg_img.paste(scaled_fg, (offset, offset), scaled_fg)
+              fg_img.save("app/src/main/res/drawable-nodpi/ic_launcher_custom_fg.png", "PNG")
+
+              adaptive_xml = (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <background android:drawable="@drawable/ic_launcher_custom_bg" />\n'
+                  '    <foreground android:drawable="@drawable/ic_launcher_custom_fg" />\n'
+                  '</adaptive-icon>\n'
+              )
+              for xml_name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+                  with open(f"app/src/main/res/mipmap-anydpi-v26/{xml_name}", "w", encoding="utf-8") as xf:
+                      xf.write(adaptive_xml)
+
+              densities = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in densities.items():
+                  out_dir = f"app/src/main/res/{folder}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  flat = Image.new("RGBA", (px, px), bg_rgba)
+                  resized = src.resize((px, px), Image.Resampling.LANCZOS)
+                  flat.paste(resized, (0, 0), resized)
+
+                  # Square with subtle rounded corners
+                  sq_mask = Image.new("L", (px, px), 0)
+                  sq_draw = ImageDraw.Draw(sq_mask)
+                  sq_draw.rounded_rectangle([0, 0, px - 1, px - 1], radius=max(4, px // 5), fill=255)
+                  sq_out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+                  sq_out.paste(flat, (0, 0), sq_mask)
+                  sq_out.save(f"{out_dir}/ic_launcher.png", "PNG")
+
+                  # Round icon
+                  rd_mask = Image.new("L", (px, px), 0)
+                  rd_draw = ImageDraw.Draw(rd_mask)
+                  rd_draw.ellipse([0, 0, px - 1, px - 1], fill=255)
+                  rd_out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+                  rd_out.paste(flat, (0, 0), rd_mask)
+                  rd_out.save(f"{out_dir}/ic_launcher_round.png", "PNG")
+
+              custom_active = True
+              print("Applied custom Admin default logo to Android Home Screen launcher icons.")
+          else:
+              print("No custom Admin default logo active; using built-in original launcher icon.")
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as gf:
+                  gf.write(f"custom_branding_active={'true' if custom_active else 'false'}\n")
+          PYEOF
+
       - name: Build debug APK
         shell: bash
         run: |
@@ -196,6 +345,7 @@ jobs:
           BUILD_LOG="${RUNNER_TEMP}/gradle-build.log"
           gradle :app:assembleDebug \
             -PUCHAT_BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}" \
+            -PUCHAT_VERSION_NAME="1.0" \
             -PUCHAT_GITHUB_REPO="${GITHUB_REPOSITORY:-}" \
             -PUCHAT_PHONE_ONLY_ABIS=true \
             --stacktrace \
@@ -297,6 +447,7 @@ jobs:
           BUILD_LOG="${RUNNER_TEMP}/gradle-tester-build.log"
           gradle :app:assembleDebug \
             -PUCHAT_BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}" \
+            -PUCHAT_VERSION_NAME="1.0" \
             -PUCHAT_GITHUB_REPO="${GITHUB_REPOSITORY:-}" \
             -PUCHAT_PHONE_ONLY_ABIS=true \
             -PUCHAT_TESTER_ONLY=true \
@@ -376,18 +527,13 @@ jobs:
           fi
 
           RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
-          RELEASE_NOTES=$(cat <<EOF
-          Automatically generated debug APKs built by GitHub Actions.
-
-          - Main APK: ${ASSET_NAME}
-          - Exclusive Tester APK (Sign-Up disabled, Test ID + single-device lock): ${TESTER_ASSET_NAME}
-          - Workflow run number: ${GITHUB_RUN_NUMBER}
-          - Workflow run attempt: ${GITHUB_RUN_ATTEMPT}
-          - Source commit SHA: ${GITHUB_SHA}
-          - Signing: Signed with a debug keystore
-          EOF
-          )
+          RELEASE_TITLE="UChat v1.0"
+          INPUT_NOTE="${{ github.event.inputs.update_note }}"
+          if [ -n "$INPUT_NOTE" ]; then
+            RELEASE_NOTES="$INPUT_NOTE"
+          else
+            RELEASE_NOTES="Minor improvements"
+          fi
 
           RELEASE_ASSETS=("$ASSET_PATH")
           if [ -n "${TESTER_ASSET_PATH:-}" ] && [ -f "$TESTER_ASSET_PATH" ] && [ -s "$TESTER_ASSET_PATH" ]; then

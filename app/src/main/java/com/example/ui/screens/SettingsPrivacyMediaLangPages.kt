@@ -1422,7 +1422,7 @@ fun HelpAndLegalSubpage(
 
             item {
                 AppUpdateSection(
-                    currentVersionLabel = "v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
+                    currentVersionLabel = "v${BuildConfig.VERSION_NAME}",
                     configuredRepo = configuredRepo,
                     updateState = updateState,
                     onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },

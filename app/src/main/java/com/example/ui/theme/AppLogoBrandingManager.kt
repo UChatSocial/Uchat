@@ -4,14 +4,19 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.model.AppBrandingConfig
 import com.example.data.model.AppTimestamp
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
 import com.example.data.supabase.SupabaseConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,17 +27,20 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Manages the global Admin-configured custom default app logo (used for special occasions)
- * with instant local persistence for cold-launch Splash/Auth rendering and live cross-device sync.
+ * with instant local persistence + eager disk caching so the Splash screen renders on frame 1.
  */
 object AppLogoBrandingManager {
     private const val PREFS_NAME = "uchat_app_branding_prefs"
     private const val KEY_LOGO_URL = "custom_logo_url"
+    private const val KEY_CACHED_URL = "cached_logo_url"
     private const val KEY_OCCASION_LABEL = "occasion_label"
     private const val KEY_UPDATED_AT_MS = "updated_at_ms"
     private const val CACHED_LOGO_FILENAME = "uchat_remote_default_logo.bin"
 
     private val _branding = MutableStateFlow(AppBrandingConfig())
     val branding: StateFlow<AppBrandingConfig> = _branding.asStateFlow()
+
+    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val publicHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -62,27 +70,57 @@ object AppLogoBrandingManager {
             occasionLabel = cleanLabel,
             updatedAtMs = config.updatedAtMs
         )
-        val prev = _branding.value
         _branding.value = normalized
-        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevCachedUrl = prefs.getString(KEY_CACHED_URL, null)
+        prefs.edit()
             .apply {
-                if (cleanUrl == null) remove(KEY_LOGO_URL) else putString(KEY_LOGO_URL, cleanUrl)
+                if (cleanUrl == null) {
+                    remove(KEY_LOGO_URL)
+                    remove(KEY_CACHED_URL)
+                } else {
+                    putString(KEY_LOGO_URL, cleanUrl)
+                }
                 putString(KEY_OCCASION_LABEL, cleanLabel)
                 putLong(KEY_UPDATED_AT_MS, normalized.updatedAtMs)
             }
             .apply()
 
+        val cacheFile = File(appCtx.filesDir, CACHED_LOGO_FILENAME)
         if (cleanUrl == null) {
-            runCatching { File(appCtx.filesDir, CACHED_LOGO_FILENAME).delete() }
-        } else if (cleanUrl != prev.logoUrl) {
-            runCatching { File(appCtx.filesDir, CACHED_LOGO_FILENAME).delete() }
+            runCatching { cacheFile.delete() }
+        } else if (cleanUrl != prevCachedUrl || !cacheFile.exists() || cacheFile.length() == 0L) {
+            if (cleanUrl != prevCachedUrl) {
+                runCatching { cacheFile.delete() }
+            }
+            if (cleanUrl.startsWith("https://", ignoreCase = true) || cleanUrl.startsWith("http://", ignoreCase = true)) {
+                preloadScope.launch {
+                    ensureBitmapCached(appCtx, cleanUrl, publicHttp)
+                }
+            }
         }
     }
 
     /**
+     * Synchronously decodes the locally cached logo file if it matches [expectedUrl],
+     * enabling instant frame-1 rendering on the cold-launch Splash screen.
+     */
+    fun loadCachedImageBitmap(context: Context, expectedUrl: String?): ImageBitmap? {
+        val target = expectedUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedUrl = prefs.getString(KEY_CACHED_URL, null)
+        if (cachedUrl != target) return null
+        val cacheFile = File(appCtx.filesDir, CACHED_LOGO_FILENAME)
+        if (!cacheFile.exists() || cacheFile.length() == 0L) return null
+        return runCatching {
+            BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    /**
      * Refreshes the active global default logo directly from Supabase without requiring
-     * an active user session (used on cold start, splash screen, auth screen, and foreground resume).
+     * an active user session (used on cold start, splash screen, and foreground resume).
      */
     suspend fun refreshPublicBranding(
         context: Context,
@@ -122,10 +160,6 @@ object AppLogoBrandingManager {
         }.getOrDefault(_branding.value)
     }
 
-    /**
-     * Loads the active custom default logo as a [Bitmap] for offscreen canvas rendering (e.g. shareable QR cards),
-     * caching the downloaded bytes locally for fast subsequent renders.
-     */
     fun loadCachedOrDownloadLogoBitmap(context: Context): Bitmap? {
         val url = _branding.value.logoUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val appCtx = context.applicationContext
@@ -138,8 +172,10 @@ object AppLogoBrandingManager {
             }.getOrNull()
         }
 
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedUrl = prefs.getString(KEY_CACHED_URL, null)
         val cacheFile = File(appCtx.filesDir, CACHED_LOGO_FILENAME)
-        if (cacheFile.exists() && cacheFile.length() > 0L) {
+        if (cachedUrl == url && cacheFile.exists() && cacheFile.length() > 0L) {
             runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }
                 .getOrNull()
                 ?.let { return it }
@@ -162,9 +198,19 @@ object AppLogoBrandingManager {
                 if (!resp.isSuccessful) return@use null
                 val bytes = resp.body?.bytes()?.takeIf { it.isNotEmpty() } ?: return@use null
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                val cacheFile = File(context.applicationContext.filesDir, CACHED_LOGO_FILENAME)
+                val appCtx = context.applicationContext
+                val cacheFile = File(appCtx.filesDir, CACHED_LOGO_FILENAME)
+                val tempFile = File(appCtx.filesDir, "$CACHED_LOGO_FILENAME.tmp")
                 runCatching {
-                    FileOutputStream(cacheFile).use { out -> out.write(bytes) }
+                    FileOutputStream(tempFile).use { out -> out.write(bytes) }
+                    if (!tempFile.renameTo(cacheFile)) {
+                        tempFile.copyTo(cacheFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                    appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_CACHED_URL, url)
+                        .apply()
                 }
                 bmp
             }

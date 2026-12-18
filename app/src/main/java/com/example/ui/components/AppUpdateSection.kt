@@ -133,17 +133,17 @@ fun AppUpdateSection(
                         Spacer(Modifier.height(2.dp))
                         val statusSubtitle = when (updateState) {
                             is AppUpdateState.Idle -> "Automatic background in-app updates enabled"
-                            is AppUpdateState.Checking -> "Checking for newer UChat releases..."
-                            is AppUpdateState.UpToDate -> "You're on the latest version (Build #${updateState.latestBuild})"
-                            is AppUpdateState.UpdateAvailable -> "New update ready: ${updateState.release.title}"
+                            is AppUpdateState.Checking -> "Checking for UChat updates..."
+                            is AppUpdateState.UpToDate -> "You're on the latest version"
+                            is AppUpdateState.UpdateAvailable -> "New update available (${updateState.release.notes.ifBlank { "Minor improvements" }})"
                             is AppUpdateState.Downloading -> {
                                 val pct = (updateState.progress * 100).toInt().coerceIn(0, 100)
-                                "Downloading Build #${updateState.release.latestBuildNumber} in background ($pct%)..."
+                                "Downloading update in background ($pct%)..."
                             }
                             is AppUpdateState.ReadyToInstall ->
-                                "Build #${updateState.release.latestBuildNumber} downloaded — ready to update in place"
+                                "Update downloaded — ready to install"
                             is AppUpdateState.NeedsInstallPermission ->
-                                "Build #${updateState.release.latestBuildNumber} downloaded — allow app installs once to apply"
+                                "Update downloaded — allow app installs once to apply"
                             is AppUpdateState.Installing -> updateState.statusText
                             is AppUpdateState.NeedsRepoConfig -> updateState.reason
                             is AppUpdateState.Error -> updateState.message
@@ -281,7 +281,7 @@ fun AppUpdateSection(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Allow & Install Build #${updateState.release.latestBuildNumber}",
+                                text = "Allow & Install Update",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -309,7 +309,7 @@ fun AppUpdateSection(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Install Update (Build #${updateState.release.latestBuildNumber})",
+                                text = "Install Update",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -344,7 +344,7 @@ fun AppUpdateSection(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Update Now (Build #${release.latestBuildNumber})",
+                                text = "Update Now",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -497,7 +497,7 @@ private fun ReleaseInfoCard(release: AppReleaseInfo) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Build #${release.latestBuildNumber}",
+                    text = release.title.ifBlank { "UChat Update" },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
@@ -510,16 +510,14 @@ private fun ReleaseInfoCard(release: AppReleaseInfo) {
                     )
                 }
             }
-            if (release.notes.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = release.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = release.notes.ifBlank { "Minor improvements" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

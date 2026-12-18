@@ -93,6 +93,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -170,6 +171,11 @@ fun AdminPanelScreen(
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+    val configuredUpdateRepo by viewModel.configuredUpdateRepo.collectAsStateWithLifecycle()
+    var autoApkConfigTick by remember { mutableIntStateOf(0) }
+    val autoApkConfigured = remember(configuredUpdateRepo, autoApkConfigTick) {
+        viewModel.hasAutoApkBuildConfigured()
+    }
     val testerCount = remember(testerAccountsState) {
         (testerAccountsState as? UiState.Success)?.data?.size ?: 0
     }
@@ -341,6 +347,13 @@ fun AdminPanelScreen(
                     testerCount = testerCount,
                     appBranding = appBranding,
                     busy = busy,
+                    configuredRepo = configuredUpdateRepo,
+                    autoApkConfigured = autoApkConfigured,
+                    onSaveAutoApkConfig = { repo, token ->
+                        viewModel.saveAutoApkBuildConfig(repo, token).also { res ->
+                            if (res.isSuccess) autoApkConfigTick++
+                        }
+                    },
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
                     onOpenTestIds = { showTestIdsScreen = true },
@@ -592,6 +605,9 @@ private fun AdminDashboardPage(
     testerCount: Int,
     appBranding: AppBrandingConfig,
     busy: Boolean,
+    configuredRepo: String,
+    autoApkConfigured: Boolean,
+    onSaveAutoApkConfig: (repo: String, token: String) -> Result<String>,
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenTestIds: () -> Unit,
@@ -678,6 +694,9 @@ private fun AdminDashboardPage(
                     AdminAppLogoCard(
                         branding = appBranding,
                         busy = busy,
+                        configuredRepo = configuredRepo,
+                        autoApkConfigured = autoApkConfigured,
+                        onSaveAutoApkConfig = onSaveAutoApkConfig,
                         onUploadLogo = onUploadAppLogo,
                         onDeleteLogo = onDeleteAppLogo
                     )

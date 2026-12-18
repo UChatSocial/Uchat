@@ -142,6 +142,7 @@ class UChatViewModel(
     val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
 
     private var updateDownloadJob: Job? = null
+    private var brandingUpdateWatchJob: Job? = null
     private var pendingInstallRelease: AppReleaseInfo? = null
     private var pendingInstallApkPath: String? = null
     private var triedSystemInstallerFallback: Boolean = false
@@ -675,6 +676,28 @@ class UChatViewModel(
         }
     }
 
+    fun scheduleBrandingUpdateWatch() {
+        val checker = updateChecker ?: return
+        if (checker.getConfiguredRepo().isBlank()) return
+        if (brandingUpdateWatchJob?.isActive == true) return
+        brandingUpdateWatchJob = viewModelScope.launch {
+            checkForAppUpdate(silent = true)
+            repeat(8) {
+                val state = _updateState.value
+                if (state is AppUpdateState.UpdateAvailable ||
+                    state is AppUpdateState.Downloading ||
+                    state is AppUpdateState.ReadyToInstall ||
+                    state is AppUpdateState.NeedsInstallPermission ||
+                    state is AppUpdateState.Installing
+                ) {
+                    return@launch
+                }
+                delay(45_000L)
+                checkForAppUpdate(silent = true)
+            }
+        }
+    }
+
     fun downloadAndInstallUpdate(
         release: AppReleaseInfo,
         autoLaunchInstall: Boolean = true,
@@ -905,6 +928,26 @@ class UChatViewModel(
         val res = checker.saveCustomRepo(rawInput)
         res.onSuccess { saved ->
             _configuredUpdateRepo.value = saved
+        }
+        return res
+    }
+
+    fun hasAutoApkBuildConfigured(): Boolean =
+        updateChecker?.hasAdminAutoBuildConfigured() == true
+
+    fun saveAutoApkBuildConfig(rawRepo: String, rawToken: String): Result<String> {
+        val checker = updateChecker
+            ?: return Result.failure(IllegalStateException("Update checker unavailable"))
+        val res = checker.saveAdminAutoBuildConfig(rawRepo, rawToken)
+        res.onSuccess { saved ->
+            _configuredUpdateRepo.value = saved
+            showStatus(
+                if (checker.hasAdminAutoBuildConfigured()) {
+                    "Auto Home-Screen APK updates enabled for $saved"
+                } else {
+                    "Saved repository $saved (add GitHub token to enable auto builds)"
+                }
+            )
         }
         return res
     }
@@ -2463,7 +2506,18 @@ class UChatViewModel(
             }
             result.onSuccess { saved ->
                 com.example.ui.theme.AppLogoBrandingManager.applyBranding(context, saved)
-                showStatus("Default app logo updated live on all devices")
+                val checker = updateChecker
+                if (checker != null && checker.hasAdminAutoBuildConfigured()) {
+                    val triggerRes = checker.triggerBrandingUpdateBuild("Minor improvements")
+                    if (triggerRes.isSuccess) {
+                        showStatus("Splash updated live • Auto Home-Screen update ('Minor improvements') started")
+                        scheduleBrandingUpdateWatch()
+                    } else {
+                        showStatus("Splash updated live (Auto-build trigger failed: ${triggerRes.exceptionOrNull()?.message ?: "check token"})")
+                    }
+                } else {
+                    showStatus("Splash updated live • Set up Auto Home-Icon APK to push Home-Screen updates")
+                }
             }.onFailure { err ->
                 showStatus(err.message ?: "Failed to upload default app logo")
             }
@@ -2483,7 +2537,18 @@ class UChatViewModel(
             val result = repo.deleteCustomAppLogo()
             result.onSuccess { cleared ->
                 com.example.ui.theme.AppLogoBrandingManager.applyBranding(context, cleared)
-                showStatus("Restored original default app logo across all devices")
+                val checker = updateChecker
+                if (checker != null && checker.hasAdminAutoBuildConfigured()) {
+                    val triggerRes = checker.triggerBrandingUpdateBuild("Minor improvements")
+                    if (triggerRes.isSuccess) {
+                        showStatus("Original splash restored • Auto Home-Screen restore ('Minor improvements') started")
+                        scheduleBrandingUpdateWatch()
+                    } else {
+                        showStatus("Original splash restored (Auto-build trigger failed: ${triggerRes.exceptionOrNull()?.message ?: "check token"})")
+                    }
+                } else {
+                    showStatus("Restored original splash screen across all devices")
+                }
             }.onFailure { err ->
                 showStatus(err.message ?: "Failed to restore default app logo")
             }

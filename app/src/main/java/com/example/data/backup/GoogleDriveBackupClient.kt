@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -27,6 +29,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -46,6 +49,12 @@ data class DriveBackupFileInfo(
     val conversationCount: Int = 0,
     val messageCount: Int = 0,
     val mediaCount: Int = 0
+)
+
+data class AppSigningFingerprints(
+    val packageName: String,
+    val sha1: String,
+    val sha256: String
 )
 
 sealed interface DriveAuthOutcome {
@@ -149,7 +158,7 @@ object GoogleDriveBackupClient {
                     }
                 }
             }.getOrElse { err ->
-                DriveAuthOutcome.Failed(describeAuthThrowable(err))
+                DriveAuthOutcome.Failed(describeAuthThrowable(context, err))
             }
         }
     }
@@ -191,25 +200,71 @@ object GoogleDriveBackupClient {
                 Result.failure(IllegalStateException(msg))
             }
         } catch (e: ApiException) {
-            Result.failure(IllegalStateException(describeApiException(e, resultCode)))
+            Result.failure(IllegalStateException(describeApiException(context, e, resultCode)))
         } catch (t: Throwable) {
-            Result.failure(IllegalStateException(describeAuthThrowable(t)))
+            Result.failure(IllegalStateException(describeAuthThrowable(context, t)))
         }
     }
 
-    private fun describeAuthThrowable(err: Throwable): String {
+    fun getAppSigningFingerprints(context: Context): AppSigningFingerprints? = runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(pkg, flags)
+        }
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val sInfo = pkgInfo.signingInfo
+            if (sInfo == null) null else if (sInfo.hasMultipleSigners()) sInfo.apkContentsSigners else sInfo.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures
+        }
+        val certBytes = sigs?.firstOrNull()?.toByteArray() ?: return@runCatching null
+        val sha1 = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            .joinToString(":") { "%02X".format(it) }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(certBytes)
+            .joinToString(":") { "%02X".format(it) }
+        AppSigningFingerprints(packageName = pkg, sha1 = sha1, sha256 = sha256)
+    }.getOrNull()
+
+    private fun describeAuthThrowable(context: Context, err: Throwable): String {
         val root = (err as? ExecutionException)?.cause ?: err
         return if (root is ApiException) {
-            describeApiException(root, Activity.RESULT_CANCELED)
+            describeApiException(context, root, Activity.RESULT_CANCELED)
         } else {
             root.message?.takeIf { it.isNotBlank() } ?: "Unable to connect to Google Drive."
         }
     }
 
-    private fun describeApiException(e: ApiException, resultCode: Int): String {
+    private fun describeApiException(context: Context, e: ApiException, resultCode: Int): String {
+        val detail = "${e.status.statusMessage.orEmpty()} ${e.localizedMessage.orEmpty()}"
+        val isUnregistered = detail.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+            e.statusCode == CommonStatusCodes.INTERNAL_ERROR ||
+            e.statusCode == CommonStatusCodes.DEVELOPER_ERROR
+        if (isUnregistered) {
+            val fp = getAppSigningFingerprints(context)
+            val fpNote = if (fp != null) {
+                " Register THIS APK's exact SHA-1 (${fp.sha1}) for package ${fp.packageName} in Google Cloud Console > Credentials (Android OAuth client), and verify Google Drive API is enabled."
+            } else {
+                " Register this build's exact SHA-1 for package ${context.packageName} in Google Cloud Console > Credentials (Android OAuth client)."
+            }
+            val codeTag = if (e.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+                "DEVELOPER_ERROR (code 10)"
+            } else {
+                "UNREGISTERED_ON_API_CONSOLE (code ${e.statusCode})"
+            }
+            return "Google Drive OAuth client mismatch ($codeTag).$fpNote"
+        }
         return when (e.statusCode) {
-            CommonStatusCodes.DEVELOPER_ERROR ->
-                "Google Drive OAuth error (code 10: DEVELOPER_ERROR). Ensure this app build's SHA-1 is registered in Google Cloud Console."
             CommonStatusCodes.NETWORK_ERROR ->
                 "Network error connecting to Google Drive. Check your internet connection and try again."
             CommonStatusCodes.SIGN_IN_REQUIRED ->

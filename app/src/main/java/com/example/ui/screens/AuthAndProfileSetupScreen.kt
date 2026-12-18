@@ -553,10 +553,10 @@ private fun AuthFormStage(
                     .border(2.dp, Color.White, RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                com.example.ui.components.UChatBrandLogo(
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
                     contentDescription = "UChat logo",
-                    defaultScale = ContentScale.Fit,
-                    customScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
             }

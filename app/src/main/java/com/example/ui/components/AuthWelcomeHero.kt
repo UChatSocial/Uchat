@@ -562,10 +562,10 @@ private fun AnimatedSmartphoneWithOriginalLogo(modifier: Modifier = Modifier) {
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    UChatBrandLogo(
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
                         contentDescription = "UChat original logo",
-                        defaultScale = ContentScale.Fit,
-                        customScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
