@@ -107,6 +107,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -449,15 +450,11 @@ fun ProfileQrCodeScreen(
                             .background(animatedQrColor),
                         contentAlignment = Alignment.Center
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        com.example.ui.components.UChatBrandLogo(
                             contentDescription = "UChat Logo",
-                            modifier = Modifier
-                                .size(48.dp)
-                                .graphicsLayer {
-                                    scaleX = 1.28f
-                                    scaleY = 1.28f
-                                }
+                            defaultScale = ContentScale.Fit,
+                            customScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }

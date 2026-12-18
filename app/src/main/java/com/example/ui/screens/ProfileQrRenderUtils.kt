@@ -316,16 +316,33 @@ fun renderProfileQrCardBitmap(
         canvas.drawCircle(cx, cy, badgeOuterR, whitePaint)
         canvas.drawCircle(cx, cy, badgeInnerR, dotPaint)
 
-        val logoDrawable = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
-        if (logoDrawable != null) {
-            val iconHalf = (badgeInnerR * 1.18f).toInt()
-            logoDrawable.setBounds(
-                (cx - iconHalf).toInt(),
-                (cy - iconHalf).toInt(),
-                (cx + iconHalf).toInt(),
-                (cy + iconHalf).toInt()
+        val customLogoBmp = com.example.ui.theme.AppLogoBrandingManager.loadCachedOrDownloadLogoBitmap(context)
+        if (customLogoBmp != null) {
+            val saveCount = canvas.save()
+            val clipPath = android.graphics.Path().apply {
+                addCircle(cx, cy, badgeInnerR, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+            val destRect = RectF(
+                cx - badgeInnerR,
+                cy - badgeInnerR,
+                cx + badgeInnerR,
+                cy + badgeInnerR
             )
-            logoDrawable.draw(canvas)
+            canvas.drawBitmap(customLogoBmp, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            canvas.restoreToCount(saveCount)
+        } else {
+            val logoDrawable = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
+            if (logoDrawable != null) {
+                val iconHalf = (badgeInnerR * 1.18f).toInt()
+                logoDrawable.setBounds(
+                    (cx - iconHalf).toInt(),
+                    (cy - iconHalf).toInt(),
+                    (cx + iconHalf).toInt(),
+                    (cy + iconHalf).toInt()
+                )
+                logoDrawable.draw(canvas)
+            }
         }
     }
 

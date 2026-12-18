@@ -5,15 +5,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.MutableContextWrapper
-import android.util.Base64
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import com.example.R
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -21,9 +14,6 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,7 +27,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLEncoder
-import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -89,10 +78,16 @@ object GoogleDriveBackupClient {
     private const val SCOPE_USER_EMAIL = "https://www.googleapis.com/auth/userinfo.email"
     private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
     private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
-    private const val USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+    private const val USERINFO_V3_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
+    private const val USERINFO_V2_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+    private const val OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetMediaType = "application/octet-stream".toMediaType()
+    private val formMediaType = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
+
+    @Volatile
+    private var lastAccessToken: String? = null
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -102,22 +97,15 @@ object GoogleDriveBackupClient {
             .build()
     }
 
-    private fun buildAuthRequest(includeEmailScope: Boolean): AuthorizationRequest {
-        val scopes = buildList {
-            add(Scope(SCOPE_DRIVE_APPDATA))
-            if (includeEmailScope) {
-                add(Scope(SCOPE_USER_EMAIL))
-            }
-        }
+    private fun buildAuthRequest(): AuthorizationRequest {
         return AuthorizationRequest.builder()
-            .setRequestedScopes(scopes)
+            .setRequestedScopes(
+                listOf(
+                    Scope(SCOPE_DRIVE_APPDATA),
+                    Scope(SCOPE_USER_EMAIL)
+                )
+            )
             .build()
-    }
-
-    private fun generateNonce(): String {
-        val bytes = ByteArray(24)
-        SecureRandom().nextBytes(bytes)
-        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
     }
 
     fun backupFileNameForUser(userId: String): String {
@@ -126,54 +114,36 @@ object GoogleDriveBackupClient {
     }
 
     /**
-     * Prompts the user to select a Google account via Credential Manager first (recommended by
-     * Google Identity docs so the app's default Google account is established cleanly), falling
-     * back to Play Services AuthorizationClient directly if Credential Manager is unavailable.
+     * Authorizes Google Drive AppData + email scopes directly through Google Play Services
+     * AuthorizationClient using the app's Android OAuth client ID (no Web Client ID required).
      */
     suspend fun authorizeDriveAccess(
         context: Context,
-        knownEmail: String? = null,
-        forceAccountPicker: Boolean = false
+        @Suppress("UNUSED_PARAMETER") knownEmail: String? = null,
+        @Suppress("UNUSED_PARAMETER") forceAccountPicker: Boolean = false
     ): DriveAuthOutcome {
         val activity = context.findActivity()
             ?: return DriveAuthOutcome.Failed("Unable to open Google sign-in from this screen.")
 
-        var signedInProfile: GoogleAccountProfile? = null
-        if (forceAccountPicker || knownEmail.isNullOrBlank()) {
-            val webClientId = runCatching {
-                activity.getString(R.string.default_web_client_id).trim()
-            }.getOrDefault("")
-            if (webClientId.isNotBlank()) {
-                val credResult = signInGoogleAccountWithCredentialManager(activity, webClientId)
-                when (credResult) {
-                    is CredentialStepResult.Success -> signedInProfile = credResult.profile
-                    is CredentialStepResult.UserCancelled -> {
-                        return DriveAuthOutcome.Failed("Google account selection was cancelled.")
-                    }
-                    is CredentialStepResult.UnavailableOrSkipped -> {
-                        // Gracefully fall back to AuthorizationClient's built-in account chooser.
-                    }
-                }
-            }
-        }
-
         return withContext(Dispatchers.IO) {
             runCatching {
-                val request = buildAuthRequest(includeEmailScope = signedInProfile == null)
+                val request = buildAuthRequest()
                 val result = Tasks.await(
                     Identity.getAuthorizationClient(activity).authorize(request)
                 )
                 if (result.hasResolution()) {
                     val pending = result.pendingIntent
                     if (pending != null) {
-                        DriveAuthOutcome.NeedsUserConsent(pending, signedInProfile)
+                        DriveAuthOutcome.NeedsUserConsent(pending, null)
                     } else {
                         DriveAuthOutcome.Failed("Google authorization requires user consent, but no prompt was returned.")
                     }
                 } else {
                     val token = result.accessToken
                     if (!token.isNullOrBlank()) {
-                        DriveAuthOutcome.Authorized(token, signedInProfile)
+                        lastAccessToken = token
+                        val profile = fetchAccountProfile(token).getOrNull()
+                        DriveAuthOutcome.Authorized(token, profile)
                     } else {
                         DriveAuthOutcome.Failed("Google did not return a Drive access token.")
                     }
@@ -184,63 +154,18 @@ object GoogleDriveBackupClient {
         }
     }
 
-    private sealed interface CredentialStepResult {
-        data class Success(val profile: GoogleAccountProfile) : CredentialStepResult
-        data object UserCancelled : CredentialStepResult
-        data object UnavailableOrSkipped : CredentialStepResult
-    }
-
-    private suspend fun signInGoogleAccountWithCredentialManager(
-        activity: Activity,
-        webClientId: String
-    ): CredentialStepResult {
-        return try {
-            val credentialManager = CredentialManager.create(activity)
-            val option = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
-                .setNonce(generateNonce())
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(option)
-                .build()
-            val mutableContext = MutableContextWrapper(activity)
-            val response = credentialManager.getCredential(
-                context = mutableContext,
-                request = request
-            )
-            val cred = response.credential
-            if (cred is CustomCredential &&
-                cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
-                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                val email = googleCred.id.trim()
-                val name = googleCred.displayName?.trim()?.ifBlank { null }
-                if (email.isNotBlank()) {
-                    CredentialStepResult.Success(GoogleAccountProfile(email = email, displayName = name))
-                } else {
-                    CredentialStepResult.UnavailableOrSkipped
-                }
-            } else {
-                CredentialStepResult.UnavailableOrSkipped
-            }
-        } catch (_: GetCredentialCancellationException) {
-            CredentialStepResult.UserCancelled
-        } catch (_: GoogleIdTokenParsingException) {
-            CredentialStepResult.UnavailableOrSkipped
-        } catch (_: GetCredentialException) {
-            CredentialStepResult.UnavailableOrSkipped
-        } catch (_: Throwable) {
-            CredentialStepResult.UnavailableOrSkipped
-        }
-    }
-
     suspend fun trySilentAccessToken(context: Context): String? = withContext(Dispatchers.IO) {
         val targetContext: Context = context.findActivity() ?: context.applicationContext
         runCatching {
             val result = Tasks.await(
                 Identity.getAuthorizationClient(targetContext)
-                    .authorize(buildAuthRequest(includeEmailScope = true))
+                    .authorize(buildAuthRequest())
             )
-            if (!result.hasResolution()) result.accessToken?.takeIf { it.isNotBlank() } else null
+            if (!result.hasResolution()) {
+                result.accessToken?.takeIf { it.isNotBlank() }?.also { lastAccessToken = it }
+            } else {
+                null
+            }
         }.getOrNull()
     }
 
@@ -255,6 +180,7 @@ object GoogleDriveBackupClient {
                 .getAuthorizationResultFromIntent(intent)
             val token = result.accessToken?.takeIf { it.isNotBlank() }
             if (token != null) {
+                lastAccessToken = token
                 Result.success(token)
             } else {
                 val msg = if (resultCode == Activity.RESULT_OK) {
@@ -311,26 +237,43 @@ object GoogleDriveBackupClient {
             CredentialManager.create(targetContext)
                 .clearCredentialState(ClearCredentialStateRequest())
         }
+        val tokenToRevoke = lastAccessToken ?: trySilentAccessToken(targetContext)
+        lastAccessToken = null
+        if (!tokenToRevoke.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val encoded = URLEncoder.encode(tokenToRevoke, "UTF-8")
+                    val req = Request.Builder()
+                        .url(OAUTH_REVOKE_URL)
+                        .post("token=$encoded".toRequestBody(formMediaType))
+                        .build()
+                    http.newCall(req).execute().close()
+                }
+            }
+        }
     }
 
     suspend fun fetchAccountProfile(accessToken: String): Result<GoogleAccountProfile> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
-                .url(USERINFO_URL)
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Google profile lookup failed (${resp.code})")
+            for (url in listOf(USERINFO_V3_URL, USERINFO_V2_URL)) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful && body.isNotBlank()) {
+                        val obj = JSONObject(body)
+                        val email = obj.optString("email", "").trim()
+                        val name = obj.optString("name", "").trim().ifBlank { null }
+                        if (email.isNotBlank()) {
+                            return@runCatching GoogleAccountProfile(email = email, displayName = name)
+                        }
+                    }
                 }
-                val obj = JSONObject(body)
-                val email = obj.optString("email", "").trim()
-                val name = obj.optString("name", "").trim().ifBlank { null }
-                if (email.isBlank()) throw IllegalStateException("Google email unavailable")
-                GoogleAccountProfile(email = email, displayName = name)
             }
+            throw IllegalStateException("Google email unavailable")
         }
     }
 

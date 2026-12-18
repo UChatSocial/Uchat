@@ -126,10 +126,10 @@ fun UserAvatar(
                     .background(Color(0xFF0B2418))
                     .border(1.5.dp, Color(0xFF25D366).copy(alpha = 0.65f), CircleShape)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                UChatBrandLogo(
                     contentDescription = "UChat Service Notification logo",
-                    contentScale = ContentScale.Crop,
+                    defaultScale = ContentScale.Crop,
+                    customScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }

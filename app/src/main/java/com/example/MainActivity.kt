@@ -166,6 +166,7 @@ import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.screens.ShareTargetPickerScreen
 import com.example.ui.theme.AppIconManager
+import com.example.ui.theme.AppLogoBrandingManager
 import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         AppIconManager.initialize(this)
+        AppLogoBrandingManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
         AppLockManager.init(this)
@@ -239,6 +241,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             NotificationHelper.ensureChannels(this@MainActivity)
             AppIconManager.syncFromPackageManager(this@MainActivity)
+            AppLogoBrandingManager.refreshPublicBranding(this@MainActivity)
             com.example.data.klipy.KlipyClient.warmUpAsync(this@MainActivity)
         }
         applyCallLockscreenFlags(intent)
@@ -354,7 +357,10 @@ fun UChatAppRoot(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> AppLockManager.onAppBackgrounded(context)
-                Lifecycle.Event.ON_START -> AppLockManager.onAppForegrounded(context)
+                Lifecycle.Event.ON_START -> {
+                    AppLockManager.onAppForegrounded(context)
+                    rootScope.launch { AppLogoBrandingManager.refreshPublicBranding(context) }
+                }
                 else -> Unit
             }
         }
@@ -725,6 +731,11 @@ private fun AuthenticatedUChatApp(
         inactivityCheckPassed = true
         com.example.data.backup.ChatBackupScheduler.syncSchedule(context, currentUserId)
         viewModel.publishMyE2eePublicKey()
+        launch {
+            viewModel.observeAppBranding().collect { branding ->
+                AppLogoBrandingManager.applyBranding(context, branding)
+            }
+        }
         launch {
             val authEvent = supabase.auth.consumePendingAuthEvent(currentUserId)
             when {

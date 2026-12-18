@@ -241,10 +241,10 @@ fun ProfilePhotoPopupDialog(
                                         .background(Color(0xFF0B2418)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                    UChatBrandLogo(
                                         contentDescription = "UChat Service Notification logo",
-                                        contentScale = ContentScale.Crop,
+                                        defaultScale = ContentScale.Crop,
+                                        customScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(0.76f)
                                     )
                                 }

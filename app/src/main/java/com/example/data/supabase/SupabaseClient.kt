@@ -952,6 +952,8 @@ class SupabaseClient(
                         !lowerPath.startsWith("avatars/") &&
                         !lowerPath.contains("/channels/") &&
                         !lowerPath.contains("/channel_posts/") &&
+                        !lowerPath.contains("/branding/") &&
+                        !lowerPath.startsWith("branding/") &&
                         !lowerPath.contains("/releases/") &&
                         !lowerPath.startsWith("releases/")
                     ) {
@@ -996,7 +998,7 @@ class SupabaseClient(
                         val fullPath = if (prefix.isBlank()) name else "$prefix/$name"
                         if (idVal == null && meta == null) {
                             val lowerSeg = name.lowercase()
-                            if (lowerSeg != "avatars" && lowerSeg != "channels" && lowerSeg != "channel_posts" && lowerSeg != "releases") {
+                            if (lowerSeg != "avatars" && lowerSeg != "channels" && lowerSeg != "channel_posts" && lowerSeg != "branding" && lowerSeg != "releases") {
                                 walkPrefix(fullPath, depth + 1)
                             }
                         } else {
@@ -1005,6 +1007,8 @@ class SupabaseClient(
                                 !lowerPath.startsWith("avatars/") &&
                                 !lowerPath.contains("/channels/") &&
                                 !lowerPath.contains("/channel_posts/") &&
+                                !lowerPath.contains("/branding/") &&
+                                !lowerPath.startsWith("branding/") &&
                                 !lowerPath.contains("/releases/") &&
                                 !lowerPath.startsWith("releases/")
                             ) {

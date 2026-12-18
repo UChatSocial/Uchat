@@ -111,15 +111,18 @@ import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
 import com.example.data.model.AdminTab
+import com.example.data.model.AppBrandingConfig
 import com.example.data.model.Channel
 import com.example.data.model.UiState
 import com.example.media.MediaUtils
+import com.example.ui.components.AdminAppLogoCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.OfficialVerifiedBlue
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.components.safeNavAndImePadding
+import com.example.ui.theme.AppLogoBrandingManager
 import com.example.ui.theme.LocalUChatColors
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
@@ -162,6 +165,8 @@ fun AdminPanelScreen(
     val reservedUsernamesState by viewModel.adminReservedUsernamesState.collectAsStateWithLifecycle()
     val testerAccountsState by viewModel.adminTesterAccountsState.collectAsStateWithLifecycle()
     val testerApkRelease by viewModel.testerApkReleaseState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val appBranding by AppLogoBrandingManager.branding.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
@@ -181,6 +186,7 @@ fun AdminPanelScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshAdminData()
+        AppLogoBrandingManager.refreshPublicBranding(context)
     }
 
     Scaffold(
@@ -333,10 +339,17 @@ fun AdminPanelScreen(
                 AdminTab.DASHBOARD -> AdminDashboardPage(
                     statsState = statsState,
                     testerCount = testerCount,
+                    appBranding = appBranding,
                     busy = busy,
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
                     onOpenTestIds = { showTestIdsScreen = true },
+                    onUploadAppLogo = { uri, label, onDone ->
+                        viewModel.adminUploadAppLogo(context, uri, label) { res ->
+                            if (res.isSuccess) onDone()
+                        }
+                    },
+                    onDeleteAppLogo = { viewModel.adminDeleteAppLogo(context) },
                     onPurgeInactiveAccounts = { viewModel.adminPurgeInactiveAccounts(7) },
                     onPurgeNonAdminChannels = { viewModel.adminPurgeNonAdminChannels() },
                     onDeleteAllConversations = { viewModel.adminDeleteAllConversations() }
@@ -577,10 +590,13 @@ fun AdminPanelScreen(
 private fun AdminDashboardPage(
     statsState: UiState<AdminDashboardStats>,
     testerCount: Int,
+    appBranding: AppBrandingConfig,
     busy: Boolean,
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenTestIds: () -> Unit,
+    onUploadAppLogo: (android.net.Uri, String, () -> Unit) -> Unit,
+    onDeleteAppLogo: () -> Unit,
     onPurgeInactiveAccounts: () -> Unit,
     onPurgeNonAdminChannels: () -> Unit,
     onDeleteAllConversations: () -> Unit
@@ -655,6 +671,16 @@ private fun AdminDashboardPage(
                             }
                         }
                     }
+                }
+
+                // Live Global Default App Logo Management Card
+                item {
+                    AdminAppLogoCard(
+                        branding = appBranding,
+                        busy = busy,
+                        onUploadLogo = onUploadAppLogo,
+                        onDeleteLogo = onDeleteAppLogo
+                    )
                 }
 
                 // 2x2 Metrics Grid

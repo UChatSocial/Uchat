@@ -4,6 +4,7 @@ import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
 import com.example.data.model.AdminTesterAccount
+import com.example.data.model.AppBrandingConfig
 import com.example.data.model.AppTimestamp
 import com.example.data.model.Channel
 import com.example.data.model.ReservedUsernameRecord
@@ -862,4 +863,100 @@ class AdminRepository(
             Result.failure(e)
         }
     }
+
+    // ------------------------------------------------------------------------
+    // Global Default App Logo (Special Occasions / Live Cross-Device Sync)
+    // ------------------------------------------------------------------------
+
+    suspend fun fetchAppBranding(): Result<AppBrandingConfig> {
+        return try {
+            val raw = supabase.restRpc("uchat_get_app_branding", JSONObject()).trim()
+            val obj = if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
+            Result.success(
+                AppBrandingConfig(
+                    logoUrl = optNullableString(obj, "logo_url"),
+                    occasionLabel = obj.optString("occasion_label", "").trim(),
+                    updatedAtMs = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))?.epochMillis ?: 0L
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadAndSetAppLogo(
+        logoBase64: String,
+        extension: String,
+        contentType: String,
+        occasionLabel: String
+    ): Result<AppBrandingConfig> {
+        val uid = try { supabase.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val uploadedUrl = supabase.uploadBase64ToStorageOrFallback(
+                ownerUid = uid,
+                folder = "branding",
+                mediaValue = logoBase64,
+                extension = extension,
+                contentType = contentType
+            ) ?: throw IllegalStateException("Unable to upload custom logo image.")
+
+            val cleanLabel = occasionLabel.trim().take(60)
+            val payload = JSONObject()
+                .put("p_logo_url", uploadedUrl)
+                .put("p_occasion_label", cleanLabel)
+            val raw = supabase.restRpc("uchat_admin_set_app_logo", payload)
+            val obj = JSONObject(raw)
+            val prevUrl = optNullableString(obj, "previous_logo_url")
+            if (!prevUrl.isNullOrBlank() && prevUrl != uploadedUrl) {
+                supabase.deleteStorageObjectByPublicUrl(prevUrl)
+            }
+            supabase.notifyLocalChange("app_branding")
+            Result.success(
+                AppBrandingConfig(
+                    logoUrl = optNullableString(obj, "logo_url") ?: uploadedUrl,
+                    occasionLabel = obj.optString("occasion_label", cleanLabel).trim(),
+                    updatedAtMs = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))?.epochMillis
+                        ?: System.currentTimeMillis()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomAppLogo(): Result<AppBrandingConfig> {
+        return try {
+            val raw = supabase.restRpc("uchat_admin_delete_app_logo", JSONObject())
+            val obj = JSONObject(raw)
+            val prevUrl = optNullableString(obj, "previous_logo_url")
+            if (!prevUrl.isNullOrBlank()) {
+                supabase.deleteStorageObjectByPublicUrl(prevUrl)
+            }
+            supabase.notifyLocalChange("app_branding")
+            Result.success(
+                AppBrandingConfig(
+                    logoUrl = null,
+                    occasionLabel = "",
+                    updatedAtMs = AppTimestamp.parseIso(optNullableString(obj, "updated_at"))?.epochMillis
+                        ?: System.currentTimeMillis()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun observeAppBranding(): kotlinx.coroutines.flow.Flow<AppBrandingConfig> =
+        supabase.observeTable(
+            tables = setOf("app_branding"),
+            fallbackPollMs = 45_000L
+        ) {
+            fetchAppBranding().getOrThrow()
+        }
 }

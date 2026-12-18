@@ -10,6 +10,7 @@ import com.example.data.model.AdminDashboardStats
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
 import com.example.data.model.AdminTesterAccount
+import com.example.data.model.AppBrandingConfig
 import com.example.data.model.AppTimestamp
 import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
@@ -2427,6 +2428,64 @@ class UChatViewModel(
                 refreshAdminData()
             }.onFailure {
                 showStatus(it.message ?: "Failed to save Tester APK link")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun observeAppBranding(): Flow<AppBrandingConfig> {
+        val repo = adminRepo ?: return flowOf(AppBrandingConfig())
+        return repo.observeAppBranding()
+            .catch { /* keep cached branding if network or schema not updated yet */ }
+    }
+
+    fun adminUploadAppLogo(
+        context: Context,
+        imageUri: Uri,
+        occasionLabel: String = "",
+        onDone: (Result<AppBrandingConfig>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val encoded = MediaUtils.encodeBrandLogoImage(context, imageUri)
+            val result = if (encoded == null) {
+                Result.failure(IllegalArgumentException("Unable to process selected logo image. Choose a PNG or JPG image."))
+            } else {
+                repo.uploadAndSetAppLogo(
+                    logoBase64 = encoded.base64,
+                    extension = encoded.extension,
+                    contentType = encoded.contentType,
+                    occasionLabel = occasionLabel
+                )
+            }
+            result.onSuccess { saved ->
+                com.example.ui.theme.AppLogoBrandingManager.applyBranding(context, saved)
+                showStatus("Default app logo updated live on all devices")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Failed to upload default app logo")
+            }
+            _adminActionBusy.value = false
+            onDone(result)
+        }
+    }
+
+    fun adminDeleteAppLogo(
+        context: Context,
+        onDone: (Result<AppBrandingConfig>) -> Unit = {}
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            val result = repo.deleteCustomAppLogo()
+            result.onSuccess { cleared ->
+                com.example.ui.theme.AppLogoBrandingManager.applyBranding(context, cleared)
+                showStatus("Restored original default app logo across all devices")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Failed to restore default app logo")
             }
             _adminActionBusy.value = false
             onDone(result)

@@ -6579,6 +6579,168 @@ before insert or update on public.calls
 for each row
 execute function public.uchat_scrub_finished_call_sdp();
 
+-- =============================================================================
+-- UCHAT: GLOBAL DYNAMIC DEFAULT APP LOGO (SPECIAL OCCASIONS / ADMIN BRANDING)
+-- Admin can upload a custom default app logo that syncs live across all devices,
+-- or delete it to immediately revert every device to the built-in original logo.
+-- =============================================================================
+
+create table if not exists public.app_branding (
+  id text primary key default 'default',
+  logo_url text,
+  occasion_label text not null default '',
+  updated_by text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+insert into public.app_branding (id, logo_url, occasion_label, updated_by)
+values ('default', null, '', '')
+on conflict (id) do nothing;
+
+alter table public.app_branding enable row level security;
+alter table public.app_branding replica identity full;
+
+drop policy if exists "app_branding_select_all" on public.app_branding;
+create policy "app_branding_select_all"
+  on public.app_branding
+  for select
+  using (true);
+
+grant select on public.app_branding to anon, authenticated;
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    alter publication supabase_realtime add table public.app_branding;
+  end if;
+exception when duplicate_object then
+  null;
+end $$;
+
+create or replace function public.uchat_get_app_branding()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_row record;
+begin
+  select * into v_row
+  from public.app_branding
+  where id = 'default'
+  limit 1;
+
+  if not found then
+    return jsonb_build_object(
+      'id', 'default',
+      'logo_url', null,
+      'occasion_label', '',
+      'updated_at', null
+    );
+  end if;
+
+  return jsonb_build_object(
+    'id', v_row.id,
+    'logo_url', v_row.logo_url,
+    'occasion_label', coalesce(v_row.occasion_label, ''),
+    'updated_at', v_row.updated_at
+  );
+end;
+$$;
+
+grant execute on function public.uchat_get_app_branding() to anon, authenticated;
+
+create or replace function public.uchat_admin_set_app_logo(
+  p_logo_url text,
+  p_occasion_label text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_url text := trim(coalesce(p_logo_url, ''));
+  v_label text := left(trim(coalesce(p_occasion_label, '')), 60);
+  v_prev_url text;
+  v_now timestamptz := now();
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can update the default app logo.';
+  end if;
+
+  if v_url = '' or (v_url !~* '^https?://' and v_url !~* '^data:image/') then
+    raise exception 'A valid image URL is required for the app logo.';
+  end if;
+
+  select logo_url into v_prev_url
+  from public.app_branding
+  where id = 'default'
+  limit 1;
+
+  insert into public.app_branding (id, logo_url, occasion_label, updated_by, updated_at)
+  values ('default', v_url, v_label, v_uid, v_now)
+  on conflict (id) do update
+    set logo_url = excluded.logo_url,
+        occasion_label = excluded.occasion_label,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at;
+
+  return jsonb_build_object(
+    'id', 'default',
+    'logo_url', v_url,
+    'previous_logo_url', v_prev_url,
+    'occasion_label', v_label,
+    'updated_at', v_now
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_set_app_logo(text, text) to anon, authenticated;
+
+create or replace function public.uchat_admin_delete_app_logo()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_prev_url text;
+  v_now timestamptz := now();
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can delete the custom default app logo.';
+  end if;
+
+  select logo_url into v_prev_url
+  from public.app_branding
+  where id = 'default'
+  limit 1;
+
+  insert into public.app_branding (id, logo_url, occasion_label, updated_by, updated_at)
+  values ('default', null, '', v_uid, v_now)
+  on conflict (id) do update
+    set logo_url = null,
+        occasion_label = '',
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at;
+
+  return jsonb_build_object(
+    'id', 'default',
+    'logo_url', null,
+    'previous_logo_url', v_prev_url,
+    'occasion_label', '',
+    'updated_at', v_now
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_delete_app_logo() to anon, authenticated;
+
 notify pgrst, 'reload schema';
 
 
