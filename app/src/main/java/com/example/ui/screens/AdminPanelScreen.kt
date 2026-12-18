@@ -87,6 +87,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -121,6 +123,7 @@ import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.components.safeNavAndImePadding
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.SeasonalUiManager
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
 
@@ -165,6 +168,7 @@ fun AdminPanelScreen(
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
+    val christmasHeaderEnabled by SeasonalUiManager.christmasHeaderEnabled.collectAsStateWithLifecycle()
     val testerCount = remember(testerAccountsState) {
         (testerAccountsState as? UiState.Success)?.data?.size ?: 0
     }
@@ -334,6 +338,8 @@ fun AdminPanelScreen(
                     statsState = statsState,
                     testerCount = testerCount,
                     busy = busy,
+                    christmasHeaderEnabled = christmasHeaderEnabled,
+                    onToggleChristmasHeader = { enabled -> viewModel.adminSetChristmasBannerEnabled(enabled) },
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
                     onOpenTestIds = { showTestIdsScreen = true },
@@ -578,6 +584,8 @@ private fun AdminDashboardPage(
     statsState: UiState<AdminDashboardStats>,
     testerCount: Int,
     busy: Boolean,
+    christmasHeaderEnabled: Boolean,
+    onToggleChristmasHeader: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenTestIds: () -> Unit,
@@ -653,6 +661,79 @@ private fun AdminDashboardPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Global Christmas Top Bar Animation Control
+                item {
+                    val accentRed = Color(0xFFD10102)
+                    val accentGreen = Color(0xFF0E7C5B)
+                    Surface(
+                        color = if (christmasHeaderEnabled) accentRed.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (christmasHeaderEnabled) accentRed.copy(alpha = 0.38f) else MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(20.dp)
+                            )
+                            .testTag("admin_christmas_banner_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Christmas Header Animation",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        color = if (christmasHeaderEnabled) accentGreen.copy(alpha = 0.18f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = if (christmasHeaderEnabled) "ON" else "OFF",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (christmasHeaderEnabled) accentGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = if (christmasHeaderEnabled) {
+                                        "Live on all devices: Santa sleigh, snow & Merry Christmas banner"
+                                    } else {
+                                        "Hidden on all devices: standard UChat top bar shown"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = christmasHeaderEnabled,
+                                onCheckedChange = onToggleChristmasHeader,
+                                enabled = !busy,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentGreen,
+                                    checkedBorderColor = accentGreen
+                                ),
+                                modifier = Modifier.testTag("admin_christmas_banner_switch")
+                            )
                         }
                     }
                 }

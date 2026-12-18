@@ -151,6 +151,14 @@ class UChatViewModel(
             runCatching { callRepo.getRealtimeIceBundle() }
         }
         viewModelScope.launch {
+            refreshSeasonalUi()
+            adminRepo?.tableChanges?.collect { table ->
+                if (table == "app_seasonal_ui" || table == "*") {
+                    refreshSeasonalUi()
+                }
+            }
+        }
+        viewModelScope.launch {
             AppUpdateInstallReceiver.events.collect { event ->
                 val release = pendingInstallRelease
                 val apkPath = pendingInstallApkPath
@@ -2013,6 +2021,8 @@ class UChatViewModel(
 
             repo.fetchTesterApkRelease()
                 .onSuccess { _testerApkReleaseState.value = it }
+
+            refreshSeasonalUi()
         }
     }
 
@@ -2430,6 +2440,39 @@ class UChatViewModel(
             }
             _adminActionBusy.value = false
             onDone(result)
+        }
+    }
+
+    fun refreshSeasonalUi() {
+        val repo = adminRepo ?: return
+        viewModelScope.launch {
+            repo.fetchChristmasBannerEnabled()
+                .onSuccess { enabled ->
+                    com.example.ui.theme.SeasonalUiManager.setChristmasHeaderEnabled(enabled)
+                }
+        }
+    }
+
+    fun adminSetChristmasBannerEnabled(enabled: Boolean) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        val previous = com.example.ui.theme.SeasonalUiManager.christmasHeaderEnabled.value
+        com.example.ui.theme.SeasonalUiManager.setChristmasHeaderEnabled(enabled)
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.setChristmasBannerEnabled(enabled)
+                .onSuccess { saved ->
+                    com.example.ui.theme.SeasonalUiManager.setChristmasHeaderEnabled(saved)
+                    showStatus(
+                        if (saved) "Christmas animation turned ON for all devices"
+                        else "Christmas animation turned OFF for all devices"
+                    )
+                }
+                .onFailure { err ->
+                    com.example.ui.theme.SeasonalUiManager.setChristmasHeaderEnabled(previous)
+                    showStatus(err.message ?: "Run latest supabase_schema.sql to sync this toggle across devices")
+                }
+            _adminActionBusy.value = false
         }
     }
 }

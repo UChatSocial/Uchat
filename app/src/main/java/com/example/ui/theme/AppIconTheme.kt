@@ -81,6 +81,15 @@ enum class UChatAppIcon(
         previewRes = R.drawable.logo_lemon_fuchsia,
         accentHex = "#F5389B",
         highlightColor = Color(0xFFF5389B)
+    ),
+    CHRISTMAS(
+        id = "christmas",
+        displayName = "Christmas",
+        subtitle = "Festive Santa Red",
+        aliasClassName = "com.example.LauncherChristmas",
+        previewRes = R.drawable.logo_christmas,
+        accentHex = "#E53935",
+        highlightColor = Color(0xFFFF4D4F)
     );
 
     companion object {

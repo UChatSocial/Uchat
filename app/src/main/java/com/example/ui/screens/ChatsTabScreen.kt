@@ -77,7 +77,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +96,7 @@ import com.example.media.MediaUtils
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
+import com.example.ui.components.ChristmasHeaderContainer
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PresenceStatusPill
 import com.example.ui.components.ProfilePhotoPopupDialog
@@ -108,6 +111,7 @@ import com.example.ui.components.stripRichFormatting
 import com.example.ui.theme.ChatSwipeAction
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.SeasonalUiManager
 import com.example.ui.theme.UChatUiPreferences
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
@@ -140,6 +144,7 @@ fun ChatsTabScreen(
 
     val swipeLeftToRightAction by UChatUiPreferences.chatSwipeAction.collectAsStateWithLifecycle()
     val swipeRightToLeftAction by UChatUiPreferences.chatSwipeRightToLeftAction.collectAsStateWithLifecycle()
+    val christmasHeaderEnabled by SeasonalUiManager.christmasHeaderEnabled.collectAsStateWithLifecycle()
     val strings = LocalAppStrings.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -153,49 +158,111 @@ fun ChatsTabScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Brand Header (clears transparent black-blurred status bar)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "UChat",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = { viewModel.openSelfChat() },
-                        modifier = Modifier.testTag("header_saved_messages_button")
+            // Top Brand Header (shows premium animated Christmas winter sky & Santa sleigh when enabled by Admin)
+            if (christmasHeaderEnabled) {
+                ChristmasHeaderContainer(
+                    modifier = Modifier.testTag("christmas_header_banner"),
+                    sceneHeightBelowBar = 58.dp,
+                    bottomFadeColor = MaterialTheme.colorScheme.background
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 8.dp, bottom = 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bookmark,
-                            contentDescription = "Saved Messages (Message yourself)",
-                            tint = MaterialTheme.colorScheme.primary
+                        Text(
+                            text = "UChat",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                shadow = Shadow(
+                                    color = Color(0xCC01040D),
+                                    offset = Offset(0f, 2f),
+                                    blurRadius = 8f
+                                )
+                            ),
+                            color = Color.White
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(
+                                onClick = { viewModel.openSelfChat() },
+                                modifier = Modifier.testTag("header_saved_messages_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bookmark,
+                                    contentDescription = "Saved Messages (Message yourself)",
+                                    tint = Color(0xFFFFD86B)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showNewGroupSheet = true },
+                                modifier = Modifier.testTag("header_new_group_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GroupAdd,
+                                    contentDescription = "New group chat",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = { showNewChatSheet = true },
+                                modifier = Modifier.testTag("header_find_users_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PersonAdd,
+                                    contentDescription = "Find UChat users",
+                                    tint = Color(0xFF7BE4FF)
+                                )
+                            }
+                        }
                     }
-                    IconButton(
-                        onClick = { showNewGroupSheet = true },
-                        modifier = Modifier.testTag("header_new_group_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.GroupAdd,
-                            contentDescription = "New group chat",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = { showNewChatSheet = true },
-                        modifier = Modifier.testTag("header_find_users_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PersonAdd,
-                            contentDescription = "Find UChat users",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                }
+                Spacer(Modifier.height(10.dp))
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "UChat",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            onClick = { viewModel.openSelfChat() },
+                            modifier = Modifier.testTag("header_saved_messages_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmark,
+                                contentDescription = "Saved Messages (Message yourself)",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = { showNewGroupSheet = true },
+                            modifier = Modifier.testTag("header_new_group_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GroupAdd,
+                                contentDescription = "New group chat",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        IconButton(
+                            onClick = { showNewChatSheet = true },
+                            modifier = Modifier.testTag("header_find_users_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = "Find UChat users",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }

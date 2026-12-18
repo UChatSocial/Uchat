@@ -32,9 +32,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -226,43 +224,6 @@ fun ChatBackupsSubpage(
                     ChatBackupPreferences.recordBackupError(context, userId, outcome.message)
                     viewModel.showStatus(outcome.message)
                 }
-            }
-        }
-    }
-
-    val exportFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { destUri ->
-        if (destUri != null) {
-            scope.launch {
-                ChatBackupCoordinator.exportBackupToUri(context, userId, destUri)
-                    .onSuccess { pkg ->
-                        viewModel.showStatus(
-                            "Exported ${pkg.messageCount} messages (${MediaUtils.formatBytes(pkg.sizeBytes)})"
-                        )
-                    }
-                    .onFailure { err ->
-                        viewModel.showStatus(err.message ?: "Export failed")
-                    }
-            }
-        }
-    }
-
-    val importFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { sourceUri ->
-        if (sourceUri != null) {
-            scope.launch {
-                ChatBackupCoordinator.restoreBackupFromUri(context, userId, sourceUri)
-                    .onSuccess { restored ->
-                        viewModel.refreshStorageSummary()
-                        viewModel.showStatus(
-                            "Restored ${restored.messageCount} messages across ${restored.conversationCount} chats"
-                        )
-                    }
-                    .onFailure { err ->
-                        viewModel.showStatus(err.message ?: "Restore from file failed")
-                    }
             }
         }
     }
@@ -605,73 +566,6 @@ fun ChatBackupsSubpage(
                         },
                         testTag = "chat_backup_media_switch"
                     )
-                }
-            }
-
-            // Encrypted File Export & Restore (works offline or via Android's system Drive picker)
-            item {
-                GlassCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Device & File Backup",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Save or restore an encrypted .uchatbak archive to your device storage or Google Drive file picker.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = {
-                                val fileName = GoogleDriveBackupClient.backupFileNameForUser(userId)
-                                exportFileLauncher.launch(fileName)
-                            },
-                            enabled = !opProgress.active,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("chat_backup_export_file_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SaveAlt,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.chat_backup_export_file),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                importFileLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                            },
-                            enabled = !opProgress.active,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("chat_backup_import_file_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.chat_backup_import_file),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
                 }
             }
         }

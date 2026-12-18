@@ -6741,11 +6741,112 @@ $$;
 
 grant execute on function public.uchat_admin_delete_app_logo() to anon, authenticated;
 
+-- ============================================================================
+-- SEASONAL UI GLOBAL CONTROLS (Christmas Home Header Animation Toggle)
+-- ============================================================================
+
+create table if not exists public.app_seasonal_ui (
+  id text primary key default 'default',
+  christmas_header_enabled boolean not null default true,
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_seasonal_ui enable row level security;
+
+drop policy if exists "app_seasonal_ui_select_all" on public.app_seasonal_ui;
+create policy "app_seasonal_ui_select_all"
+  on public.app_seasonal_ui
+  for select
+  to anon, authenticated
+  using (true);
+
+insert into public.app_seasonal_ui (id, christmas_header_enabled, updated_at)
+values ('default', true, now())
+on conflict (id) do nothing;
+
+grant select on public.app_seasonal_ui to anon, authenticated;
+
+alter table public.app_seasonal_ui replica identity full;
+
+do $seasonal_rt$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'app_seasonal_ui'
+    ) then
+      execute 'alter publication supabase_realtime add table public.app_seasonal_ui';
+    end if;
+  end if;
+end $seasonal_rt$;
+
+create or replace function public.uchat_get_seasonal_ui()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.app_seasonal_ui%rowtype;
+begin
+  select * into v_row
+  from public.app_seasonal_ui
+  where id = 'default'
+  limit 1;
+
+  if not found then
+    return jsonb_build_object(
+      'id', 'default',
+      'christmas_header_enabled', true,
+      'updated_at', null
+    );
+  end if;
+
+  return jsonb_build_object(
+    'id', v_row.id,
+    'christmas_header_enabled', coalesce(v_row.christmas_header_enabled, true),
+    'updated_at', v_row.updated_at
+  );
+end;
+$$;
+
+grant execute on function public.uchat_get_seasonal_ui() to anon, authenticated;
+
+create or replace function public.uchat_admin_set_christmas_banner(
+  p_enabled boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid text := public.uchat_uid();
+  v_now timestamptz := now();
+  v_val boolean := coalesce(p_enabled, false);
+begin
+  if v_uid is null or not public.uchat_is_admin(v_uid) then
+    raise exception 'Only UChat admins can update the Christmas header animation.';
+  end if;
+
+  insert into public.app_seasonal_ui (id, christmas_header_enabled, updated_by, updated_at)
+  values ('default', v_val, v_uid, v_now)
+  on conflict (id) do update
+    set christmas_header_enabled = excluded.christmas_header_enabled,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at;
+
+  return jsonb_build_object(
+    'id', 'default',
+    'christmas_header_enabled', v_val,
+    'updated_at', v_now
+  );
+end;
+$$;
+
+grant execute on function public.uchat_admin_set_christmas_banner(boolean) to anon, authenticated;
+
 notify pgrst, 'reload schema';
-
-
-
-
-
-
-

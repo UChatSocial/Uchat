@@ -169,6 +169,7 @@ import com.example.ui.theme.AppIconManager
 import com.example.ui.theme.AppLanguageManager
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.SeasonalUiManager
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeModeManager
 import com.example.ui.theme.UChatTheme
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         AppIconManager.initialize(this)
+        SeasonalUiManager.initialize(this)
         StorageAccessManager.initialize(this)
         UChatUiPreferences.init(this)
         AppLockManager.init(this)
@@ -1146,6 +1148,11 @@ private fun AuthenticatedUChatApp(
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val hostView = LocalView.current
                         val activeLockFlowOverlay by AppLockManager.activeFlowMode.collectAsStateWithLifecycle()
+                        val christmasHeaderEnabled by SeasonalUiManager.christmasHeaderEnabled.collectAsStateWithLifecycle()
+                        val isChristmasHeaderVisible = christmasHeaderEnabled &&
+                            selectedTab == MainTab.CHATS &&
+                            activeChannel == null &&
+                            (isExpanded || activeConversation == null)
                         val showMinimizedGreenBar = activeCall != null && isCallMinimized
                         val isAlwaysDarkOverlay = adminOverlayStage == 1 ||
                             (displayedCall != null && !isCallMinimized) ||
@@ -1157,9 +1164,10 @@ private fun AuthenticatedUChatApp(
                             val window = (hostView.context as? Activity)?.window
                             if (window != null) {
                                 val controller = WindowCompat.getInsetsController(window, hostView)
-                                val useDarkIcons = if (isAlwaysDarkOverlay) false else !isDark
-                                controller.isAppearanceLightStatusBars = useDarkIcons
-                                controller.isAppearanceLightNavigationBars = useDarkIcons
+                                val useDarkNavIcons = if (isAlwaysDarkOverlay) false else !isDark
+                                val useDarkStatusIcons = if (isAlwaysDarkOverlay || isChristmasHeaderVisible) false else !isDark
+                                controller.isAppearanceLightStatusBars = useDarkStatusIcons
+                                controller.isAppearanceLightNavigationBars = useDarkNavIcons
                             }
                         }
                         fun localizedTabLabel(tab: MainTab): String = when (tab) {
@@ -1331,7 +1339,7 @@ private fun AuthenticatedUChatApp(
                                             }
                                         }
                                     }
-                                    if (selectedTab != MainTab.SETTINGS) {
+                                    if (selectedTab != MainTab.SETTINGS && !isChristmasHeaderVisible) {
                                         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                                     }
                                 }
@@ -1458,7 +1466,11 @@ private fun AuthenticatedUChatApp(
                                             onAddAccount = onAddAccount
                                         )
                                     }
-                                    if (!showMinimizedGreenBar && pagerState.currentPage != MainTab.SETTINGS.ordinal && selectedTab != MainTab.SETTINGS) {
+                                    if (!showMinimizedGreenBar &&
+                                        pagerState.currentPage != MainTab.SETTINGS.ordinal &&
+                                        selectedTab != MainTab.SETTINGS &&
+                                        !(christmasHeaderEnabled && pagerState.currentPage == MainTab.CHATS.ordinal && selectedTab == MainTab.CHATS)
+                                    ) {
                                         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
                                     }
                                 }

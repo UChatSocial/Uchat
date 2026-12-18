@@ -862,4 +862,62 @@ class AdminRepository(
             Result.failure(e)
         }
     }
+
+    val tableChanges: kotlinx.coroutines.flow.SharedFlow<String>
+        get() = supabase.tableChanges
+
+    suspend fun fetchChristmasBannerEnabled(): Result<Boolean> {
+        return try {
+            val raw = supabase.restRpc("uchat_get_seasonal_ui", JSONObject()).trim()
+            if (raw.isBlank() || raw == "null") {
+                return Result.success(true)
+            }
+            val obj = JSONObject(raw)
+            val enabled = if (obj.has("christmas_header_enabled")) {
+                obj.optBoolean("christmas_header_enabled", true)
+            } else {
+                true
+            }
+            Result.success(enabled)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Fallback to direct REST select in case the table exists without the RPC
+            try {
+                val arr = supabase.restGet(
+                    "app_seasonal_ui",
+                    listOf(
+                        "select" to "christmas_header_enabled",
+                        "id" to "eq.default",
+                        "limit" to "1"
+                    )
+                )
+                if (arr.length() > 0) {
+                    Result.success(arr.getJSONObject(0).optBoolean("christmas_header_enabled", true))
+                } else {
+                    Result.failure(e)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun setChristmasBannerEnabled(enabled: Boolean): Result<Boolean> {
+        return try {
+            val payload = JSONObject().put("p_enabled", enabled)
+            val raw = supabase.restRpc("uchat_admin_set_christmas_banner", payload).trim()
+            val saved = runCatching {
+                JSONObject(raw).optBoolean("christmas_header_enabled", enabled)
+            }.getOrDefault(enabled)
+            supabase.notifyLocalChange("app_seasonal_ui")
+            Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

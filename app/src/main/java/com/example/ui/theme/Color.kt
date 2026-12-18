@@ -159,6 +159,16 @@ val UChatIconAccentPresets = listOf(
         outgoingBubble = Color(0xFF3E122C),
         lightOutgoingBubble = Color(0xFFFFDCF0),
         lightOutgoingBubbleBorder = Color(0xFFFAB9DC)
+    ),
+    AccentPreset(
+        name = "Christmas Crimson",
+        hex = "#E53935",
+        primary = Color(0xFFFF4D4F),
+        lightPrimary = Color(0xFFD10102),
+        secondary = Color(0xFF0E7C5B),
+        outgoingBubble = Color(0xFF3C1214),
+        lightOutgoingBubble = Color(0xFFFFE5E5),
+        lightOutgoingBubbleBorder = Color(0xFFFFBABA)
     )
 )
 
