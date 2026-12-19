@@ -7,132 +7,154 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
-private data class StarSeed(
+private data class StarGlintSeed(
     val xFrac: Float,
     val yFrac: Float,
     val radiusDp: Float,
     val phase: Float,
-    val baseAlpha: Float,
-    val tintWarm: Boolean
+    val baseAlpha: Float
 )
 
-private data class SnowSeed(
+private data class IceCrystalSeed(
     val xFrac: Float,
     val yStart: Float,
     val speed: Float,
     val radiusDp: Float,
     val driftAmpDp: Float,
     val driftFreq: Float,
+    val spinSpeed: Float,
     val phase: Float,
     val alpha: Float,
-    val isCrystal: Boolean
+    val archetype: Int
 )
 
-private data class SparkleSeed(
-    val offsetX: Float,
-    val offsetY: Float,
+private data class TrailSparkleSeed(
+    val xFrac: Float,
+    val yOffsetDp: Float,
     val sizeDp: Float,
     val phase: Float
 )
 
 /**
- * Premium animated Christmas night-sky header spanning seamlessly behind the Android status bar,
- * the "UChat" top bar row, and a festive horizon strip directly below where Santa Claus rides
- * his sleigh with three reindeer pulling a waving "Wish You Merry Christmas" banner.
+ * Premium animated Christmas winter header spanning seamlessly behind the Android status bar,
+ * the "UChat" top bar row, and the scenic snowy horizon below where Santa Claus glides in his
+ * ornate sleigh with three reindeer pulling a waving single-line "Wish You Merry Christmas" banner.
+ *
+ * Uses studio-illustrated raster artwork for the snowy pine night landscape and Santa/reindeer
+ * sprite, layered with true 6-fold geometric ice-crystal snowflakes (no white circles/dots) and
+ * GPU-translated animation with unbounded text layout so the banner never wraps or crashes at
+ * screen edges.
  */
 @Composable
 fun ChristmasHeaderContainer(
     modifier: Modifier = Modifier,
-    sceneHeightBelowBar: Dp = 58.dp,
+    sceneHeightBelowBar: Dp = 74.dp,
     bottomFadeColor: Color = Color.Transparent,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val stars = remember {
-        val rng = Random(20261225)
-        List(72) {
-            StarSeed(
-                xFrac = rng.nextFloat(),
-                yFrac = rng.nextFloat() * 0.78f,
-                radiusDp = 0.7f + rng.nextFloat() * 1.45f,
+    val starGlints = remember {
+        val rng = Random(20261224)
+        List(16) {
+            StarGlintSeed(
+                xFrac = 0.04f + rng.nextFloat() * 0.92f,
+                yFrac = 0.05f + rng.nextFloat() * 0.44f,
+                radiusDp = 1.8f + rng.nextFloat() * 2.1f,
                 phase = rng.nextFloat() * (2f * PI.toFloat()),
-                baseAlpha = 0.35f + rng.nextFloat() * 0.55f,
-                tintWarm = rng.nextFloat() < 0.25f
+                baseAlpha = 0.30f + rng.nextFloat() * 0.48f
             )
         }
     }
 
-    val snowflakes = remember {
+    val iceCrystals = remember {
         val rng = Random(12252026)
-        List(44) { idx ->
-            SnowSeed(
+        List(28) { idx ->
+            IceCrystalSeed(
                 xFrac = rng.nextFloat(),
                 yStart = rng.nextFloat(),
-                speed = 0.45f + rng.nextFloat() * 0.95f,
-                radiusDp = if (idx < 5) 4.2f + rng.nextFloat() * 2.0f else 1.0f + rng.nextFloat() * 2.1f,
-                driftAmpDp = 5f + rng.nextFloat() * 11f,
-                driftFreq = 0.8f + rng.nextFloat() * 1.5f,
+                speed = 0.42f + rng.nextFloat() * 0.72f,
+                radiusDp = when {
+                    idx < 6 -> 6.2f + rng.nextFloat() * 2.4f   // Foreground crisp ornate dendrites
+                    idx < 16 -> 3.8f + rng.nextFloat() * 2.0f  // Mid-depth star crystals
+                    else -> 2.4f + rng.nextFloat() * 1.4f      // Distant fine ice prisms
+                },
+                driftAmpDp = 4f + rng.nextFloat() * 11f,
+                driftFreq = 0.7f + rng.nextFloat() * 1.1f,
+                spinSpeed = (if (rng.nextBoolean()) 1f else -1f) * (35f + rng.nextFloat() * 85f),
                 phase = rng.nextFloat() * (2f * PI.toFloat()),
-                alpha = if (idx < 5) 0.58f + rng.nextFloat() * 0.28f else 0.42f + rng.nextFloat() * 0.48f,
-                isCrystal = idx < 5
+                alpha = when {
+                    idx < 6 -> 0.72f + rng.nextFloat() * 0.24f
+                    idx < 16 -> 0.50f + rng.nextFloat() * 0.30f
+                    else -> 0.34f + rng.nextFloat() * 0.28f
+                },
+                archetype = idx % 4
             )
         }
     }
 
-    val sparkles = remember {
-        val rng = Random(7771225)
-        List(18) {
-            SparkleSeed(
-                offsetX = rng.nextFloat() * 140f,
-                offsetY = (rng.nextFloat() - 0.5f) * 18f,
-                sizeDp = 1.0f + rng.nextFloat() * 1.8f,
+    val trailSparkles = remember {
+        val rng = Random(7772026)
+        List(14) {
+            TrailSparkleSeed(
+                xFrac = rng.nextFloat(),
+                yOffsetDp = (rng.nextFloat() - 0.5f) * 20f,
+                sizeDp = 1.8f + rng.nextFloat() * 2.2f,
                 phase = rng.nextFloat() * (2f * PI.toFloat())
             )
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "christmas_header_anim")
+    val transition = rememberInfiniteTransition(label = "christmas_header_premium")
     val snowPhase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
+            animation = tween(durationMillis = 15_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "snow_phase"
@@ -141,7 +163,7 @@ fun ChristmasHeaderContainer(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14_500, easing = LinearEasing),
+            animation = tween(durationMillis = 13_500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "sleigh_progress"
@@ -150,905 +172,461 @@ fun ChristmasHeaderContainer(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4_200, easing = LinearEasing),
+            animation = tween(durationMillis = 4_400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "twinkle_phase"
     )
-    val gallopPhase by transition.animateFloat(
+    val flightWave by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
+            animation = tween(durationMillis = 1_800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "gallop_phase"
+        label = "flight_wave"
     )
 
-    val textMeasurer = rememberTextMeasurer()
-    val bannerText = "Wish You Merry Christmas"
-    val bannerStyle = remember {
-        TextStyle(
-            color = Color(0xFFFFF8E1),
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.25.sp
-        )
-    }
-    val measuredBanner = remember(bannerText, bannerStyle, textMeasurer) {
-        textMeasurer.measure(text = bannerText, style = bannerStyle)
-    }
+    val density = LocalDensity.current
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+            .clipToBounds()
     ) {
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+
+        // 1. High-resolution painted winter night sky & snow-frosted pine hills
+        Image(
+            painter = painterResource(id = R.drawable.img_christmas_night_bg),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.BottomCenter,
+            modifier = Modifier.matchParentSize()
+        )
+
+        // 2. Subtle dark readability scrim over status bar & title + delicate lower edge blend
         Canvas(modifier = Modifier.matchParentSize()) {
-            val w = size.width
             val h = size.height
-            val horizonBaseY = h - 10.dp.toPx()
-
-            // 1. Deep midnight winter night sky gradient (inspired by sample)
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF020714),
-                        Color(0xFF061634),
-                        Color(0xFF0C2B5B),
-                        Color(0xFF10376E),
-                        Color(0xFF081B3A)
-                    ),
-                    startY = 0f,
-                    endY = h
-                )
-            )
-
-            // Subtle icy radial horizon glow behind center twin pines
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF4CA3FF).copy(alpha = 0.26f),
-                        Color(0xFF1E5799).copy(alpha = 0.12f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.50f, horizonBaseY - 12.dp.toPx()),
-                    radius = w * 0.42f
-                ),
-                center = Offset(w * 0.50f, horizonBaseY - 12.dp.toPx()),
-                radius = w * 0.42f
-            )
-
-            // Soft aurora glow along top-right moonlit sky
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF8FD3FF).copy(alpha = 0.12f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.84f, h * 0.22f),
-                    radius = w * 0.26f
-                ),
-                center = Offset(w * 0.84f, h * 0.22f),
-                radius = w * 0.26f
-            )
-
-            // 2. Twinkling starfield
-            stars.forEach { star ->
-                val pulse = 0.55f + 0.45f * sin(twinklePhase + star.phase)
-                val alpha = (star.baseAlpha * pulse).coerceIn(0.15f, 1f)
-                val starColor = if (star.tintWarm) Color(0xFFFFF3CC) else Color(0xFFDFF0FF)
-                val cx = star.xFrac * w
-                val cy = star.yFrac * h
-                val r = star.radiusDp.dp.toPx()
-                drawCircle(
-                    color = starColor.copy(alpha = alpha * 0.35f),
-                    radius = r * 2.2f,
-                    center = Offset(cx, cy)
-                )
-                drawCircle(
-                    color = starColor.copy(alpha = alpha),
-                    radius = r,
-                    center = Offset(cx, cy)
-                )
-            }
-
-            // Delicate decorative winter crescent moon tucked subtly in top-right corner
-            val moonCenter = Offset(w * 0.90f, h * 0.27f)
-            val moonR = 9.dp.toPx()
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFF5D6).copy(alpha = 0.28f), Color.Transparent),
-                    center = moonCenter,
-                    radius = moonR * 2.6f
-                ),
-                center = moonCenter,
-                radius = moonR * 2.6f
-            )
-            drawCircle(
-                color = Color(0xFFFFF3C7).copy(alpha = 0.82f),
-                radius = moonR,
-                center = moonCenter
-            )
-            drawCircle(
-                color = Color(0xFF061634),
-                radius = moonR * 0.86f,
-                center = Offset(moonCenter.x - moonR * 0.36f, moonCenter.y - moonR * 0.20f)
-            )
-
-            // 3. Soft glowing snow-covered rolling hills (matching sample aesthetic)
-            val backHillPath = Path().apply {
-                moveTo(0f, h)
-                lineTo(0f, horizonBaseY - 12.dp.toPx())
-                cubicTo(
-                    w * 0.22f, horizonBaseY - 22.dp.toPx(),
-                    w * 0.38f, horizonBaseY - 4.dp.toPx(),
-                    w * 0.56f, horizonBaseY - 15.dp.toPx()
-                )
-                cubicTo(
-                    w * 0.74f, horizonBaseY - 26.dp.toPx(),
-                    w * 0.88f, horizonBaseY - 8.dp.toPx(),
-                    w, horizonBaseY - 16.dp.toPx()
-                )
-                lineTo(w, h)
-                close()
-            }
-            drawPath(
-                path = backHillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFEAF5FF).copy(alpha = 0.78f),
-                        Color(0xFF7FAAD8).copy(alpha = 0.38f),
-                        Color(0xFF0B2550)
-                    ),
-                    startY = horizonBaseY - 26.dp.toPx(),
-                    endY = h
-                )
-            )
-
-            val frontHillPath = Path().apply {
-                moveTo(0f, h)
-                lineTo(0f, horizonBaseY - 4.dp.toPx())
-                cubicTo(
-                    w * 0.18f, horizonBaseY - 12.dp.toPx(),
-                    w * 0.42f, horizonBaseY - 20.dp.toPx(),
-                    w * 0.55f, horizonBaseY - 10.dp.toPx()
-                )
-                cubicTo(
-                    w * 0.72f, horizonBaseY + 2.dp.toPx(),
-                    w * 0.86f, horizonBaseY - 11.dp.toPx(),
-                    w, horizonBaseY - 3.dp.toPx()
-                )
-                lineTo(w, h)
-                close()
-            }
-            drawPath(
-                path = frontHillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFFFFFFF).copy(alpha = 0.92f),
-                        Color(0xFFD5E9FF).copy(alpha = 0.65f),
-                        Color(0xFF143566).copy(alpha = 0.55f)
-                    ),
-                    startY = horizonBaseY - 20.dp.toPx(),
-                    endY = h
-                )
-            )
-
-            // 4. Snow-dusted evergreen pine trees (twin center cluster + left & right edge trees)
-            drawSnowPineTree(
-                centerX = w * 0.468f,
-                baseY = horizonBaseY - 10.dp.toPx(),
-                height = 24.dp.toPx(),
-                width = 16.dp.toPx(),
-                alpha = 0.95f
-            )
-            drawSnowPineTree(
-                centerX = w * 0.525f,
-                baseY = horizonBaseY - 9.dp.toPx(),
-                height = 28.dp.toPx(),
-                width = 19.dp.toPx(),
-                alpha = 0.98f
-            )
-            // Left framing pine
-            drawSnowPineTree(
-                centerX = w * 0.025f,
-                baseY = horizonBaseY + 4.dp.toPx(),
-                height = 56.dp.toPx(),
-                width = 36.dp.toPx(),
-                alpha = 0.96f
-            )
-            drawSnowPineTree(
-                centerX = w * 0.095f,
-                baseY = horizonBaseY + 1.dp.toPx(),
-                height = 30.dp.toPx(),
-                width = 20.dp.toPx(),
-                alpha = 0.85f
-            )
-            // Right framing pine
-            drawSnowPineTree(
-                centerX = w * 0.975f,
-                baseY = horizonBaseY + 4.dp.toPx(),
-                height = 54.dp.toPx(),
-                width = 36.dp.toPx(),
-                alpha = 0.96f
-            )
-            drawSnowPineTree(
-                centerX = w * 0.905f,
-                baseY = horizonBaseY + 1.dp.toPx(),
-                height = 28.dp.toPx(),
-                width = 19.dp.toPx(),
-                alpha = 0.84f
-            )
-
-            // 5. Santa Claus + Sleigh + 3 Galloping Reindeer + trailing "Wish You Merry Christmas" Flag
-            val sceneHeightPx = sceneHeightBelowBar.toPx()
-            val bandTopY = (h - sceneHeightPx).coerceAtLeast(h * 0.45f)
-            val flightBaseY = bandTopY + sceneHeightPx * 0.48f
-            val sleighBob = sin(gallopPhase) * 3.0.dp.toPx()
-
-            val bannerPaddingH = 11.dp.toPx()
-            val flagW = measuredBanner.size.width + bannerPaddingH * 2f + 12.dp.toPx()
-            val flagH = measuredBanner.size.height + 8.dp.toPx()
-            val cordLen = 14.dp.toPx()
-            val sleighBodyW = 46.dp.toPx()
-            val reindeerSpan = 90.dp.toPx()
-            val totalTrainW = flagW + cordLen + sleighBodyW + reindeerSpan
-
-            // Glide cleanly from fully off-screen left to fully off-screen right
-            val startX = -totalTrainW - 24.dp.toPx()
-            val endX = w + 24.dp.toPx()
-            val trainLeftX = startX + (endX - startX) * sleighProgress
-            val sleighRearX = trainLeftX + flagW + cordLen
-            val sleighCenterY = flightBaseY + sleighBob
-
-            // Golden magic stardust trail streaming behind the banner
-            drawStardustTrail(
-                originX = trainLeftX,
-                originY = sleighCenterY - 1.dp.toPx(),
-                sparkles = sparkles,
-                twinklePhase = twinklePhase
-            )
-
-            // Trailing waving crimson & gold flag banner ("Wish You Merry Christmas")
-            drawMerryChristmasBanner(
-                leftX = trainLeftX,
-                centerY = sleighCenterY - 1.5.dp.toPx(),
-                flagW = flagW,
-                flagH = flagH,
-                sleighRearX = sleighRearX,
-                sleighAnchorY = sleighCenterY - 2.dp.toPx(),
-                wavePhase = gallopPhase,
-                textMeasurer = textMeasurer,
-                measuredText = measuredBanner,
-                text = bannerText,
-                style = bannerStyle
-            )
-
-            // Santa Claus & ornate crimson sleigh
-            drawSantaAndSleigh(
-                rearX = sleighRearX,
-                baseY = sleighCenterY + 6.dp.toPx(),
-                gallopPhase = gallopPhase
-            )
-
-            // Harness lines & 3 galloping reindeer (Rudolph leads with glowing red nose!)
-            val reinsStart = Offset(sleighRearX + 36.dp.toPx(), sleighCenterY - 2.dp.toPx())
-            val reindeerBasePositions = listOf(
-                Triple(sleighRearX + 58.dp.toPx(), sleighCenterY + 3.dp.toPx() + sin(gallopPhase + 0.4f) * 2.2.dp.toPx(), false),
-                Triple(sleighRearX + 86.dp.toPx(), sleighCenterY + 1.dp.toPx() + sin(gallopPhase + 1.2f) * 2.5.dp.toPx(), false),
-                Triple(sleighRearX + 114.dp.toPx(), sleighCenterY - 1.dp.toPx() + sin(gallopPhase + 2.0f) * 2.8.dp.toPx(), true)
-            )
-            val harnessPath = Path().apply {
-                moveTo(reinsStart.x, reinsStart.y)
-                reindeerBasePositions.forEach { (rx, ry, _) ->
-                    lineTo(rx + 6.dp.toPx(), ry - 6.dp.toPx())
-                }
-            }
-            drawPath(
-                path = harnessPath,
-                color = Color(0xFFFFD56B).copy(alpha = 0.85f),
-                style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
-            )
-            reindeerBasePositions.forEachIndexed { idx, (rx, ry, isRudolph) ->
-                drawGallopingReindeer(
-                    centerX = rx,
-                    baseY = ry,
-                    stridePhase = gallopPhase + idx * 0.9f,
-                    isRudolph = isRudolph
-                )
-            }
-
-            // 6. Multi-depth falling snow (drifting smoothly across status bar, title & horizon)
-            snowflakes.forEach { flake ->
-                val yNorm = (flake.yStart + snowPhase * flake.speed) % 1f
-                val yPx = yNorm * h
-                val drift = sin((yNorm * 2f * PI.toFloat() * flake.driftFreq) + flake.phase) * flake.driftAmpDp.dp.toPx()
-                val xPx = ((flake.xFrac * w) + drift + w) % w
-                val edgeFade = when {
-                    yNorm < 0.06f -> yNorm / 0.06f
-                    yNorm > 0.92f -> (1f - yNorm) / 0.08f
-                    else -> 1f
-                }
-                val finalAlpha = (flake.alpha * edgeFade).coerceIn(0f, 1f)
-                val r = flake.radiusDp.dp.toPx()
-                if (flake.isCrystal) {
-                    drawCrystalSnowflake(
-                        center = Offset(xPx, yPx),
-                        radius = r,
-                        alpha = finalAlpha,
-                        rotationDeg = (snowPhase * 120f + flake.phase * 40f)
-                    )
-                } else {
-                    drawCircle(
-                        color = Color.White.copy(alpha = finalAlpha * 0.28f),
-                        radius = r * 1.9f,
-                        center = Offset(xPx, yPx)
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = finalAlpha),
-                        radius = r,
-                        center = Offset(xPx, yPx)
-                    )
-                }
-            }
-
-            // Subtle dark scrim near top edge so white status-bar icons & UChat text stay crisp
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF010510).copy(alpha = 0.48f),
-                        Color(0xFF010510).copy(alpha = 0.16f),
+                        Color(0xFF010612).copy(alpha = 0.50f),
+                        Color(0xFF020B1F).copy(alpha = 0.22f),
                         Color.Transparent
                     ),
                     startY = 0f,
-                    endY = h * 0.62f
+                    endY = h * 0.58f
                 )
             )
 
-            // Optional crisp frosted lower edge
+            // Delicate twinkling 4-point diamond star glints in upper sky (no round white blobs)
+            starGlints.forEach { star ->
+                val pulse = 0.45f + 0.55f * sin(twinklePhase + star.phase)
+                val alpha = (star.baseAlpha * pulse).coerceIn(0.12f, 0.92f)
+                drawFourPointStar(
+                    center = Offset(star.xFrac * size.width, star.yFrac * h),
+                    radius = star.radiusDp.dp.toPx() * (0.78f + 0.25f * pulse),
+                    color = Color(0xFFE9F5FF).copy(alpha = alpha)
+                )
+            }
+
             if (bottomFadeColor.alpha > 0f) {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, bottomFadeColor.copy(alpha = 0.20f)),
-                        startY = h - 6.dp.toPx(),
+                        colors = listOf(
+                            Color.Transparent,
+                            bottomFadeColor.copy(alpha = 0.16f)
+                        ),
+                        startY = h - 7.dp.toPx(),
                         endY = h
                     )
                 )
             }
         }
 
+        // 3. Foreground content ("UChat" top bar row + scenic Santa & banner track directly below)
         Column(modifier = Modifier.fillMaxWidth()) {
             content()
-            Spacer(modifier = Modifier.height(sceneHeightBelowBar))
-        }
-    }
-}
 
-private fun DrawScope.drawCrystalSnowflake(
-    center: Offset,
-    radius: Float,
-    alpha: Float,
-    rotationDeg: Float
-) {
-    rotate(degrees = rotationDeg, pivot = center) {
-        val stroke = (radius * 0.19f).coerceAtLeast(0.8f)
-        val color = Color(0xFFEBF6FF).copy(alpha = alpha)
-        for (i in 0 until 6) {
-            val angle = i * (PI / 3.0)
-            val dx = cos(angle).toFloat() * radius
-            val dy = sin(angle).toFloat() * radius
-            drawLine(
-                color = color,
-                start = center,
-                end = Offset(center.x + dx, center.y + dy),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round
-            )
-            val branchDist = radius * 0.58f
-            val branchLen = radius * 0.30f
-            val bx = center.x + cos(angle).toFloat() * branchDist
-            val by = center.y + sin(angle).toFloat() * branchDist
-            for (side in listOf(-1f, 1f)) {
-                val bAngle = angle + side * (PI / 4.2)
-                drawLine(
-                    color = color,
-                    start = Offset(bx, by),
-                    end = Offset(
-                        bx + cos(bAngle).toFloat() * branchLen,
-                        by + sin(bAngle).toFloat() * branchLen
-                    ),
-                    strokeWidth = stroke * 0.8f,
-                    cap = StrokeCap.Round
-                )
+            // Dedicated scenic track directly below "UChat" and above the snowy hills
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(sceneHeightBelowBar)
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                // Sprite dimensions match the exact cropped aspect ratio (901 x 291)
+                val spriteHeight = 62.dp
+                val spriteWidth = 192.dp
+                val trailWidth = 44.dp
+                val bannerWidth = 176.dp
+                val cordWidth = 16.dp
+                val totalTrainWidthDp = trailWidth + bannerWidth + cordWidth + spriteWidth
+                val totalTrainWidthPx = with(density) { totalTrainWidthDp.toPx() }
+                val edgePadPx = with(density) { 28.dp.toPx() }
+
+                val startX = -totalTrainWidthPx - edgePadPx
+                val endX = containerWidthPx + edgePadPx
+                val translateX = startX + (endX - startX) * sleighProgress
+                val bobYPx = with(density) { (sin(flightWave) * 3.0f).dp.toPx() }
+                val pitchDeg = sin(flightWave - 0.6f) * 1.4f
+
+                // Unbounded horizontal row so banner text NEVER wraps or crashes at screen edges
+                Row(
+                    modifier = Modifier
+                        .wrapContentWidth(unbounded = true, align = Alignment.Start)
+                        .graphicsLayer {
+                            translationX = translateX
+                            translationY = bobYPx
+                            rotationZ = pitchDeg
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Subtle golden diamond stardust trailing behind the banner
+                    Canvas(
+                        modifier = Modifier
+                            .width(trailWidth)
+                            .height(34.dp)
+                    ) {
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color(0xFFFFDA75).copy(alpha = 0.24f)),
+                                startX = 0f,
+                                endX = size.width
+                            ),
+                            start = Offset(0f, size.height * 0.5f),
+                            end = Offset(size.width, size.height * 0.5f),
+                            strokeWidth = 3.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        trailSparkles.forEach { sp ->
+                            val x = sp.xFrac * size.width
+                            val y = size.height * 0.5f + sp.yOffsetDp.dp.toPx() +
+                                sin(twinklePhase + sp.phase) * 1.6.dp.toPx()
+                            val fade = (sp.xFrac * 1.15f).coerceIn(0.05f, 1f)
+                            val pulse = 0.45f + 0.55f * sin(twinklePhase * 1.5f + sp.phase)
+                            drawFourPointStar(
+                                center = Offset(x, y),
+                                radius = sp.sizeDp.dp.toPx() * pulse,
+                                color = Color(0xFFFFE7A0).copy(alpha = (fade * pulse).coerceIn(0f, 0.9f))
+                            )
+                        }
+                    }
+
+                    // Waving crimson-and-gold silk ribbon banner with crisp single-line Compose Text
+                    Box(
+                        modifier = Modifier
+                            .width(bannerWidth)
+                            .height(30.dp)
+                            .graphicsLayer {
+                                translationY = sin(flightWave + 0.9f) * 1.4.dp.toPx()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val topWave = sin(flightWave) * 1.8.dp.toPx()
+                            val midWave = sin(flightWave + 1.3f) * 1.6.dp.toPx()
+                            val notchX = 11.dp.toPx()
+
+                            val ribbonPath = Path().apply {
+                                moveTo(0f, 3.dp.toPx() + topWave)
+                                quadraticTo(w * 0.5f, 1.dp.toPx() + midWave, w, 3.5.dp.toPx())
+                                lineTo(w, h - 3.5.dp.toPx())
+                                quadraticTo(w * 0.5f, h - 1.dp.toPx() + midWave, 0f, h - 3.dp.toPx() + topWave)
+                                lineTo(notchX, h * 0.5f + topWave * 0.7f)
+                                close()
+                            }
+                            drawPath(path = ribbonPath, color = Color(0xFF000000).copy(alpha = 0.40f))
+                            drawPath(
+                                path = ribbonPath,
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xFF8C0610),
+                                        Color(0xFFD61922),
+                                        Color(0xFFAC0915)
+                                    ),
+                                    startX = 0f,
+                                    endX = w
+                                )
+                            )
+                            drawPath(
+                                path = ribbonPath,
+                                color = Color(0xFFFFDA75),
+                                style = Stroke(width = 1.25.dp.toPx(), join = StrokeJoin.Round)
+                            )
+                            // Thin gold leading baton edge
+                            drawLine(
+                                color = Color(0xFFFFEAB0),
+                                start = Offset(w - 1.dp.toPx(), 2.dp.toPx()),
+                                end = Offset(w - 1.dp.toPx(), h - 2.dp.toPx()),
+                                strokeWidth = 1.8.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        Text(
+                            text = "Wish You Merry Christmas",
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(
+                                color = Color(0xFFFFF8E1),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.2.sp,
+                                shadow = Shadow(
+                                    color = Color(0xCC3A0005),
+                                    offset = Offset(0f, 1.5f),
+                                    blurRadius = 3f
+                                )
+                            ),
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp)
+                        )
+                    }
+
+                    // Taut golden tow cords linking banner baton directly to Santa's carved sleigh back
+                    Canvas(
+                        modifier = Modifier
+                            .width(cordWidth)
+                            .height(34.dp)
+                    ) {
+                        val cordColor = Color(0xFFFFDC7A).copy(alpha = 0.92f)
+                        val rightAnchorY = size.height * 0.50f
+                        drawLine(
+                            color = cordColor,
+                            start = Offset(0f, 7.dp.toPx()),
+                            end = Offset(size.width + 6.dp.toPx(), rightAnchorY - 1.dp.toPx()),
+                            strokeWidth = 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = cordColor,
+                            start = Offset(0f, size.height - 7.dp.toPx()),
+                            end = Offset(size.width + 6.dp.toPx(), rightAnchorY + 2.dp.toPx()),
+                            strokeWidth = 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // Studio-illustrated 3D Santa Claus, carved sleigh & 3 leaping reindeer sprite
+                    Box(
+                        modifier = Modifier
+                            .width(spriteWidth)
+                            .height(spriteHeight)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_christmas_santa_sleigh),
+                            contentDescription = "Santa Claus riding his sleigh with reindeer",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        // Subtle pulsing golden-red sparkle on Rudolph's leading nose
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val pulse = 0.65f + 0.35f * sin(twinklePhase * 2.2f)
+                            val noseCenter = Offset(size.width * 0.968f, size.height * 0.275f)
+                            drawFourPointStar(
+                                center = noseCenter,
+                                radius = 5.5.dp.toPx() * pulse,
+                                color = Color(0xFFFF7A59).copy(alpha = 0.55f * pulse)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // 4. Actual crystalline freezing snowflakes drifting gently across the entire header
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            iceCrystals.forEach { flake ->
+                val yNorm = (flake.yStart + snowPhase * flake.speed) % 1f
+                val yPx = yNorm * h
+                val drift = sin((yNorm * 2f * PI.toFloat() * flake.driftFreq) + flake.phase) *
+                    flake.driftAmpDp.dp.toPx()
+                val xPx = ((flake.xFrac * w) + drift + w) % w
+                val edgeFade = when {
+                    yNorm < 0.08f -> yNorm / 0.08f
+                    yNorm > 0.88f -> (1f - yNorm) / 0.12f
+                    else -> 1f
+                }
+                val finalAlpha = (flake.alpha * edgeFade).coerceIn(0f, 1f)
+                if (finalAlpha > 0.02f) {
+                    drawFreezingIceCrystal(
+                        center = Offset(xPx, yPx),
+                        radius = flake.radiusDp.dp.toPx(),
+                        alpha = finalAlpha,
+                        rotationDeg = (snowPhase * flake.spinSpeed) + (flake.phase * 40f),
+                        archetype = flake.archetype
+                    )
+                }
             }
         }
     }
 }
 
-private fun DrawScope.drawSnowPineTree(
-    centerX: Float,
-    baseY: Float,
-    height: Float,
-    width: Float,
-    alpha: Float
+private fun DrawScope.drawFourPointStar(
+    center: Offset,
+    radius: Float,
+    color: Color
 ) {
-    // Trunk
-    drawRect(
-        color = Color(0xFF1F2B3D).copy(alpha = alpha),
-        topLeft = Offset(centerX - width * 0.08f, baseY - height * 0.10f),
-        size = Size(width * 0.16f, height * 0.14f)
-    )
+    if (radius <= 0.4f) return
+    val inner = radius * 0.22f
+    val path = Path().apply {
+        moveTo(center.x, center.y - radius)
+        lineTo(center.x + inner, center.y - inner)
+        lineTo(center.x + radius, center.y)
+        lineTo(center.x + inner, center.y + inner)
+        lineTo(center.x, center.y + radius)
+        lineTo(center.x - inner, center.y + inner)
+        lineTo(center.x - radius, center.y)
+        lineTo(center.x - inner, center.y - inner)
+        close()
+    }
+    drawPath(path = path, color = color)
+}
 
-    // 4 layered pine tiers with bright snow-dusted tops
-    val tiers = listOf(
-        Triple(0.06f, 0.42f, 0.52f),
-        Triple(0.28f, 0.62f, 0.42f),
-        Triple(0.50f, 0.80f, 0.32f),
-        Triple(0.70f, 1.00f, 0.21f)
-    )
-    tiers.forEach { (bottomFrac, topFrac, halfWFrac) ->
-        val yBottom = baseY - height * bottomFrac
-        val yTop = baseY - height * topFrac
-        val hw = width * halfWFrac
-        val tierPath = Path().apply {
-            moveTo(centerX, yTop)
-            lineTo(centerX - hw, yBottom)
-            quadraticTo(centerX, yBottom + height * 0.04f, centerX + hw, yBottom)
-            close()
+/**
+ * Draws crisp, true 6-fold hexagonal freezing ice-crystal snowflakes in 4 distinct natural
+ * crystal archetypes (fern dendrite, stellar star crystal, hexagonal frost plate, ice needles).
+ */
+private fun DrawScope.drawFreezingIceCrystal(
+    center: Offset,
+    radius: Float,
+    alpha: Float,
+    rotationDeg: Float,
+    archetype: Int
+) {
+    rotate(degrees = rotationDeg, pivot = center) {
+        val primaryColor = Color(0xFFEAF7FF).copy(alpha = alpha)
+        val frostTint = Color(0xFFAADFFF).copy(alpha = alpha * 0.78f)
+        val stroke = (radius * 0.135f).coerceIn(0.65f, 1.35f)
+        val thinStroke = (stroke * 0.78f).coerceAtLeast(0.55f)
+
+        when (archetype) {
+            0 -> {
+                // Classic Fern Dendrite: 6 main arms + 2 tiered chevron side-branch pairs + frost ring
+                val hexR = radius * 0.26f
+                drawHexagonOutline(center, hexR, frostTint, thinStroke)
+                for (i in 0 until 6) {
+                    val angle = i * (PI / 3.0)
+                    val tip = Offset(
+                        center.x + cos(angle).toFloat() * radius,
+                        center.y + sin(angle).toFloat() * radius
+                    )
+                    drawLine(primaryColor, center, tip, strokeWidth = stroke, cap = StrokeCap.Round)
+
+                    // Inner & outer V-branches
+                    drawBranchPair(center, angle, radius * 0.44f, radius * 0.34f, frostTint, thinStroke, 0.78)
+                    drawBranchPair(center, angle, radius * 0.72f, radius * 0.24f, primaryColor, thinStroke, 0.72)
+                }
+            }
+            1 -> {
+                // Stellar Star Crystal: crisp inner hexagon + sharp arms + diamond side tips
+                val innerHex = radius * 0.36f
+                drawHexagonOutline(center, innerHex, frostTint, thinStroke)
+                for (i in 0 until 6) {
+                    val angle = i * (PI / 3.0)
+                    val tip = Offset(
+                        center.x + cos(angle).toFloat() * radius,
+                        center.y + sin(angle).toFloat() * radius
+                    )
+                    drawLine(primaryColor, center, tip, strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawBranchPair(center, angle, radius * 0.60f, radius * 0.28f, primaryColor, thinStroke, 0.68)
+
+                    // Tiny angled spur between main arms
+                    val midAngle = angle + (PI / 6.0)
+                    val spurTip = Offset(
+                        center.x + cos(midAngle).toFloat() * (radius * 0.56f),
+                        center.y + sin(midAngle).toFloat() * (radius * 0.56f)
+                    )
+                    drawLine(frostTint, center, spurTip, strokeWidth = thinStroke * 0.85f, cap = StrokeCap.Round)
+                }
+            }
+            2 -> {
+                // Hexagonal Frost Plate: outer & inner hollow ice hexagons + delicate radiating spears
+                drawHexagonOutline(center, radius * 0.58f, primaryColor, stroke * 0.92f)
+                drawHexagonOutline(center, radius * 0.28f, frostTint, thinStroke)
+                for (i in 0 until 6) {
+                    val angle = i * (PI / 3.0)
+                    val tip = Offset(
+                        center.x + cos(angle).toFloat() * radius,
+                        center.y + sin(angle).toFloat() * radius
+                    )
+                    drawLine(primaryColor, center, tip, strokeWidth = stroke * 0.9f, cap = StrokeCap.Round)
+                    drawBranchPair(center, angle, radius * 0.76f, radius * 0.22f, frostTint, thinStroke, 0.82)
+                }
+            }
+            else -> {
+                // Delicate Freezing Ice Needle Star (fine sharp distant crystal)
+                for (i in 0 until 6) {
+                    val angle = i * (PI / 3.0)
+                    val tip = Offset(
+                        center.x + cos(angle).toFloat() * radius,
+                        center.y + sin(angle).toFloat() * radius
+                    )
+                    drawLine(primaryColor, center, tip, strokeWidth = stroke * 0.88f, cap = StrokeCap.Round)
+                    drawBranchPair(center, angle, radius * 0.64f, radius * 0.26f, frostTint, thinStroke, 0.74)
+                }
+            }
         }
-        drawPath(
-            path = tierPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF1B5A7A).copy(alpha = alpha),
-                    Color(0xFF0A2A43).copy(alpha = alpha)
-                ),
-                startY = yTop,
-                endY = yBottom
-            )
-        )
-        // Bright snow frosting cap on upper slope of each tier
-        val snowCapPath = Path().apply {
-            moveTo(centerX, yTop)
-            lineTo(centerX - hw * 0.78f, yTop + (yBottom - yTop) * 0.56f)
-            lineTo(centerX - hw * 0.26f, yTop + (yBottom - yTop) * 0.44f)
-            lineTo(centerX, yTop + (yBottom - yTop) * 0.62f)
-            lineTo(centerX + hw * 0.28f, yTop + (yBottom - yTop) * 0.42f)
-            lineTo(centerX + hw * 0.78f, yTop + (yBottom - yTop) * 0.56f)
-            close()
-        }
-        drawPath(
-            path = snowCapPath,
-            color = Color(0xFFEAF6FF).copy(alpha = alpha * 0.90f)
-        )
     }
 }
 
-private fun DrawScope.drawStardustTrail(
-    originX: Float,
-    originY: Float,
-    sparkles: List<SparkleSeed>,
-    twinklePhase: Float
+private fun DrawScope.drawBranchPair(
+    origin: Offset,
+    angleRad: Double,
+    distFromCenter: Float,
+    branchLen: Float,
+    color: Color,
+    strokeWidth: Float,
+    spreadRad: Double
 ) {
-    val trailLen = 84.dp.toPx()
+    val bx = origin.x + cos(angleRad).toFloat() * distFromCenter
+    val by = origin.y + sin(angleRad).toFloat() * distFromCenter
+    val base = Offset(bx, by)
+    val leftAngle = angleRad - spreadRad
+    val rightAngle = angleRad + spreadRad
     drawLine(
-        brush = Brush.horizontalGradient(
-            colors = listOf(Color.Transparent, Color(0xFFFFD970).copy(alpha = 0.28f)),
-            startX = originX - trailLen,
-            endX = originX + 2.dp.toPx()
+        color = color,
+        start = base,
+        end = Offset(
+            bx + cos(leftAngle).toFloat() * branchLen,
+            by + sin(leftAngle).toFloat() * branchLen
         ),
-        start = Offset(originX - trailLen, originY),
-        end = Offset(originX + 2.dp.toPx(), originY),
-        strokeWidth = 6.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-    sparkles.forEach { sp ->
-        val dist = sp.offsetX.dp.toPx() * 0.58f
-        val x = originX - dist
-        val y = originY + sp.offsetY.dp.toPx() * 0.65f + sin(twinklePhase + sp.phase) * 2.dp.toPx()
-        val a = (0.35f + 0.65f * (0.5f + 0.5f * sin(twinklePhase * 1.4f + sp.phase))) *
-            (1f - (dist / trailLen).coerceIn(0f, 1f))
-        if (a > 0.05f) {
-            drawCircle(
-                color = Color(0xFFFFE590).copy(alpha = a),
-                radius = sp.sizeDp.dp.toPx(),
-                center = Offset(x, y)
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawMerryChristmasBanner(
-    leftX: Float,
-    centerY: Float,
-    flagW: Float,
-    flagH: Float,
-    sleighRearX: Float,
-    sleighAnchorY: Float,
-    wavePhase: Float,
-    textMeasurer: androidx.compose.ui.text.TextMeasurer,
-    measuredText: androidx.compose.ui.text.TextLayoutResult,
-    text: String,
-    style: TextStyle
-) {
-    val halfH = flagH / 2f
-    val rightX = leftX + flagW
-    val waveLeft = sin(wavePhase) * 2.4.dp.toPx()
-    val waveMid = sin(wavePhase + 1.2f) * 1.8.dp.toPx()
-    val notchX = leftX + 10.dp.toPx()
-
-    // Two taut golden tow cords connecting the right banner corners to Santa's sleigh
-    val cordColor = Color(0xFFFFD86B).copy(alpha = 0.92f)
-    drawLine(
-        color = cordColor,
-        start = Offset(rightX - 1.dp.toPx(), centerY - halfH * 0.56f),
-        end = Offset(sleighRearX + 4.dp.toPx(), sleighAnchorY),
-        strokeWidth = 1.2.dp.toPx(),
+        strokeWidth = strokeWidth,
         cap = StrokeCap.Round
     )
     drawLine(
-        color = cordColor,
-        start = Offset(rightX - 1.dp.toPx(), centerY + halfH * 0.56f),
-        end = Offset(sleighRearX + 4.dp.toPx(), sleighAnchorY + 3.dp.toPx()),
-        strokeWidth = 1.2.dp.toPx(),
+        color = color,
+        start = base,
+        end = Offset(
+            bx + cos(rightAngle).toFloat() * branchLen,
+            by + sin(rightAngle).toFloat() * branchLen
+        ),
+        strokeWidth = strokeWidth,
         cap = StrokeCap.Round
-    )
-
-    // Soft golden glow behind the crimson banner
-    val bannerPath = Path().apply {
-        moveTo(leftX, centerY - halfH + waveLeft)
-        quadraticTo(leftX + flagW * 0.5f, centerY - halfH + waveMid, rightX, centerY - halfH * 0.88f)
-        lineTo(rightX, centerY + halfH * 0.88f)
-        quadraticTo(leftX + flagW * 0.5f, centerY + halfH + waveMid, leftX, centerY + halfH + waveLeft)
-        // Festive swallowtail notch on trailing left edge
-        lineTo(notchX, centerY + waveLeft * 0.8f)
-        close()
-    }
-    drawPath(
-        path = bannerPath,
-        color = Color(0xFF000000).copy(alpha = 0.35f)
-    )
-    drawPath(
-        path = bannerPath,
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color(0xFFA8040C),
-                Color(0xFFD9141C),
-                Color(0xFFB50712)
-            ),
-            startX = leftX,
-            endX = rightX
-        )
-    )
-    drawPath(
-        path = bannerPath,
-        color = Color(0xFFFFD86B),
-        style = Stroke(width = 1.25.dp.toPx(), join = StrokeJoin.Round)
-    )
-
-    // Subtle tiny vertical gold baton pole at the leading edge
-    drawLine(
-        color = Color(0xFFFFE599),
-        start = Offset(rightX, centerY - halfH * 0.96f),
-        end = Offset(rightX, centerY + halfH * 0.96f),
-        strokeWidth = 1.8.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-
-    // Crisp centered "Wish You Merry Christmas" text inside the waving banner
-    val textX = leftX + 12.dp.toPx() + (flagW - 16.dp.toPx() - measuredText.size.width) / 2f
-    val textY = centerY - measuredText.size.height / 2f + waveMid * 0.45f
-    drawText(
-        textMeasurer = textMeasurer,
-        text = text,
-        topLeft = Offset(textX + 0.6.dp.toPx(), textY + 0.8.dp.toPx()),
-        style = style.copy(color = Color(0xFF3E0003).copy(alpha = 0.65f))
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = text,
-        topLeft = Offset(textX, textY),
-        style = style
     )
 }
 
-private fun DrawScope.drawSantaAndSleigh(
-    rearX: Float,
-    baseY: Float,
-    gallopPhase: Float
+private fun DrawScope.drawHexagonOutline(
+    center: Offset,
+    radius: Float,
+    color: Color,
+    strokeWidth: Float
 ) {
-    val runnerY = baseY + 5.dp.toPx()
-    val gold = Color(0xFFFFD66B)
-    val darkGold = Color(0xFFC9932A)
-    val red = Color(0xFFE0161E)
-    val darkRed = Color(0xFF9E060E)
-
-    // Overflowing festive toy sack on the back of the sleigh
-    drawCircle(
-        color = Color(0xFF7D4E2D),
-        radius = 8.dp.toPx(),
-        center = Offset(rearX + 11.dp.toPx(), baseY - 7.dp.toPx())
-    )
-    // Tiny gift boxes poking out
-    drawRoundRect(
-        color = Color(0xFF15A36A),
-        topLeft = Offset(rearX + 6.dp.toPx(), baseY - 17.dp.toPx()),
-        size = Size(5.5.dp.toPx(), 5.5.dp.toPx()),
-        cornerRadius = CornerRadius(1.dp.toPx())
-    )
-    drawRoundRect(
-        color = gold,
-        topLeft = Offset(rearX + 12.dp.toPx(), baseY - 18.dp.toPx()),
-        size = Size(5.dp.toPx(), 5.dp.toPx()),
-        cornerRadius = CornerRadius(1.dp.toPx())
-    )
-
-    // Santa Claus torso, fluffy beard, face & iconic red hat with bobbing pom-pom
-    val santaX = rearX + 24.dp.toPx()
-    // Red coat body
-    drawCircle(
-        color = red,
-        radius = 7.dp.toPx(),
-        center = Offset(santaX, baseY - 7.dp.toPx())
-    )
-    // White fur collar trim
-    drawLine(
-        color = Color.White,
-        start = Offset(santaX - 5.dp.toPx(), baseY - 12.dp.toPx()),
-        end = Offset(santaX + 5.dp.toPx(), baseY - 12.dp.toPx()),
-        strokeWidth = 2.6.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-    // Santa head (facing right)
-    val headCenter = Offset(santaX + 1.dp.toPx(), baseY - 16.dp.toPx())
-    drawCircle(
-        color = Color(0xFFFFD8BE),
-        radius = 4.2.dp.toPx(),
-        center = headCenter
-    )
-    // Fluffy white beard blowing slightly back
-    drawCircle(
-        color = Color.White,
-        radius = 3.2.dp.toPx(),
-        center = Offset(headCenter.x + 2.2.dp.toPx(), headCenter.y + 2.6.dp.toPx())
-    )
-    // Red hat curving back with white brim & pom-pom
-    val hatBounce = sin(gallopPhase + 0.8f) * 1.4.dp.toPx()
-    val hatPath = Path().apply {
-        moveTo(headCenter.x - 4.2.dp.toPx(), headCenter.y - 1.5.dp.toPx())
-        quadraticTo(
-            headCenter.x - 3.dp.toPx(), headCenter.y - 9.dp.toPx(),
-            headCenter.x - 9.5.dp.toPx(), headCenter.y - 5.dp.toPx() + hatBounce
-        )
-        lineTo(headCenter.x + 3.8.dp.toPx(), headCenter.y - 1.8.dp.toPx())
-        close()
+    val path = Path()
+    for (i in 0 until 6) {
+        val angle = i * (PI / 3.0)
+        val x = center.x + cos(angle).toFloat() * radius
+        val y = center.y + sin(angle).toFloat() * radius
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
     }
-    drawPath(hatPath, color = red)
-    drawLine(
-        color = Color.White,
-        start = Offset(headCenter.x - 4.2.dp.toPx(), headCenter.y - 1.6.dp.toPx()),
-        end = Offset(headCenter.x + 4.2.dp.toPx(), headCenter.y - 1.6.dp.toPx()),
-        strokeWidth = 2.2.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-    drawCircle(
-        color = Color.White,
-        radius = 2.dp.toPx(),
-        center = Offset(headCenter.x - 9.8.dp.toPx(), headCenter.y - 5.dp.toPx() + hatBounce)
-    )
-
-    // Raised red arm holding reins
-    drawLine(
-        color = red,
-        start = Offset(santaX + 4.dp.toPx(), baseY - 9.dp.toPx()),
-        end = Offset(rearX + 36.dp.toPx(), baseY - 8.dp.toPx()),
-        strokeWidth = 2.8.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-
-    // Ornate curved crimson sleigh body
-    val sleighPath = Path().apply {
-        moveTo(rearX + 1.dp.toPx(), baseY - 12.dp.toPx())
-        cubicTo(
-            rearX - 2.dp.toPx(), baseY - 2.dp.toPx(),
-            rearX + 6.dp.toPx(), baseY + 1.5.dp.toPx(),
-            rearX + 18.dp.toPx(), baseY + 1.5.dp.toPx()
-        )
-        lineTo(rearX + 35.dp.toPx(), baseY + 1.5.dp.toPx())
-        cubicTo(
-            rearX + 43.dp.toPx(), baseY + 1.5.dp.toPx(),
-            rearX + 45.dp.toPx(), baseY - 8.dp.toPx(),
-            rearX + 38.dp.toPx(), baseY - 10.dp.toPx()
-        )
-        cubicTo(
-            rearX + 34.dp.toPx(), baseY - 5.dp.toPx(),
-            rearX + 28.dp.toPx(), baseY - 5.5.dp.toPx(),
-            rearX + 19.dp.toPx(), baseY - 5.5.dp.toPx()
-        )
-        quadraticTo(rearX + 8.dp.toPx(), baseY - 5.5.dp.toPx(), rearX + 1.dp.toPx(), baseY - 12.dp.toPx())
-        close()
-    }
-    drawPath(
-        path = sleighPath,
-        brush = Brush.verticalGradient(
-            colors = listOf(red, darkRed),
-            startY = baseY - 12.dp.toPx(),
-            endY = baseY + 2.dp.toPx()
-        )
-    )
-    drawPath(
-        path = sleighPath,
-        color = gold,
-        style = Stroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round)
-    )
-
-    // Golden sleigh runner & vertical struts
-    drawLine(
-        color = darkGold,
-        start = Offset(rearX + 11.dp.toPx(), baseY + 1.dp.toPx()),
-        end = Offset(rearX + 11.dp.toPx(), runnerY),
-        strokeWidth = 1.8.dp.toPx()
-    )
-    drawLine(
-        color = darkGold,
-        start = Offset(rearX + 29.dp.toPx(), baseY + 1.dp.toPx()),
-        end = Offset(rearX + 29.dp.toPx(), runnerY),
-        strokeWidth = 1.8.dp.toPx()
-    )
-    val runnerPath = Path().apply {
-        moveTo(rearX + 1.dp.toPx(), runnerY)
-        lineTo(rearX + 37.dp.toPx(), runnerY)
-        cubicTo(
-            rearX + 45.dp.toPx(), runnerY,
-            rearX + 48.dp.toPx(), runnerY - 7.dp.toPx(),
-            rearX + 43.dp.toPx(), runnerY - 9.dp.toPx()
-        )
-    }
-    drawPath(
-        path = runnerPath,
-        color = gold,
-        style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
-    )
-}
-
-private fun DrawScope.drawGallopingReindeer(
-    centerX: Float,
-    baseY: Float,
-    stridePhase: Float,
-    isRudolph: Boolean
-) {
-    val bodyColor = Color(0xFF9E6234)
-    val darkBrown = Color(0xFF6E4020)
-    val legSwing = sin(stridePhase) * 3.8.dp.toPx()
-
-    val pivotOffset = Offset(centerX, baseY - 6.dp.toPx())
-
-    // Subtle body shadow & chestnut coat silhouette
-    withTransform({
-        rotate(degrees = sin(stridePhase) * 5f, pivot = pivotOffset)
-    }) {
-        // Back legs
-        drawLine(
-            color = darkBrown,
-            start = Offset(centerX - 6.dp.toPx(), baseY - 4.dp.toPx()),
-            end = Offset(centerX - 9.5.dp.toPx() - legSwing * 0.7f, baseY + 4.dp.toPx()),
-            strokeWidth = 1.8.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = bodyColor,
-            start = Offset(centerX - 4.5.dp.toPx(), baseY - 4.dp.toPx()),
-            end = Offset(centerX - 6.5.dp.toPx() + legSwing * 0.6f, baseY + 4.5.dp.toPx()),
-            strokeWidth = 1.8.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        // Front legs
-        drawLine(
-            color = darkBrown,
-            start = Offset(centerX + 4.5.dp.toPx(), baseY - 4.dp.toPx()),
-            end = Offset(centerX + 8.5.dp.toPx() + legSwing * 0.8f, baseY + 3.dp.toPx()),
-            strokeWidth = 1.8.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = bodyColor,
-            start = Offset(centerX + 6.dp.toPx(), baseY - 4.dp.toPx()),
-            end = Offset(centerX + 10.5.dp.toPx() - legSwing * 0.6f, baseY + 3.8.dp.toPx()),
-            strokeWidth = 1.8.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-
-        // Torso oval
-        drawOval(
-            color = bodyColor,
-            topLeft = Offset(centerX - 8.5.dp.toPx(), baseY - 9.dp.toPx()),
-            size = Size(16.5.dp.toPx(), 7.2.dp.toPx())
-        )
-        // Cream tiny fluffy tail
-        drawCircle(
-            color = Color(0xFFF6E7D4),
-            radius = 1.6.dp.toPx(),
-            center = Offset(centerX - 8.8.dp.toPx(), baseY - 7.5.dp.toPx())
-        )
-        // Red festive collar with tiny golden bell
-        drawLine(
-            color = Color(0xFFE0161E),
-            start = Offset(centerX + 4.8.dp.toPx(), baseY - 9.2.dp.toPx()),
-            end = Offset(centerX + 8.4.dp.toPx(), baseY - 5.8.dp.toPx()),
-            strokeWidth = 1.6.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawCircle(
-            color = Color(0xFFFFD66B),
-            radius = 1.1.dp.toPx(),
-            center = Offset(centerX + 7.2.dp.toPx(), baseY - 5.4.dp.toPx())
-        )
-
-        // Neck & head
-        val headX = centerX + 9.8.dp.toPx()
-        val headY = baseY - 12.2.dp.toPx()
-        drawLine(
-            color = bodyColor,
-            start = Offset(centerX + 5.8.dp.toPx(), baseY - 6.8.dp.toPx()),
-            end = Offset(headX - 1.dp.toPx(), headY + 1.dp.toPx()),
-            strokeWidth = 3.8.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawOval(
-            color = bodyColor,
-            topLeft = Offset(headX - 2.2.dp.toPx(), headY - 2.2.dp.toPx()),
-            size = Size(6.8.dp.toPx(), 4.2.dp.toPx())
-        )
-
-        // Branching antlers
-        val antlerColor = Color(0xFFE6C89E)
-        val antlerStroke = 1.1.dp.toPx()
-        drawLine(
-            color = antlerColor,
-            start = Offset(headX + 0.2.dp.toPx(), headY - 1.6.dp.toPx()),
-            end = Offset(headX - 3.6.dp.toPx(), headY - 7.4.dp.toPx()),
-            strokeWidth = antlerStroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = antlerColor,
-            start = Offset(headX - 1.6.dp.toPx(), headY - 4.5.dp.toPx()),
-            end = Offset(headX + 1.2.dp.toPx(), headY - 6.8.dp.toPx()),
-            strokeWidth = antlerStroke * 0.9f,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = antlerColor,
-            start = Offset(headX + 1.2.dp.toPx(), headY - 1.8.dp.toPx()),
-            end = Offset(headX - 0.6.dp.toPx(), headY - 6.8.dp.toPx()),
-            strokeWidth = antlerStroke * 0.9f,
-            cap = StrokeCap.Round
-        )
-
-        // Rudolph's glowing red nose!
-        val noseCenter = Offset(headX + 4.8.dp.toPx(), headY - 0.2.dp.toPx())
-        if (isRudolph) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFF3B3B).copy(alpha = 0.85f), Color.Transparent),
-                    center = noseCenter,
-                    radius = 5.5.dp.toPx()
-                ),
-                center = noseCenter,
-                radius = 5.5.dp.toPx()
-            )
-            drawCircle(
-                color = Color(0xFFFF2424),
-                radius = 1.7.dp.toPx(),
-                center = noseCenter
-            )
-        } else {
-            drawCircle(
-                color = Color(0xFF2B170D),
-                radius = 1.1.dp.toPx(),
-                center = noseCenter
-            )
-        }
-    }
+    path.close()
+    drawPath(path = path, color = color, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
 }

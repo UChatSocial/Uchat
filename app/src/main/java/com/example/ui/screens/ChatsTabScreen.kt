@@ -162,7 +162,7 @@ fun ChatsTabScreen(
             if (christmasHeaderEnabled) {
                 ChristmasHeaderContainer(
                     modifier = Modifier.testTag("christmas_header_banner"),
-                    sceneHeightBelowBar = 58.dp,
+                    sceneHeightBelowBar = 74.dp,
                     bottomFadeColor = MaterialTheme.colorScheme.background
                 ) {
                     Row(
