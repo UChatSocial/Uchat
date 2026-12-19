@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Key
@@ -1371,7 +1372,7 @@ private fun AdminAllMembersPage(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search accounts by name or @username") },
+            placeholder = { Text("Search by name, @username, or email") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotBlank()) {
@@ -1446,7 +1447,8 @@ private fun AdminAllMembersPage(
                     membersState.data.filter { m ->
                         val matchesQuery = q.isBlank() ||
                             m.displayName.lowercase().contains(q) ||
-                            m.usernameLower.contains(q)
+                            m.usernameLower.contains(q) ||
+                            m.email.lowercase().contains(q)
                         val matchesFilter = when (filter) {
                             MemberFilter.ALL -> true
                             MemberFilter.AFFILIATES -> m.isAffiliate || m.isAdmin
@@ -1594,6 +1596,37 @@ private fun AdminMemberCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!member.isServiceAccount) {
+                        Spacer(Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.testTag("admin_member_email_${member.userId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Email,
+                                contentDescription = null,
+                                tint = if (member.email.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = member.email.ifBlank { "No email linked" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (member.email.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (member.email.isNotBlank() && member.emailVerified) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Email verified",
+                                    tint = Color(0xFF25D366),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Status pill

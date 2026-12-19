@@ -134,6 +134,9 @@ private val AuthInkMuted = Color(0xFF536B62)
 private enum class AuthStage {
     WELCOME,
     LOGIN,
+    RESET_REQUEST,
+    RESET_OTP,
+    RESET_NEW_PASSWORD,
     SIGN_UP_EMAIL,
     SIGN_UP_OTP,
     SIGN_UP_DETAILS
@@ -174,12 +177,15 @@ fun AuthScreen(
     var email by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
     var verifiedEmailToken by remember { mutableStateOf("") }
+    var resetToken by remember { mutableStateOf("") }
     var resendCooldownSec by remember { mutableIntStateOf(0) }
 
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -199,6 +205,9 @@ fun AuthScreen(
         stage = when (stage) {
             AuthStage.WELCOME -> AuthStage.WELCOME
             AuthStage.LOGIN -> AuthStage.WELCOME
+            AuthStage.RESET_REQUEST -> AuthStage.LOGIN
+            AuthStage.RESET_OTP -> AuthStage.RESET_REQUEST
+            AuthStage.RESET_NEW_PASSWORD -> AuthStage.RESET_REQUEST
             AuthStage.SIGN_UP_EMAIL -> AuthStage.LOGIN
             AuthStage.SIGN_UP_OTP -> AuthStage.SIGN_UP_EMAIL
             AuthStage.SIGN_UP_DETAILS -> AuthStage.SIGN_UP_EMAIL
@@ -390,6 +399,125 @@ fun AuthScreen(
         }
     }
 
+    fun sendResetOtpCode(isResend: Boolean = false) {
+        if (isLoading) return
+        focusManager.clearFocus()
+        errorMessage = null
+        infoMessage = null
+        val cleanedUsername = username.trim().lowercase().removePrefix("@")
+        val usernameErr = authManager.validateUsernameFormat(cleanedUsername)
+        if (usernameErr != null) {
+            errorMessage = usernameErr
+            return
+        }
+        val cleanedEmail = email.trim().lowercase()
+        if (cleanedEmail.isBlank() || !cleanedEmail.contains("@") || !cleanedEmail.contains(".")) {
+            errorMessage = "Please enter the valid email linked to your account."
+            return
+        }
+        isLoading = true
+        scope.launch {
+            val result = authManager.sendPasswordResetOtp(cleanedUsername, cleanedEmail)
+            isLoading = false
+            result.onSuccess { sent ->
+                email = sent.email
+                otpCode = ""
+                resetToken = ""
+                resendCooldownSec = sent.cooldownSeconds
+                infoMessage = if (isResend) {
+                    "If that username and email match, a new 6-digit code was sent."
+                } else {
+                    "If that username and email match an account, a 6-digit code has been sent to ${sent.email}."
+                }
+                stage = AuthStage.RESET_OTP
+            }.onFailure { err ->
+                errorMessage = err.message ?: "Unable to send reset code."
+            }
+        }
+    }
+
+    fun verifyResetOtpCode() {
+        if (isLoading) return
+        focusManager.clearFocus()
+        errorMessage = null
+        infoMessage = null
+        val digits = otpCode.filter { it.isDigit() }
+        if (digits.length != 6) {
+            errorMessage = "Please enter the 6-digit code from your email."
+            return
+        }
+        isLoading = true
+        scope.launch {
+            val result = authManager.verifyPasswordResetOtp(
+                rawUsername = username.trim().lowercase().removePrefix("@"),
+                rawEmail = email.trim().lowercase(),
+                rawCode = digits
+            )
+            isLoading = false
+            result.onSuccess { token ->
+                resetToken = token
+                password = ""
+                confirmPassword = ""
+                showPassword = false
+                showConfirmPassword = false
+                infoMessage = null
+                stage = AuthStage.RESET_NEW_PASSWORD
+            }.onFailure { err ->
+                errorMessage = err.message ?: "Invalid or expired verification code."
+            }
+        }
+    }
+
+    fun submitNewPassword() {
+        if (isLoading) return
+        focusManager.clearFocus()
+        errorMessage = null
+        infoMessage = null
+        if (resetToken.isBlank()) {
+            errorMessage = "Please verify your email code again."
+            stage = AuthStage.RESET_REQUEST
+            return
+        }
+        if (password.length < 6) {
+            errorMessage = "Password must be at least 6 characters."
+            return
+        }
+        if (password != confirmPassword) {
+            errorMessage = "Passwords do not match."
+            return
+        }
+        isLoading = true
+        scope.launch {
+            val result = authManager.resetPasswordWithToken(
+                rawUsername = username.trim().lowercase().removePrefix("@"),
+                rawEmail = email.trim().lowercase(),
+                resetToken = resetToken,
+                newPassword = password,
+                confirmPassword = confirmPassword
+            )
+            isLoading = false
+            result.onSuccess {
+                resetToken = ""
+                otpCode = ""
+                password = ""
+                confirmPassword = ""
+                showPassword = false
+                showConfirmPassword = false
+                infoMessage = "Password updated! Please log in with your new password."
+                stage = AuthStage.LOGIN
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to update password."
+                errorMessage = msg
+                if (msg.contains("expired", ignoreCase = true) ||
+                    msg.contains("verify your email", ignoreCase = true)
+                ) {
+                    resetToken = ""
+                    stage = AuthStage.RESET_REQUEST
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         WelcomeMintWavesBackground()
 
@@ -423,6 +551,9 @@ fun AuthScreen(
                     onOpenPrivacy = { activeLegalPage = InAppLegalPage(privacyTitle, AUTH_PRIVACY_URL) }
                 )
                 AuthStage.LOGIN,
+                AuthStage.RESET_REQUEST,
+                AuthStage.RESET_OTP,
+                AuthStage.RESET_NEW_PASSWORD,
                 AuthStage.SIGN_UP_EMAIL,
                 AuthStage.SIGN_UP_OTP,
                 AuthStage.SIGN_UP_DETAILS -> AuthFormStage(
@@ -432,19 +563,28 @@ fun AuthScreen(
                     onEmailChange = { raw ->
                         email = raw.trim().take(160)
                         if (verifiedEmailToken.isNotBlank()) verifiedEmailToken = ""
+                        if (resetToken.isNotBlank()) resetToken = ""
                     },
                     otpCode = otpCode,
                     onOtpCodeChange = { raw ->
                         otpCode = raw.filter { it.isDigit() }.take(6)
                     },
                     resendCooldownSec = resendCooldownSec,
-                    onResendOtp = { sendOtpCode(isResend = true) },
+                    onResendOtp = {
+                        if (currentStage == AuthStage.RESET_OTP) sendResetOtpCode(isResend = true)
+                        else sendOtpCode(isResend = true)
+                    },
                     onChangeEmail = {
                         errorMessage = null
                         infoMessage = null
-                        verifiedEmailToken = ""
                         otpCode = ""
-                        stage = AuthStage.SIGN_UP_EMAIL
+                        if (currentStage == AuthStage.RESET_OTP || currentStage == AuthStage.RESET_NEW_PASSWORD) {
+                            resetToken = ""
+                            stage = AuthStage.RESET_REQUEST
+                        } else {
+                            verifiedEmailToken = ""
+                            stage = AuthStage.SIGN_UP_EMAIL
+                        }
                     },
                     username = username,
                     onUsernameChange = { raw ->
@@ -454,17 +594,31 @@ fun AuthScreen(
                     onDisplayNameChange = { displayName = it.take(60) },
                     password = password,
                     onPasswordChange = { password = it.take(128) },
+                    confirmPassword = confirmPassword,
+                    onConfirmPasswordChange = { confirmPassword = it.take(128) },
                     showPassword = showPassword,
                     onTogglePassword = { showPassword = !showPassword },
+                    showConfirmPassword = showConfirmPassword,
+                    onToggleConfirmPassword = { showConfirmPassword = !showConfirmPassword },
                     checkingUsername = checkingUsername,
                     usernameAvailable = usernameAvailable,
                     usernameHint = usernameHint,
                     isLoading = isLoading,
                     errorMessage = errorMessage,
                     infoMessage = infoMessage,
+                    onForgotPassword = {
+                        errorMessage = null
+                        infoMessage = null
+                        otpCode = ""
+                        resetToken = ""
+                        stage = AuthStage.RESET_REQUEST
+                    },
                     onSubmit = {
                         when (currentStage) {
                             AuthStage.LOGIN -> submitLogin()
+                            AuthStage.RESET_REQUEST -> sendResetOtpCode(isResend = false)
+                            AuthStage.RESET_OTP -> verifyResetOtpCode()
+                            AuthStage.RESET_NEW_PASSWORD -> submitNewPassword()
                             AuthStage.SIGN_UP_EMAIL -> sendOtpCode(isResend = false)
                             AuthStage.SIGN_UP_OTP -> verifyOtpCode()
                             AuthStage.SIGN_UP_DETAILS -> submitSignUpDetails()
@@ -638,14 +792,19 @@ private fun AuthFormStage(
     onDisplayNameChange: (String) -> Unit,
     password: String,
     onPasswordChange: (String) -> Unit,
+    confirmPassword: String,
+    onConfirmPasswordChange: (String) -> Unit,
     showPassword: Boolean,
     onTogglePassword: () -> Unit,
+    showConfirmPassword: Boolean,
+    onToggleConfirmPassword: () -> Unit,
     checkingUsername: Boolean,
     usernameAvailable: Boolean?,
     usernameHint: String?,
     isLoading: Boolean,
     errorMessage: String?,
     infoMessage: String?,
+    onForgotPassword: () -> Unit,
     onSubmit: () -> Unit,
     onBack: () -> Unit,
     onToggleAuthMode: () -> Unit,
@@ -653,7 +812,10 @@ private fun AuthFormStage(
     onOpenPrivacy: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    val isSignUpFlow = allowSignUp && stage != AuthStage.LOGIN
+    val isResetFlow = stage == AuthStage.RESET_REQUEST ||
+        stage == AuthStage.RESET_OTP ||
+        stage == AuthStage.RESET_NEW_PASSWORD
+    val isSignUpFlow = allowSignUp && stage != AuthStage.LOGIN && !isResetFlow
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = WelcomeGreenVibrant,
@@ -739,6 +901,9 @@ private fun AuthFormStage(
             Text(
                 text = when {
                     !allowSignUp -> "Tester Sign In"
+                    stage == AuthStage.RESET_REQUEST -> "Reset Password"
+                    stage == AuthStage.RESET_OTP -> "Verify Code"
+                    stage == AuthStage.RESET_NEW_PASSWORD -> "New Password"
                     stage == AuthStage.SIGN_UP_EMAIL -> "Verify Your Email"
                     stage == AuthStage.SIGN_UP_OTP -> "Enter Code"
                     stage == AuthStage.SIGN_UP_DETAILS -> "Create Account"
@@ -789,6 +954,9 @@ private fun AuthFormStage(
             Text(
                 text = when {
                     !allowSignUp -> "Sign in with your admin-issued Test ID.\nYour account locks to this device on first login."
+                    stage == AuthStage.RESET_REQUEST -> "Enter your @username and linked email to receive a reset code"
+                    stage == AuthStage.RESET_OTP -> "Enter the 6-digit reset code sent to $email"
+                    stage == AuthStage.RESET_NEW_PASSWORD -> "Choose a strong new password for @$username"
                     stage == AuthStage.SIGN_UP_EMAIL -> "Enter a valid email address to receive your verification code"
                     stage == AuthStage.SIGN_UP_OTP -> "Enter the 6-digit code sent to $email"
                     stage == AuthStage.SIGN_UP_DETAILS -> "Add your name, pick a @username, and set a password"
@@ -800,19 +968,24 @@ private fun AuthFormStage(
                 textAlign = TextAlign.Center
             )
 
-            if (isSignUpFlow) {
+            if (isSignUpFlow || isResetFlow) {
                 Spacer(Modifier.height(14.dp))
                 val stepIndex = when (stage) {
-                    AuthStage.SIGN_UP_EMAIL -> 0
-                    AuthStage.SIGN_UP_OTP -> 1
+                    AuthStage.SIGN_UP_EMAIL, AuthStage.RESET_REQUEST -> 0
+                    AuthStage.SIGN_UP_OTP, AuthStage.RESET_OTP -> 1
                     else -> 2
+                }
+                val stepLabels = if (isResetFlow) {
+                    listOf("Account", "Verify", "Password")
+                } else {
+                    listOf("Email", "Verify", "Profile")
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("auth_signup_stepper")
+                    modifier = Modifier.testTag(if (isResetFlow) "auth_reset_stepper" else "auth_signup_stepper")
                 ) {
-                    listOf("Email", "Verify", "Profile").forEachIndexed { idx, label ->
+                    stepLabels.forEachIndexed { idx, label ->
                         val active = idx <= stepIndex
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -911,6 +1084,150 @@ private fun AuthFormStage(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     when (stage) {
+                        AuthStage.RESET_REQUEST -> {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = onUsernameChange,
+                                label = { Text("Username", fontFamily = AuthBodyFont) },
+                                placeholder = { Text("your_username", fontFamily = AuthBodyFont) },
+                                leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                ),
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_reset_username_input")
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = onEmailChange,
+                                label = { Text("Linked email address", fontFamily = AuthBodyFont) },
+                                placeholder = { Text("you@example.com", fontFamily = AuthBodyFont) },
+                                leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { onSubmit() }
+                                ),
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_reset_email_input")
+                            )
+                        }
+
+                        AuthStage.RESET_NEW_PASSWORD -> {
+                            Surface(
+                                color = Color(0xFFF0FBF5),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, Color(0xFFBCE8CF), RoundedCornerShape(50))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Code verified",
+                                        tint = WelcomeGreenVibrant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "@$username • Verified",
+                                        fontFamily = AuthBodyFont,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = WelcomeGreenDeep,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(14.dp))
+
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = onPasswordChange,
+                                label = { Text("New password (min 6 chars)", fontFamily = AuthBodyFont) },
+                                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                trailingIcon = {
+                                    IconButton(onClick = onTogglePassword) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (showPassword) "Hide password" else "Show password"
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                ),
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_reset_new_password_input")
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = onConfirmPasswordChange,
+                                label = { Text("Confirm new password", fontFamily = AuthBodyFont) },
+                                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                trailingIcon = {
+                                    IconButton(onClick = onToggleConfirmPassword) {
+                                        Icon(
+                                            imageVector = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                isError = confirmPassword.isNotEmpty() && confirmPassword != password,
+                                supportingText = if (confirmPassword.isNotEmpty() && confirmPassword != password) {
+                                    { Text("Passwords do not match", color = Color(0xFFD32F2F), fontSize = 11.5.sp) }
+                                } else null,
+                                visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { onSubmit() }
+                                ),
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_reset_confirm_password_input")
+                            )
+                        }
+
                         AuthStage.SIGN_UP_EMAIL -> {
                             OutlinedTextField(
                                 value = email,
@@ -934,7 +1251,7 @@ private fun AuthFormStage(
                             )
                         }
 
-                        AuthStage.SIGN_UP_OTP -> {
+                        AuthStage.SIGN_UP_OTP, AuthStage.RESET_OTP -> {
                             Surface(
                                 color = Color(0xFFF0FBF5),
                                 shape = RoundedCornerShape(14.dp),
@@ -1218,6 +1535,29 @@ private fun AuthFormStage(
                                     .fillMaxWidth()
                                     .testTag("auth_password_input")
                             )
+
+                            if (allowSignUp) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = onForgotPassword,
+                                        enabled = !isLoading,
+                                        modifier = Modifier.testTag("auth_forgot_password_button")
+                                    ) {
+                                        Text(
+                                            text = "Forgot password?",
+                                            fontFamily = AuthBodyFont,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = WelcomeGreenVibrant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1280,6 +1620,9 @@ private fun AuthFormStage(
                     Spacer(Modifier.height(18.dp))
 
                     val ctaLabel = when (stage) {
+                        AuthStage.RESET_REQUEST -> "SEND CODE"
+                        AuthStage.RESET_OTP -> "VERIFY CODE"
+                        AuthStage.RESET_NEW_PASSWORD -> "UPDATE PASSWORD"
                         AuthStage.SIGN_UP_EMAIL -> "CONTINUE"
                         AuthStage.SIGN_UP_OTP -> "VERIFY CODE"
                         AuthStage.SIGN_UP_DETAILS -> "CREATE ACCOUNT"
@@ -1338,16 +1681,23 @@ private fun AuthFormStage(
                         .clip(RoundedCornerShape(50))
                         .clickable(onClick = onToggleAuthMode)
                         .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag(if (isSignUpFlow) "auth_switch_to_login" else "auth_switch_to_signup")
+                        .testTag(
+                            if (isSignUpFlow || isResetFlow) "auth_switch_to_login"
+                            else "auth_switch_to_signup"
+                        )
                 ) {
                     Text(
-                        text = if (isSignUpFlow) "Already have an account? " else "Don't have an account? ",
+                        text = when {
+                            isResetFlow -> "Remembered your password? "
+                            isSignUpFlow -> "Already have an account? "
+                            else -> "Don't have an account? "
+                        },
                         fontFamily = AuthBodyFont,
                         fontSize = 14.sp,
                         color = AuthInkMuted
                     )
                     Text(
-                        text = if (isSignUpFlow) "Log In" else "Sign Up",
+                        text = if (isSignUpFlow || isResetFlow) "Log In" else "Sign Up",
                         fontFamily = AuthDisplayFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,

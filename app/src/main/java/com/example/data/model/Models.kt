@@ -500,6 +500,8 @@ data class AdminMemberRecord(
     val username: String,
     val usernameLower: String,
     val displayName: String,
+    val email: String = "",
+    val emailVerified: Boolean = false,
     val about: String = "",
     val avatarUrl: String? = null,
     val birthday: String = "",

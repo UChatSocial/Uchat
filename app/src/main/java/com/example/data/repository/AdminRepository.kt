@@ -130,6 +130,8 @@ class AdminRepository(
                     username = obj.optString("username", ""),
                     usernameLower = obj.optString("username_lower", ""),
                     displayName = obj.optString("display_name", ""),
+                    email = optNullableString(obj, "email").orEmpty().trim(),
+                    emailVerified = obj.optBoolean("email_verified", false),
                     about = obj.optString("about", ""),
                     birthday = optNullableString(obj, "birthday").orEmpty(),
                     avatarUrl = optNullableString(obj, "avatar_url"),

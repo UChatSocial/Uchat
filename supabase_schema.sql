@@ -7182,5 +7182,104 @@ $$;
 
 grant execute on function public.uchat_signup(text, text, text, text, text) to anon, authenticated;
 
+-- ============================================================================
+-- TEMP / DISPOSABLE EMAIL BLOCKING + ADMIN MEMBER EMAIL VISIBILITY
+-- ============================================================================
+create table if not exists public.blocked_email_domains (
+  domain text primary key,
+  reason text not null default 'disposable',
+  created_at timestamptz not null default now()
+);
+
+alter table public.blocked_email_domains enable row level security;
+revoke all on public.blocked_email_domains from anon, authenticated;
+
+create or replace function public.uchat_is_blocked_email_domain(p_email text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text := lower(trim(coalesce(p_email, '')));
+  v_domain text;
+  v_dot_pos integer;
+begin
+  if position('@' in v_email) = 0 then
+    return true;
+  end if;
+  v_domain := split_part(v_email, '@', 2);
+  while v_domain <> '' loop
+    if exists (select 1 from public.blocked_email_domains where domain = v_domain) then
+      return true;
+    end if;
+    v_dot_pos := position('.' in v_domain);
+    exit when v_dot_pos = 0;
+    v_domain := substring(v_domain from v_dot_pos + 1);
+  end loop;
+  return false;
+end;
+$$;
+
+revoke all on function public.uchat_is_blocked_email_domain(text) from public, anon, authenticated;
+grant execute on function public.uchat_is_blocked_email_domain(text) to service_role;
+
+create or replace function public.uchat_admin_list_members()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_result jsonb;
+begin
+  perform public.uchat_require_verified_admin();
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', p.id,
+        'username', p.username,
+        'username_lower', p.username_lower,
+        'display_name', p.display_name,
+        'email', coalesce(ua.email_lower, ''),
+        'email_verified', coalesce(ua.email_verified, false),
+        'about', p.about,
+        'birthday', coalesce(p.birthday, ''),
+        'avatar_url', p.avatar_url,
+        'online', p.online,
+        'last_seen', p.last_seen,
+        'discoverable', p.discoverable,
+        'show_last_seen', p.show_last_seen,
+        'show_online', p.show_online,
+        'show_about', p.show_about,
+        'show_profile_photo', coalesce(p.show_profile_photo, true),
+        'show_birthday', coalesce(p.show_birthday, true),
+        'read_receipts', p.read_receipts,
+        'is_admin', (p.is_admin or p.username_lower = 'uchat'),
+        'is_affiliate', coalesce(p.is_affiliate, false),
+        'is_service_account', coalesce(p.is_service_account, false),
+        'no_one_can_reply', coalesce(p.no_one_can_reply, false),
+        'is_blocked', p.is_blocked,
+        'created_at', p.created_at,
+        'updated_at', p.updated_at
+      )
+      order by
+        (p.is_admin or p.username_lower = 'uchat') desc,
+        coalesce(p.is_service_account, false) desc,
+        coalesce(p.is_affiliate, false) desc,
+        p.created_at desc
+    ),
+    '[]'::jsonb
+  ) into v_result
+  from public.profiles p
+  left join public.user_accounts ua on ua.user_id = p.id;
+
+  return v_result;
+end;
+$fn$;
+
+grant execute on function public.uchat_admin_list_members() to anon, authenticated;
+
 notify pgrst, 'reload schema';
 

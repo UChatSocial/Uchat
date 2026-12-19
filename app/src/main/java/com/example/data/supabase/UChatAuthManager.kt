@@ -37,6 +37,63 @@ private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 private val USERNAME_REGEX = Regex("^[a-z0-9_]{3,24}$")
 private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,24}$")
 
+private val DISPOSABLE_EMAIL_DOMAINS = setOf(
+    "10minutemail.com", "10minutemail.net", "10minutemail.org", "10mail.org",
+    "20minutemail.com", "33mail.com", "anonbox.net", "bccto.me",
+    "burnermail.io", "byom.de", "cock.li", "cuvox.de", "dayrep.com",
+    "discard.email", "discardmail.com", "discardmail.de", "dispostable.com",
+    "dodgit.com", "dropmail.me", "einrot.com", "emailfake.com",
+    "emailondeck.com", "emailtemp.info", "emailtemporario.com.br",
+    "fakemail.net", "fakemailgenerator.com", "fakeinbox.com",
+    "fleckens.hu", "getairmail.com", "getnada.com", "generator.email",
+    "grr.la", "guerrillamail.biz", "guerrillamail.com", "guerrillamail.de",
+    "guerrillamail.info", "guerrillamail.net", "guerrillamail.org",
+    "guerrillamailblock.com", "harakirimail.com", "inboxalias.com",
+    "inboxbear.com", "inboxkitten.com", "instantemailaddress.com",
+    "jetable.org", "kasmail.com", "koszmail.pl", "kurzepost.de",
+    "letthemeatspam.com", "mail-temp.com", "mailcatch.com", "maildrop.cc",
+    "mailexpire.com", "mailforspam.com", "mailinator.com", "mailinator.net",
+    "mailinator.org", "mailinator2.com", "mailismagic.com", "mailmate.com",
+    "mailmetrash.com", "mailmoat.com", "mailnesia.com", "mailnull.com",
+    "mailsac.com", "mailtemp.info", "mailtothis.com", "meltmail.com",
+    "mintemail.com", "mohmal.com", "mt2014.com", "mt2015.com",
+    "mytemp.email", "mytempemail.com", "mytrashmail.com", "nada.email",
+    "nada.ltd", "nospam.ze.tc", "nospamfor.us", "nowmymail.com",
+    "objectmail.com", "one-time.email", "onewaymail.com", "opayq.com",
+    "ownmail.net", "pookmail.com", "proxymail.eu", "putthisinyourspamdatabase.com",
+    "quickinbox.com", "rcpt.at", "rhyta.com", "sharklasers.com",
+    "shiftmail.com", "spam4.me", "spamavert.com", "spambob.com",
+    "spambog.com", "spambog.de", "spambox.us", "spamex.com",
+    "spamfree24.org", "spamgourmet.com", "spamherelots.com", "spamhole.com",
+    "spaml.com", "spaml.de", "spamobox.com", "spamspot.com", "spamthis.co.uk",
+    "superrito.com", "teleworm.us", "temp-mail.io", "temp-mail.org",
+    "temp-mail.ru", "temp.email", "tempail.com", "tempalias.com",
+    "tempemail.biz", "tempemail.co.za", "tempemail.com", "tempemail.net",
+    "tempinbox.co.uk", "tempinbox.com", "tempmail.de", "tempmail.email",
+    "tempmail.io", "tempmail.it", "tempmail.net", "tempmail.org",
+    "tempmail.plus", "tempmailaddress.com", "tempmailo.com", "tempr.email",
+    "temporaryemail.net", "temporaryforwarding.com", "temporaryinbox.com",
+    "temporarymailaddress.com", "throwaway.email", "throwawayemailaddress.com",
+    "throwawaymail.com", "tmail.ws", "tmpmail.net", "tmpmail.org",
+    "trash-mail.at", "trash-mail.com", "trash-mail.de", "trashmail.at",
+    "trashmail.com", "trashmail.de", "trashmail.io", "trashmail.me",
+    "trashmail.net", "trashmail.org", "trashmail.ws", "trashmailer.com",
+    "trashymail.com", "wegwerfmail.de", "wegwerfmail.net", "wegwerfmail.org",
+    "yopmail.com", "yopmail.fr", "yopmail.net", "yuurok.com", "zehnminuten.de",
+    "zippymail.info"
+)
+
+private fun isDisposableEmailDomain(email: String): Boolean {
+    val domain = email.substringAfterLast('@', "").trim().lowercase()
+    if (domain.isBlank()) return false
+    val parts = domain.split('.').filter { it.isNotBlank() }
+    for (i in 0..(parts.size - 2)) {
+        val candidate = parts.subList(i, parts.size).joinToString(".")
+        if (candidate in DISPOSABLE_EMAIL_DOMAINS) return true
+    }
+    return false
+}
+
 data class SignupOtpSendResult(
     val email: String,
     val cooldownSeconds: Int = 60,
@@ -244,6 +301,9 @@ class UChatAuthManager(private val appContext: Context) {
         if (cleaned.length > 160 || !EMAIL_REGEX.matches(cleaned)) {
             return "Please enter a valid email address."
         }
+        if (isDisposableEmailDomain(cleaned)) {
+            return "Temporary or disposable email addresses are not allowed. Please use a permanent email."
+        }
         return null
     }
 
@@ -416,6 +476,176 @@ class UChatAuthManager(private val appContext: Context) {
                 )
                 saveSession(session)
                 Result.success(session)
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapNetworkError(e)))
+        }
+    }
+
+    suspend fun sendPasswordResetOtp(
+        rawUsername: String,
+        rawEmail: String
+    ): Result<SignupOtpSendResult> = withContext(Dispatchers.IO) {
+        try {
+            SupabaseConfig.requireConfigured()
+            val username = rawUsername.trim().lowercase().removePrefix("@")
+            val usernameErr = validateUsernameFormat(username)
+            if (usernameErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(usernameErr))
+            }
+            val email = rawEmail.trim().lowercase()
+            if (email.isBlank() || email.length > 160 || !EMAIL_REGEX.matches(email)) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter a valid email address."))
+            }
+
+            val payload = JSONObject()
+                .put("purpose", "reset")
+                .put("username", username)
+                .put("email", email)
+                .toString()
+
+            val req = Request.Builder()
+                .url("${SupabaseConfig.baseUrl}/functions/v1/send-signup-otp")
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val serverErr = obj?.optString("error").orEmpty()
+                        .ifBlank { obj?.optString("message").orEmpty() }
+                    val friendly = when {
+                        resp.code == 404 ->
+                            "Reset function is not deployed yet. Re-deploy `send-signup-otp` in Supabase Edge Functions."
+                        serverErr.isNotBlank() -> serverErr
+                        else -> extractRpcError(text, resp.code)
+                    }
+                    return@withContext Result.failure(IllegalStateException(friendly))
+                }
+                Result.success(
+                    SignupOtpSendResult(
+                        email = obj?.optString("email", email)?.ifBlank { email } ?: email,
+                        cooldownSeconds = obj?.optInt("cooldown_seconds", 60)?.coerceAtLeast(15) ?: 60,
+                        expiresInSeconds = obj?.optInt("expires_in_seconds", 600)?.coerceAtLeast(60) ?: 600
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapNetworkError(e)))
+        }
+    }
+
+    suspend fun verifyPasswordResetOtp(
+        rawUsername: String,
+        rawEmail: String,
+        rawCode: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            SupabaseConfig.requireConfigured()
+            val username = rawUsername.trim().lowercase().removePrefix("@")
+            val usernameErr = validateUsernameFormat(username)
+            if (usernameErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(usernameErr))
+            }
+            val email = rawEmail.trim().lowercase()
+            if (email.isBlank() || email.length > 160 || !EMAIL_REGEX.matches(email)) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter a valid email address."))
+            }
+            val code = rawCode.filter { it.isDigit() }
+            if (code.length != 6) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter the 6-digit verification code."))
+            }
+
+            val payload = JSONObject()
+                .put("p_username", username)
+                .put("p_email", email)
+                .put("p_code", code)
+                .toString()
+
+            val req = Request.Builder()
+                .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_verify_password_reset_otp")
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(extractRpcError(text, resp.code)))
+                }
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                val token = obj?.optString("reset_token", "").orEmpty().trim()
+                if (token.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Verification succeeded but no reset token was returned. Please try again.")
+                    )
+                }
+                Result.success(token)
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapNetworkError(e)))
+        }
+    }
+
+    suspend fun resetPasswordWithToken(
+        rawUsername: String,
+        rawEmail: String,
+        resetToken: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            SupabaseConfig.requireConfigured()
+            val username = rawUsername.trim().lowercase().removePrefix("@")
+            val usernameErr = validateUsernameFormat(username)
+            if (usernameErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(usernameErr))
+            }
+            val email = rawEmail.trim().lowercase()
+            if (email.isBlank() || email.length > 160 || !EMAIL_REGEX.matches(email)) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter a valid email address."))
+            }
+            val cleanToken = resetToken.trim()
+            if (cleanToken.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Please verify your reset code first."))
+            }
+            if (newPassword.length < 6) {
+                return@withContext Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+            }
+            if (newPassword != confirmPassword) {
+                return@withContext Result.failure(IllegalArgumentException("Passwords do not match."))
+            }
+
+            val payload = JSONObject()
+                .put("p_username", username)
+                .put("p_email", email)
+                .put("p_reset_token", cleanToken)
+                .put("p_new_password", newPassword)
+                .toString()
+
+            val req = Request.Builder()
+                .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_reset_password_with_token")
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(extractRpcError(text, resp.code)))
+                }
+                Result.success(Unit)
             }
         } catch (e: Exception) {
             Result.failure(IllegalStateException(mapNetworkError(e)))

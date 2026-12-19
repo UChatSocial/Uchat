@@ -267,6 +267,59 @@ fun AdminMemberDetailScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
 
+                        if (!member.isServiceAccount) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = "Email Address",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (member.email.isNotBlank() && member.emailVerified) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = "Email verified",
+                                                tint = Color(0xFF25D366),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Verified",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF25D366),
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = member.email.ifBlank { "No email linked" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (member.email.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("admin_member_detail_email_value")
+                                    )
+                                }
+                                if (member.email.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { clipboard.setText(AnnotatedString(member.email)) },
+                                        modifier = Modifier.testTag("admin_member_copy_email_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy Email Address",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = LocalUChatColors.current.divider)
+                        }
                         DetailKeyValueRow(
                             label = "Account Created",
                             value = formatFullDateTime(member.createdAt),
