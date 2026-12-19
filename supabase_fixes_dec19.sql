@@ -1,11 +1,79 @@
 -- ============================================================================
--- UChat NON-DESTRUCTIVE FIXES (Dec 19)
+-- UChat NON-DESTRUCTIVE FIXES (Dec 19 — SELF-CONTAINED)
 --   1. Affiliate accounts accept DMs & replies until they explicitly enable
 --      "No one can reply" (no_one_can_reply = true).
---   2. Remove @username from automated Service Notification welcome message.
+--   2. Safe temp-mail block check (creates table/helper if missing so
+--      uchat_signup NEVER fails with "function does not exist").
+--   3. Remove @username from automated Service Notification welcome message.
 -- ============================================================================
 -- Safe to run on your live database: does NOT delete any accounts or chats.
 -- ============================================================================
+
+-- 0. Ensure temp-mail table & helper exist (non-destructive)
+create table if not exists public.blocked_email_domains (
+  domain text primary key,
+  reason text not null default 'disposable',
+  created_at timestamptz not null default now()
+);
+
+alter table public.blocked_email_domains enable row level security;
+revoke all on public.blocked_email_domains from anon, authenticated;
+
+insert into public.blocked_email_domains (domain, reason) values
+  ('10minutemail.com', 'disposable'), ('10minutemail.net', 'disposable'),
+  ('10mail.org', 'disposable'), ('20minutemail.com', 'disposable'),
+  ('burnermail.io', 'disposable'), ('discard.email', 'disposable'),
+  ('dispostable.com', 'disposable'), ('dropmail.me', 'disposable'),
+  ('emailfake.com', 'disposable'), ('emailondeck.com', 'disposable'),
+  ('fakemail.net', 'disposable'), ('fakeinbox.com', 'disposable'),
+  ('getairmail.com', 'disposable'), ('getnada.com', 'disposable'),
+  ('grr.la', 'disposable'), ('guerrillamail.com', 'disposable'),
+  ('guerrillamail.net', 'disposable'), ('guerrillamail.org', 'disposable'),
+  ('inboxkitten.com', 'disposable'), ('maildrop.cc', 'disposable'),
+  ('mailinator.com', 'disposable'), ('mailinator.net', 'disposable'),
+  ('mailnesia.com', 'disposable'), ('mailsac.com', 'disposable'),
+  ('mohmal.com', 'disposable'), ('mytemp.email', 'disposable'),
+  ('nada.email', 'disposable'), ('sharklasers.com', 'disposable'),
+  ('temp-mail.io', 'disposable'), ('temp-mail.org', 'disposable'),
+  ('tempail.com', 'disposable'), ('tempemail.com', 'disposable'),
+  ('tempmail.com', 'disposable'), ('tempmail.io', 'disposable'),
+  ('tempmail.net', 'disposable'), ('tempmail.org', 'disposable'),
+  ('tempmail.plus', 'disposable'), ('tempmailo.com', 'disposable'),
+  ('throwaway.email', 'disposable'), ('tmpmail.net', 'disposable'),
+  ('tmpmail.org', 'disposable'), ('trashmail.com', 'disposable'),
+  ('trashmail.io', 'disposable'), ('yopmail.com', 'disposable'),
+  ('yopmail.fr', 'disposable'), ('yopmail.net', 'disposable')
+on conflict (domain) do nothing;
+
+create or replace function public.uchat_is_blocked_email_domain(p_email text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text := lower(trim(coalesce(p_email, '')));
+  v_domain text;
+  v_dot_pos integer;
+begin
+  if position('@' in v_email) = 0 then
+    return true;
+  end if;
+  v_domain := split_part(v_email, '@', 2);
+  while v_domain <> '' loop
+    if exists (select 1 from public.blocked_email_domains where domain = v_domain) then
+      return true;
+    end if;
+    v_dot_pos := position('.' in v_domain);
+    exit when v_dot_pos = 0;
+    v_domain := substring(v_domain from v_dot_pos + 1);
+  end loop;
+  return false;
+end;
+$$;
+
+revoke all on function public.uchat_is_blocked_email_domain(text) from public, anon, authenticated;
+grant execute on function public.uchat_is_blocked_email_domain(text) to service_role;
 
 -- 1. Update message guard trigger so affiliate accounts accept replies unless no_one_can_reply = true
 create or replace function public.uchat_enforce_message_no_reply_guard()
@@ -55,7 +123,9 @@ create trigger trg_messages_enforce_no_reply
 before insert on public.messages
 for each row execute function public.uchat_enforce_message_no_reply_guard();
 
--- 2. Update uchat_signup welcome message to remove the username
+-- 2. Replace uchat_signup cleanly (drops old 3-arg overload if any, checks temp-mail safely, removes @username from welcome DM)
+drop function if exists public.uchat_signup(text, text, text);
+
 create or replace function public.uchat_signup(
   p_username text,
   p_display_name text,
@@ -81,13 +151,19 @@ declare
   v_token_hash text;
   v_now timestamptz := now();
   v_welcome_text text;
+  v_blocked_email boolean := false;
 begin
   if v_email !~ '^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24}$' then
     raise exception 'A verified email address is required to sign up.';
   end if;
-  if public.uchat_is_blocked_email_domain(v_email) then
-    raise exception 'Temporary or disposable email addresses are not allowed. Please use a permanent email.';
+
+  if to_regprocedure('public.uchat_is_blocked_email_domain(text)') is not null then
+    execute 'select public.uchat_is_blocked_email_domain($1)' into v_blocked_email using v_email;
+    if coalesce(v_blocked_email, false) then
+      raise exception 'Temporary or disposable email addresses are not allowed. Please use a permanent email.';
+    end if;
   end if;
+
   if v_ver_token = '' then
     raise exception 'Please verify your email address first.';
   end if;
@@ -157,11 +233,13 @@ begin
   values (v_token_hash, v_user_id, v_now + interval '90 days', v_now);
 
   v_welcome_text := E'🎉 Welcome to UChat!\nYour UChat account has been successfully created. You''re all set to connect and chat.\nMade with ❤️ in India 🇮🇳';
-  perform public.uchat_deliver_system_or_privileged_dm(
-    'uchat_service_notification',
-    v_user_id,
-    v_welcome_text
-  );
+  if to_regprocedure('public.uchat_deliver_system_or_privileged_dm(text, text, text)') is not null then
+    perform public.uchat_deliver_system_or_privileged_dm(
+      'uchat_service_notification',
+      v_user_id,
+      v_welcome_text
+    );
+  end if;
 
   return jsonb_build_object(
     'user_id', v_user_id,
@@ -174,5 +252,12 @@ end;
 $$;
 
 grant execute on function public.uchat_signup(text, text, text, text, text) to anon, authenticated;
+
+-- 3. Remove username from Service Notification profile row if present
+update public.profiles
+set username = '',
+    username_lower = ''
+where id = 'uchat_service_notification'
+   or coalesce(is_service_account, false) = true;
 
 notify pgrst, 'reload schema';

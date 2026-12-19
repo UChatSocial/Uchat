@@ -798,7 +798,7 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Messages Stream (Doodle confined strictly here — never behind or below bottom nav bar)
+            // Full-height Chat Area (Doodle extends underneath the floating Telegram-style composer pill & nav bar)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -808,6 +808,12 @@ fun ChatDetailScreen(
                     wallpaperStyle = settings.wallpaperStyle,
                     modifier = Modifier.fillMaxSize()
                 )
+                Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                 when (messagesState) {
                     is UiState.Loading -> {
                         CircularProgressIndicator(
@@ -1026,11 +1032,20 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Reply banner
+            // Floating Telegram-style Reply Banner + Single Floating Message Pill over Doodle Wallpaper
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .safeNavAndImePadding()
+            ) {
             replyTarget?.let { target ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (LocalUChatColors.current.isDarkTheme) Color(0xEE1F242B) else Color(0xF5FFFFFF),
+                    shape = RoundedCornerShape(18.dp),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1073,18 +1088,11 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Voice Recorder Bar OR Improved Message Composer + Keyboard-Style Sticker & Animated Emoji Tray
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 4.dp else 0.dp,
+            // Floating Voice Recorder Bar OR Floating Telegram-style Message Pill (no opaque bar / divider behind it!)
+            Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .safeNavAndImePadding()
-                ) {
-                    HorizontalDivider(color = LocalUChatColors.current.divider)
+                Column(modifier = Modifier.fillMaxWidth()) {
                     if (peerBlocksReplies) {
                         Row(
                             modifier = Modifier
@@ -1233,35 +1241,39 @@ fun ChatDetailScreen(
                         }
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val pillContainer = if (isDark) {
-                            Color(0xFF1F2329).copy(alpha = 0.94f)
+                            Color(0xE81F2329)
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                            Color(0xFAFFFFFF)
                         }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                         } else if (isDark) {
-                            Color.White.copy(alpha = 0.12f)
+                            Color.White.copy(alpha = 0.14f)
                         } else {
-                            LocalUChatColors.current.divider
+                            Color.Black.copy(alpha = 0.08f)
                         }
-                        val composerIconTint = if (isDark) Color(0xFF9EA6B2) else MaterialTheme.colorScheme.onSurfaceVariant
-                        Row(
+                        val composerIconTint = if (isDark) Color(0xFF9EA6B2) else Color(0xFF6B7280)
+                        val actionCircleColor = Color(0xFF2AABEE)
+
+                        // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Blue Mic/Send Circle]
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.Bottom
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Surface(
                                 color = pillContainer,
-                                shape = RoundedCornerShape(28.dp),
-                                shadowElevation = if (!isDark) 1.5.dp else 0.dp,
+                                shape = RoundedCornerShape(30.dp),
+                                shadowElevation = if (isDark) 6.dp else 4.dp,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .border(0.8.dp, pillBorderColor, RoundedCornerShape(28.dp))
+                                    .fillMaxWidth()
+                                    .border(0.75.dp, pillBorderColor, RoundedCornerShape(30.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                                 ) {
                                     IconButton(
                                         onClick = {
@@ -1280,8 +1292,8 @@ fun ChatDetailScreen(
                                         Icon(
                                             imageVector = if (showStickerTray) Icons.Filled.Keyboard else Icons.Outlined.StickyNote2,
                                             contentDescription = if (showStickerTray) "Switch to keyboard" else "Stickers and animated emojis",
-                                            tint = if (showStickerTray) MaterialTheme.colorScheme.primary else composerIconTint,
-                                            modifier = Modifier.size(23.dp)
+                                            tint = if (showStickerTray) actionCircleColor else composerIconTint,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                     OutlinedTextField(
@@ -1302,7 +1314,7 @@ fun ChatDetailScreen(
                                         placeholder = {
                                             Text(
                                                 text = if (isSelfChat) "Write a note..." else "Message",
-                                                color = composerIconTint,
+                                                color = composerIconTint.copy(alpha = 0.85f),
                                                 fontSize = 16.sp
                                             )
                                         },
@@ -1312,8 +1324,9 @@ fun ChatDetailScreen(
                                             unfocusedBorderColor = Color.Transparent,
                                             focusedContainerColor = Color.Transparent,
                                             unfocusedContainerColor = Color.Transparent,
-                                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                                            focusedTextColor = if (isDark) Color.White else Color(0xFF111827),
+                                            unfocusedTextColor = if (isDark) Color.White else Color(0xFF111827),
+                                            cursorColor = actionCircleColor
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
@@ -1342,67 +1355,76 @@ fun ChatDetailScreen(
                                                 .graphicsLayer { rotationZ = 42f }
                                         )
                                     }
-                                }
-                            }
 
-                            Spacer(Modifier.width(8.dp))
-
-                            if (composerText.text.isNotBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape,
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clickable {
-                                            showStickerTray = false
-                                            if (requiresPrivilegedSendConfirm) {
-                                                pendingPrivilegedSendDraft = composerText
-                                            } else {
-                                                val textToSend = composerText.text
-                                                composerText = TextFieldValue("")
-                                                viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
-                                                replyTarget = null
-                                            }
-                                        }
-                                        .testTag("composer_send_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Send message",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape,
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clickable {
-                                            showStickerTray = false
-                                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                            if (granted) {
-                                                if (!voiceRecorder.startRecording()) {
-                                                    viewModel.showStatus("Unable to start voice recording.")
+                                    // Circular blue Mic / Send button nested cleanly inside the right edge of the floating pill
+                                    if (composerText.text.isNotBlank()) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    showStickerTray = false
+                                                    if (requiresPrivilegedSendConfirm) {
+                                                        pendingPrivilegedSendDraft = composerText
+                                                    } else {
+                                                        val textToSend = composerText.text
+                                                        composerText = TextFieldValue("")
+                                                        viewModel.sendMessage(conversation, messageType = "text", text = textToSend, replyTo = replyTarget)
+                                                        replyTarget = null
+                                                    }
                                                 }
-                                            } else {
-                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                .testTag("composer_send_button")
+                                        ) {
+                                            Surface(
+                                                color = actionCircleColor,
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(42.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "Send message",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
                                             }
                                         }
-                                        .testTag("composer_voice_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Filled.Mic,
-                                            contentDescription = "Record voice message",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(23.dp)
-                                        )
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    showStickerTray = false
+                                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                                    if (granted) {
+                                                        if (!voiceRecorder.startRecording()) {
+                                                            viewModel.showStatus("Unable to start voice recording.")
+                                                        }
+                                                    } else {
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    }
+                                                }
+                                                .testTag("composer_voice_button")
+                                        ) {
+                                            Surface(
+                                                color = actionCircleColor,
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(42.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.Filled.Mic,
+                                                        contentDescription = "Record voice message",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1465,6 +1487,9 @@ fun ChatDetailScreen(
                     }
                 }
             }
+            }
+            }
+            }
         }
         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
 
@@ -1481,7 +1506,7 @@ fun ChatDetailScreen(
                 peerProfile ?: UserProfile(
                     id = peerUid.orEmpty(),
                     userId = peerUid.orEmpty(),
-                    username = livePeerHandle.removePrefix("@"),
+                    username = if (isServiceChat) "" else livePeerHandle.removePrefix("@"),
                     displayName = liveChatTitle
                 )
             }

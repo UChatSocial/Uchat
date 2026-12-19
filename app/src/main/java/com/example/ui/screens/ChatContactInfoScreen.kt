@@ -503,103 +503,101 @@ fun ChatContactInfoScreen(
                 }
             }
 
-            // 2. Username & Info Glass Card (replaces mobile number with @username)
-            item(key = "username_card") {
-                Spacer(Modifier.height(6.dp))
-                GlassCard(
-                    cornerRadius = 18.dp,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                ) {
-                    val shownHandle = when {
-                        isServiceChat -> "@uchat_service"
-                        cleanUsername.isNotBlank() -> "@$cleanUsername"
-                        else -> "No username"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = cleanUsername.isNotBlank() || isServiceChat) {
-                                copyToClipboard(context, "Username", shownHandle)
-                                viewModel.showStatus("Copied $shownHandle")
-                            }
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                            .testTag("contact_username_row"),
-                        verticalAlignment = Alignment.CenterVertically
+            // 2. Username & Info Glass Card (hidden for Service Notification accounts so no username is ever shown)
+            if (!isServiceChat) {
+                item(key = "username_card") {
+                    Spacer(Modifier.height(6.dp))
+                    GlassCard(
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.padding(horizontal = 14.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = shownHandle,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Username",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp
-                            )
-                        }
-                        if (cleanUsername.isNotBlank() || isServiceChat) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = "Copy username",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    if (!isSelfChat && peerProfile.showAbout && peerProfile.about.isNotBlank()) {
-                        HorizontalDivider(
-                            color = dividerColor,
-                            modifier = Modifier.padding(horizontal = 18.dp)
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp)
-                        ) {
-                            Text(
-                                text = peerProfile.about,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontSize = 15.sp,
-                                lineHeight = 21.sp
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Bio",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-
-                    if (disappearingSeconds > 0L) {
-                        HorizontalDivider(
-                            color = dividerColor,
-                            modifier = Modifier.padding(horizontal = 18.dp)
-                        )
+                        val shownHandle = if (cleanUsername.isNotBlank()) "@$cleanUsername" else "No username"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showDisappearingDialog = true }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .clickable(enabled = cleanUsername.isNotBlank()) {
+                                    copyToClipboard(context, "Username", shownHandle)
+                                    viewModel.showStatus("Copied $shownHandle")
+                                }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("contact_username_row"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Timer,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = shownHandle,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Username",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            if (cleanUsername.isNotBlank()) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy username",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (!isSelfChat && peerProfile.showAbout && peerProfile.about.isNotBlank()) {
+                            HorizontalDivider(
+                                color = dividerColor,
+                                modifier = Modifier.padding(horizontal = 18.dp)
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Disappearing messages: ${formatDisappearingLabel(disappearingSeconds)}",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = peerProfile.about,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 15.sp,
+                                    lineHeight = 21.sp
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Bio",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+
+                        if (disappearingSeconds > 0L) {
+                            HorizontalDivider(
+                                color = dividerColor,
+                                modifier = Modifier.padding(horizontal = 18.dp)
                             )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showDisappearingDialog = true }
+                                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "Disappearing messages: ${formatDisappearingLabel(disappearingSeconds)}",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }

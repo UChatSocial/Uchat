@@ -134,7 +134,7 @@ fun ProfilePhotoPopupDialog(
         FullScreenImageViewer(
             payload = FullScreenImagePayload(
                 title = displayTitle,
-                subtitle = if (profile.username.isNotBlank()) "@${profile.username}" else "Profile photo",
+                subtitle = if (!isService && profile.username.isNotBlank()) "@${profile.username}" else "Profile photo",
                 mediaValue = effectivePhoto
             ),
             onDismiss = { showFullScreenPhoto = false }

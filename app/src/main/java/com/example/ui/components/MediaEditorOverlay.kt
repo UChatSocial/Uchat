@@ -21,7 +21,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,10 +81,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -87,6 +95,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -383,6 +392,14 @@ fun MediaEditorOverlay(
 
     // Active freehand stroke while dragging
     var liveStrokePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+
+    // Pinch-to-zoom & pan state for preview and annotation
+    var previewScale by remember { mutableFloatStateOf(1f) }
+    var previewOffset by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(activeIndex, activeTool == EditorTool.CROP_ROTATE) {
+        previewScale = 1f
+        previewOffset = Offset.Zero
+    }
 
     // Sync newly picked URIs (capped at 5)
     LaunchedEffect(initialUris) {
@@ -781,12 +798,13 @@ fun MediaEditorOverlay(
                     }
                 }
 
-                // Main Editor Canvas
+                // Main Editor Canvas (generous preview size + pinch-to-zoom & pan in preview and annotation modes)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBitmap
@@ -809,10 +827,138 @@ fun MediaEditorOverlay(
                         val dispHDp = with(density) { dispH.toDp() }
                         val d = activeDraft
 
+                        val latestScale by rememberUpdatedState(previewScale)
+                        val latestOffset by rememberUpdatedState(previewOffset)
+                        val latestColor by rememberUpdatedState(activeColor)
+                        val latestBrushFrac by rememberUpdatedState(brushWidthFrac)
+                        val latestTool by rememberUpdatedState(activeTool)
+                        val latestActiveIndex by rememberUpdatedState(activeIndex)
+
+                        fun clampPan(rawPan: Offset, scale: Float): Offset {
+                            if (scale <= 1f) return Offset.Zero
+                            val maxPanX = ((dispW * scale) - maxW).coerceAtLeast(0f) / 2f + (dispW * (scale - 1f) * 0.15f)
+                            val maxPanY = ((dispH * scale) - maxH).coerceAtLeast(0f) / 2f + (dispH * (scale - 1f) * 0.15f)
+                            return Offset(
+                                rawPan.x.coerceIn(-maxPanX, maxPanX),
+                                rawPan.y.coerceIn(-maxPanY, maxPanY)
+                            )
+                        }
+
+                        // Gesture surface covering the whole preview container so pinch-zoom works seamlessly even near edges
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (activeTool == EditorTool.DRAW) {
+                                        Modifier.pointerInput(activeIndex, dispW, dispH, maxW, maxH) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val cx = maxW / 2f
+                                                val cy = maxH / 2f
+                                                fun toImageNorm(p: Offset): Offset {
+                                                    val s = latestScale.coerceAtLeast(1f)
+                                                    val off = latestOffset
+                                                    val localX = ((p.x - cx - off.x) / s) + (dispW / 2f)
+                                                    val localY = ((p.y - cy - off.y) / s) + (dispH / 2f)
+                                                    return Offset(
+                                                        (localX / dispW).coerceIn(0f, 1f),
+                                                        (localY / dispH).coerceIn(0f, 1f)
+                                                    )
+                                                }
+                                                var isPinching = false
+                                                val strokeBuf = mutableListOf<Offset>()
+                                                strokeBuf.add(toImageNorm(down.position))
+                                                liveStrokePoints = strokeBuf.toList()
+
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val pressed = event.changes.filter { it.pressed }
+                                                    if (pressed.isEmpty()) break
+
+                                                    if (pressed.size >= 2) {
+                                                        if (!isPinching) {
+                                                            isPinching = true
+                                                            strokeBuf.clear()
+                                                            liveStrokePoints = emptyList()
+                                                        }
+                                                        val zoomDelta = event.calculateZoom()
+                                                        val panDelta = event.calculatePan()
+                                                        val nextScale = (latestScale * zoomDelta).coerceIn(1f, 5f)
+                                                        val nextOffset = if (nextScale <= 1.01f) {
+                                                            Offset.Zero
+                                                        } else {
+                                                            clampPan(latestOffset + panDelta, nextScale)
+                                                        }
+                                                        previewScale = nextScale
+                                                        previewOffset = nextOffset
+                                                        event.changes.forEach { it.consume() }
+                                                    } else if (!isPinching && latestTool == EditorTool.DRAW) {
+                                                        val ch = pressed.first()
+                                                        val norm = toImageNorm(ch.position)
+                                                        if (strokeBuf.isEmpty() || (norm - strokeBuf.last()).getDistance() > 0.002f) {
+                                                            strokeBuf.add(norm)
+                                                            liveStrokePoints = strokeBuf.toList()
+                                                        }
+                                                        ch.consume()
+                                                    }
+                                                }
+
+                                                if (!isPinching && strokeBuf.size >= 2 && latestActiveIndex == activeIndex) {
+                                                    val newStroke = EditorStroke(
+                                                        points = strokeBuf.toList(),
+                                                        colorArgb = latestColor.toArgb(),
+                                                        widthFraction = latestBrushFrac
+                                                    )
+                                                    updateActiveDraft { cur ->
+                                                        cur.copy(strokes = cur.strokes + newStroke)
+                                                    }
+                                                }
+                                                liveStrokePoints = emptyList()
+                                            }
+                                        }
+                                    } else if (activeTool == EditorTool.NONE) {
+                                        Modifier
+                                            .pointerInput(activeIndex, dispW, dispH, maxW, maxH) {
+                                                detectTapGestures(
+                                                    onDoubleTap = {
+                                                        if (latestScale > 1.05f) {
+                                                            previewScale = 1f
+                                                            previewOffset = Offset.Zero
+                                                        } else {
+                                                            previewScale = 2.5f
+                                                            previewOffset = Offset.Zero
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .pointerInput(activeIndex, dispW, dispH, maxW, maxH) {
+                                                detectTransformGestures { _, pan, zoom, _ ->
+                                                    val nextScale = (latestScale * zoom).coerceIn(1f, 5f)
+                                                    val nextOffset = if (nextScale <= 1.01f) {
+                                                        Offset.Zero
+                                                    } else {
+                                                        clampPan(latestOffset + pan, nextScale)
+                                                    }
+                                                    previewScale = nextScale
+                                                    previewOffset = nextOffset
+                                                }
+                                            }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
                         Box(
                             modifier = Modifier
                                 .size(dispWDp, dispHDp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .graphicsLayer {
+                                    scaleX = previewScale
+                                    scaleY = previewScale
+                                    translationX = previewOffset.x
+                                    translationY = previewOffset.y
+                                }
+                                .clip(RoundedCornerShape(8.dp))
                         ) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -821,51 +967,9 @@ fun MediaEditorOverlay(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Strokes Canvas (always visible when not cropping)
+                            // Strokes Canvas (always visible when not cropping; zoomed & panned identically with image)
                             if (activeTool != EditorTool.CROP_ROTATE && d != null) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(
-                                            if (activeTool == EditorTool.DRAW) {
-                                                Modifier.pointerInput(activeColor, brushWidthFrac, activeIndex) {
-                                                    detectDragGestures(
-                                                        onDragStart = { start ->
-                                                            val norm = Offset(
-                                                                (start.x / dispW).coerceIn(0f, 1f),
-                                                                (start.y / dispH).coerceIn(0f, 1f)
-                                                            )
-                                                            liveStrokePoints = listOf(norm)
-                                                        },
-                                                        onDrag = { change, _ ->
-                                                            change.consume()
-                                                            val norm = Offset(
-                                                                (change.position.x / dispW).coerceIn(0f, 1f),
-                                                                (change.position.y / dispH).coerceIn(0f, 1f)
-                                                            )
-                                                            liveStrokePoints = liveStrokePoints + norm
-                                                        },
-                                                        onDragEnd = {
-                                                            if (liveStrokePoints.size >= 2) {
-                                                                val newStroke = EditorStroke(
-                                                                    points = liveStrokePoints,
-                                                                    colorArgb = activeColor.toArgb(),
-                                                                    widthFraction = brushWidthFrac
-                                                                )
-                                                                updateActiveDraft { cur ->
-                                                                    cur.copy(strokes = cur.strokes + newStroke)
-                                                                }
-                                                            }
-                                                            liveStrokePoints = emptyList()
-                                                        },
-                                                        onDragCancel = { liveStrokePoints = emptyList() }
-                                                    )
-                                                }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
                                     val minS = min(size.width, size.height)
                                     fun drawStroke(pts: List<Offset>, color: Color, widthF: Float) {
                                         if (pts.size < 2) return
@@ -986,6 +1090,32 @@ fun MediaEditorOverlay(
                                 )
                             }
                         }
+
+                        // Floating zoom pill (tap to reset zoom back to 1x)
+                        if (previewScale > 1.05f && activeTool != EditorTool.CROP_ROTATE) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(50))
+                                    .clickable {
+                                        previewScale = 1f
+                                        previewOffset = Offset.Zero
+                                    }
+                                    .testTag("media_editor_zoom_reset_pill")
+                            ) {
+                                Text(
+                                    text = "${String.format("%.1f", previewScale)}× • Reset",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        }
                     }
                 }
 
@@ -995,7 +1125,7 @@ fun MediaEditorOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1004,10 +1134,10 @@ fun MediaEditorOverlay(
                             val thumbBmp = bitmapCache[item.id]
                             Box(
                                 modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(9.dp))
                                     .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        width = if (isSelected) 2.dp else 1.dp,
                                         color = if (isSelected) Color(0xFF25D366) else Color.White.copy(alpha = 0.25f),
                                         shape = RoundedCornerShape(10.dp)
                                     )

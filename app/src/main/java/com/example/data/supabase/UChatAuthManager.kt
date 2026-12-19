@@ -1035,7 +1035,11 @@ class UChatAuthManager(private val appContext: Context) {
                 (lower.contains("function") && lower.contains("does not exist")) ||
                 (lower.contains("relation") && lower.contains("does not exist")) ||
                 lower.contains("could not find the table") ->
-                "Supabase database needs setup. Copy and run supabase_schema.sql in your Supabase Dashboard → SQL Editor, then try again."
+                if (msg.isNotBlank()) {
+                    "Database function/table missing: $msg"
+                } else {
+                    "Supabase database needs setup. Run the SQL update in your Supabase Dashboard → SQL Editor, then try again."
+                }
             code == 401 ->
                 "Invalid Supabase API key (HTTP 401). Check SUPABASE_ANON_KEY in Secrets."
             msg.isNotBlank() -> msg
