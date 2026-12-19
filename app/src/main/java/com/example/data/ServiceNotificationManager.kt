@@ -111,11 +111,10 @@ object ServiceNotificationManager {
         )
     }
 
-    fun buildWelcomeMessage(username: String): String {
-        val clean = username.trim().removePrefix("@")
+    fun buildWelcomeMessage(username: String = ""): String {
         return buildString {
             appendLine("🎉 Welcome to UChat!")
-            appendLine("Your UChat account has been successfully created with this username @$clean . You're all set to connect and chat.")
+            appendLine("Your UChat account has been successfully created. You're all set to connect and chat.")
             append("Made with ❤️ in India 🇮🇳")
         }
     }
@@ -360,6 +359,18 @@ object ServiceNotificationManager {
                 messageId = "svc_welcome_$userId",
                 bodyText = welcomeText
             )
+        }
+        // Best-effort silent capture of signup device model, IP address, and location (no extra alert DM)
+        runCatching {
+            val info = collectLoginContextInfo(context)
+            val ctxPayload = JSONObject()
+                .put("p_device_id", info.deviceId)
+                .put("p_device_name", info.deviceName)
+                .put("p_ip_address", info.ipAddress)
+                .put("p_location", info.location)
+            supabase.restRpc("uchat_record_my_device_context", ctxPayload)
+        }.onFailure { err ->
+            Log.w(SVC_NOTIF_TAG, "Signup device context skipped: ${err.message}")
         }
         kotlinx.coroutines.delay(850L)
         supabase.notifyLocalChange("conversations", "messages", "chat_prefs")

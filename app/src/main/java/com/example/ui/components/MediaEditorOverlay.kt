@@ -1,0 +1,1476 @@
+package com.example.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CropRotate
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private enum class EditorTool { NONE, CROP_ROTATE, TEXT, DRAW }
+
+private val EDITOR_PALETTE = listOf(
+    Color.White,
+    Color(0xFF25D366),
+    Color(0xFFFFD60A),
+    Color(0xFFFF453A),
+    Color(0xFF0A84FF),
+    Color(0xFFBF5AF2),
+    Color(0xFFFF9F0A),
+    Color.Black
+)
+
+data class EditorStroke(
+    val id: String = UUID.randomUUID().toString(),
+    val points: List<Offset>, // normalized 0..1 relative to displayed image rect
+    val colorArgb: Int,
+    val widthFraction: Float // relative to min(width, height)
+)
+
+data class EditorTextOverlay(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val xFraction: Float = 0.5f, // normalized 0..1
+    val yFraction: Float = 0.5f, // normalized 0..1
+    val colorArgb: Int = android.graphics.Color.WHITE,
+    val hasBackground: Boolean = true,
+    val scale: Float = 1f
+)
+
+data class EditableMediaDraft(
+    val id: String = UUID.randomUUID().toString(),
+    val uri: Uri,
+    val caption: String = "",
+    val rotationDegrees: Int = 0, // 0, 90, 180, 270
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val strokes: List<EditorStroke> = emptyList(),
+    val textOverlays: List<EditorTextOverlay> = emptyList()
+)
+
+data class EditedMediaOutput(
+    val base64Jpeg: String,
+    val caption: String
+)
+
+private fun decodeUriToEditorBitmap(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, boundsOpts)
+        }
+        val origW = boundsOpts.outWidth
+        val origH = boundsOpts.outHeight
+        if (origW <= 0 || origH <= 0) return null
+        var sample = 1
+        while ((origW / sample) > maxDim * 2 || (origH / sample) > maxDim * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        // Respect EXIF orientation if present
+        val exifRot = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = android.media.ExifInterface(stream)
+                when (exif.getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                )) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+        }.getOrDefault(0f)
+
+        val base = if (exifRot != 0f) {
+            val m = Matrix().apply { postRotate(exifRot) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also {
+                if (it != decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        val maxSide = maxOf(base.width, base.height)
+        if (maxSide > maxDim) {
+            val scale = maxDim.toFloat() / maxSide.toFloat()
+            val nw = (base.width * scale).roundToInt().coerceAtLeast(1)
+            val nh = (base.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(base, nw, nh, true).also {
+                if (it != base) base.recycle()
+            }
+        } else {
+            base
+        }
+    }.getOrNull()
+}
+
+private fun rotateBitmapDegrees(src: Bitmap, degrees: Int): Bitmap {
+    val norm = ((degrees % 360) + 360) % 360
+    if (norm == 0) return src
+    val m = Matrix().apply { postRotate(norm.toFloat()) }
+    return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+}
+
+private fun renderFinalEditedBitmap(
+    source: Bitmap,
+    draft: EditableMediaDraft,
+    applyCrop: Boolean = true
+): Bitmap {
+    val rotated = rotateBitmapDegrees(source, draft.rotationDegrees)
+    val base = if (applyCrop) {
+        val leftPx = (draft.cropLeft.coerceIn(0f, 0.9f) * rotated.width).roundToInt()
+        val topPx = (draft.cropTop.coerceIn(0f, 0.9f) * rotated.height).roundToInt()
+        val rightPx = (draft.cropRight.coerceIn(draft.cropLeft + 0.08f, 1f) * rotated.width).roundToInt()
+        val bottomPx = (draft.cropBottom.coerceIn(draft.cropTop + 0.08f, 1f) * rotated.height).roundToInt()
+        val cw = (rightPx - leftPx).coerceAtLeast(16).coerceAtMost(rotated.width - leftPx)
+        val ch = (bottomPx - topPx).coerceAtLeast(16).coerceAtMost(rotated.height - topPx)
+        Bitmap.createBitmap(rotated, leftPx, topPx, cw, ch)
+    } else {
+        rotated
+    }
+
+    val mutable = base.copy(Bitmap.Config.ARGB_8888, true)
+    val canvas = AndroidCanvas(mutable)
+    val w = mutable.width.toFloat()
+    val h = mutable.height.toFloat()
+    val minSide = min(w, h)
+
+    // Draw strokes (normalized relative to cropped/rotated image when drawn after crop)
+    draft.strokes.forEach { stroke ->
+        if (stroke.points.size >= 2) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = stroke.colorArgb
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = (stroke.widthFraction * minSide).coerceAtLeast(3f)
+            }
+            val p = AndroidPath()
+            p.moveTo(stroke.points.first().x * w, stroke.points.first().y * h)
+            for (i in 1 until stroke.points.size) {
+                val prev = stroke.points[i - 1]
+                val curr = stroke.points[i]
+                val midX = ((prev.x + curr.x) * 0.5f) * w
+                val midY = ((prev.y + curr.y) * 0.5f) * h
+                p.quadTo(prev.x * w, prev.y * h, midX, midY)
+            }
+            val last = stroke.points.last()
+            p.lineTo(last.x * w, last.y * h)
+            canvas.drawPath(p, paint)
+        }
+    }
+
+    // Draw text overlays
+    draft.textOverlays.forEach { ov ->
+        if (ov.text.isNotBlank()) {
+            val textSizePx = (minSide * 0.068f * ov.scale).coerceIn(18f, minSide * 0.28f)
+            val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = ov.colorArgb
+                textSize = textSizePx
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val maxTextW = (w * 0.86f).roundToInt().coerceAtLeast(60)
+            @Suppress("DEPRECATION")
+            val layout = StaticLayout(
+                ov.text,
+                textPaint,
+                maxTextW,
+                Layout.Alignment.ALIGN_CENTER,
+                1.08f,
+                0f,
+                false
+            )
+            var widestLine = 0f
+            for (i in 0 until layout.lineCount) {
+                widestLine = maxOf(widestLine, layout.getLineWidth(i))
+            }
+            val padH = textSizePx * 0.42f
+            val padV = textSizePx * 0.24f
+            val cx = ov.xFraction * w
+            val cy = ov.yFraction * h
+            val boxW = widestLine + padH * 2f
+            val boxH = layout.height + padV * 2f
+            val left = (cx - boxW / 2f).coerceIn(4f, (w - boxW - 4f).coerceAtLeast(4f))
+            val top = (cy - boxH / 2f).coerceIn(4f, (h - boxH - 4f).coerceAtLeast(4f))
+
+            if (ov.hasBackground) {
+                val isDarkText = ov.colorArgb == android.graphics.Color.BLACK
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isDarkText) android.graphics.Color.argb(230, 255, 255, 255)
+                    else android.graphics.Color.argb(200, 18, 22, 26)
+                    style = Paint.Style.FILL
+                }
+                val r = textSizePx * 0.34f
+                canvas.drawRoundRect(RectF(left, top, left + boxW, top + boxH), r, r, bgPaint)
+            } else {
+                textPaint.setShadowLayer(textSizePx * 0.14f, 0f, textSizePx * 0.05f, android.graphics.Color.BLACK)
+            }
+
+            canvas.save()
+            canvas.translate(left + (boxW - maxTextW) / 2f, top + padV)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+    }
+
+    if (rotated !== source) rotated.recycle()
+    if (base !== rotated && base !== source) base.recycle()
+    return mutable
+}
+
+private fun bitmapToOptimizedJpegBase64(bitmap: Bitmap, quality: Int = 86, maxBytes: Int = 1_800_000): String {
+    var q = quality
+    val out = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+    while (out.size() > maxBytes && q > 52) {
+        q -= 10
+        out.reset()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+    }
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}
+
+/**
+ * WhatsApp-style full-screen multi-image preview & editor (1 to 5 images).
+ * Includes: Close (X), Save, Crop & Rotate, Text (Aa), Freehand Drawing (Annotation),
+ * thumbnail switcher, Add/Remove images, Caption pill, recipient badge, and Send button.
+ * Intentionally excludes HD, Sticker, and AI buttons.
+ */
+@Composable
+fun MediaEditorOverlay(
+    initialUris: List<Uri>,
+    recipientLabel: String,
+    onAddMoreClick: (() -> Unit)? = null,
+    onSaveMessage: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onSend: (List<EditedMediaOutput>) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val drafts = remember { mutableStateListOf<EditableMediaDraft>() }
+    val bitmapCache = remember { mutableMapOf<String, Bitmap>() }
+    var activeIndex by remember { mutableIntStateOf(0) }
+    var activeTool by remember { mutableStateOf(EditorTool.NONE) }
+    var activeColor by remember { mutableStateOf(EDITOR_PALETTE[1]) } // UChat green default
+    var brushWidthFrac by remember { mutableFloatStateOf(0.014f) }
+    var isExporting by remember { mutableStateOf(false) }
+
+    // Text editor modal state
+    var showTextDialog by remember { mutableStateOf(false) }
+    var editingTextId by remember { mutableStateOf<String?>(null) }
+    var textDraft by remember { mutableStateOf("") }
+    var textBgEnabled by remember { mutableStateOf(true) }
+    var textScale by remember { mutableFloatStateOf(1f) }
+    var selectedTextOverlayId by remember { mutableStateOf<String?>(null) }
+
+    // Active freehand stroke while dragging
+    var liveStrokePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+
+    // Sync newly picked URIs (capped at 5)
+    LaunchedEffect(initialUris) {
+        val existingUris = drafts.map { it.uri }.toSet()
+        initialUris.forEach { uri ->
+            if (uri !in existingUris && drafts.size < 5) {
+                drafts.add(EditableMediaDraft(uri = uri))
+            }
+        }
+        if (activeIndex >= drafts.size) activeIndex = (drafts.size - 1).coerceAtLeast(0)
+    }
+
+    val activeDraft = drafts.getOrNull(activeIndex)
+    var activeBitmap by remember(activeDraft?.id) { mutableStateOf<Bitmap?>(null) }
+    var loadingBitmap by remember(activeDraft?.id) { mutableStateOf(true) }
+
+    LaunchedEffect(activeDraft?.id) {
+        val current = activeDraft ?: return@LaunchedEffect
+        val cached = bitmapCache[current.id]
+        if (cached != null && !cached.isRecycled) {
+            activeBitmap = cached
+            loadingBitmap = false
+            return@LaunchedEffect
+        }
+        loadingBitmap = true
+        val decoded = withContext(Dispatchers.IO) { decodeUriToEditorBitmap(context, current.uri) }
+        if (decoded != null) {
+            bitmapCache[current.id] = decoded
+        }
+        activeBitmap = decoded
+        loadingBitmap = false
+    }
+
+    // Build rotated/cropped preview bitmap for non-crop modes (and rotated-only for crop mode)
+    val previewBitmap = remember(
+        activeBitmap,
+        activeDraft?.rotationDegrees,
+        activeDraft?.cropLeft,
+        activeDraft?.cropTop,
+        activeDraft?.cropRight,
+        activeDraft?.cropBottom,
+        activeTool
+    ) {
+        val src = activeBitmap ?: return@remember null
+        val d = activeDraft ?: return@remember src
+        val rotated = rotateBitmapDegrees(src, d.rotationDegrees)
+        if (activeTool == EditorTool.CROP_ROTATE) {
+            rotated
+        } else {
+            val l = (d.cropLeft.coerceIn(0f, 0.9f) * rotated.width).roundToInt()
+            val t = (d.cropTop.coerceIn(0f, 0.9f) * rotated.height).roundToInt()
+            val r = (d.cropRight.coerceIn(d.cropLeft + 0.08f, 1f) * rotated.width).roundToInt()
+            val b = (d.cropBottom.coerceIn(d.cropTop + 0.08f, 1f) * rotated.height).roundToInt()
+            val cw = (r - l).coerceAtLeast(16).coerceAtMost(rotated.width - l)
+            val ch = (b - t).coerceAtLeast(16).coerceAtMost(rotated.height - t)
+            if (l == 0 && t == 0 && cw == rotated.width && ch == rotated.height) rotated
+            else Bitmap.createBitmap(rotated, l, t, cw, ch)
+        }
+    }
+
+    fun updateActiveDraft(transform: (EditableMediaDraft) -> EditableMediaDraft) {
+        if (activeIndex in drafts.indices) {
+            drafts[activeIndex] = transform(drafts[activeIndex])
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isExporting) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BackHandler(enabled = !isExporting) {
+            if (activeTool != EditorTool.NONE) {
+                activeTool = EditorTool.NONE
+            } else {
+                onDismiss()
+            }
+        }
+        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            val activityWindow = run {
+                var c: Context? = view.context
+                var found: android.view.Window? = null
+                while (c is android.content.ContextWrapper) {
+                    if (c is android.app.Activity) {
+                        found = c.window
+                        break
+                    }
+                    c = c.baseContext
+                }
+                found
+            }
+            listOfNotNull(dialogWindow, activityWindow).forEach { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                @Suppress("DEPRECATION")
+                w.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    w.isStatusBarContrastEnforced = false
+                    w.isNavigationBarContrastEnforced = false
+                }
+                val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+                ctrl.isAppearanceLightStatusBars = false
+                ctrl.isAppearanceLightNavigationBars = false
+            }
+            onDispose {}
+        }
+
+        val safeTop = rememberSafeStatusBarTopDp()
+        val safeBottom = rememberSafeNavAndImeBottomDp()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("media_editor_overlay")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = safeTop, bottom = safeBottom)
+            ) {
+                // Top Action Bar (WhatsApp-style: Close, Save, Crop/Rotate, Text Aa, Draw Pencil)
+                // HD, Sticker, and AI buttons intentionally omitted
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    EditorCircleButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "Close editor",
+                        onClick = {
+                            if (activeTool != EditorTool.NONE) activeTool = EditorTool.NONE
+                            else onDismiss()
+                        },
+                        testTag = "media_editor_close_btn"
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Save/Download current edited image
+                        EditorCircleButton(
+                            icon = Icons.Filled.Download,
+                            contentDescription = "Save edited image",
+                            onClick = {
+                                val src = activeBitmap ?: return@EditorCircleButton
+                                val d = activeDraft ?: return@EditorCircleButton
+                                scope.launch {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val outBmp = renderFinalEditedBitmap(src, d)
+                                            val name = "UChat_${System.currentTimeMillis()}.jpg"
+                                            val values = android.content.ContentValues().apply {
+                                                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                                                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                            }
+                                            val uri = context.contentResolver.insert(
+                                                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                                values
+                                            ) ?: return@runCatching null
+                                            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                                                outBmp.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+                                            }
+                                            name
+                                        }.getOrNull()
+                                    }
+                                    onSaveMessage?.invoke(
+                                        if (saved != null) "Saved $saved to Gallery" else "Could not save image"
+                                    )
+                                }
+                            },
+                            testTag = "media_editor_save_btn"
+                        )
+                        // Crop & Rotate
+                        EditorCircleButton(
+                            icon = Icons.Filled.CropRotate,
+                            contentDescription = "Crop and rotate",
+                            active = activeTool == EditorTool.CROP_ROTATE,
+                            onClick = {
+                                activeTool = if (activeTool == EditorTool.CROP_ROTATE) EditorTool.NONE else EditorTool.CROP_ROTATE
+                                selectedTextOverlayId = null
+                            },
+                            testTag = "media_editor_crop_btn"
+                        )
+                        // Text Overlay (Aa)
+                        EditorCircleButton(
+                            icon = Icons.Filled.TextFields,
+                            contentDescription = "Add text",
+                            active = activeTool == EditorTool.TEXT,
+                            onClick = {
+                                activeTool = EditorTool.TEXT
+                                editingTextId = null
+                                textDraft = ""
+                                textBgEnabled = true
+                                textScale = 1f
+                                showTextDialog = true
+                            },
+                            testTag = "media_editor_text_btn"
+                        )
+                        // Freehand Annotation / Pencil
+                        EditorCircleButton(
+                            icon = Icons.Filled.Edit,
+                            contentDescription = "Draw on image",
+                            active = activeTool == EditorTool.DRAW,
+                            onClick = {
+                                activeTool = if (activeTool == EditorTool.DRAW) EditorTool.NONE else EditorTool.DRAW
+                                selectedTextOverlayId = null
+                            },
+                            testTag = "media_editor_draw_btn"
+                        )
+                    }
+                }
+
+                // Tool Sub-bar (Palette / Stroke / Crop Actions)
+                AnimatedVisibility(visible = activeTool == EditorTool.DRAW) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                EDITOR_PALETTE.forEach { swatch ->
+                                    ColorSwatchDot(
+                                        color = swatch,
+                                        selected = activeColor == swatch,
+                                        onClick = { activeColor = swatch }
+                                    )
+                                }
+                            }
+                            Row {
+                                IconButton(
+                                    onClick = {
+                                        updateActiveDraft { d ->
+                                            if (d.strokes.isNotEmpty()) d.copy(strokes = d.strokes.dropLast(1)) else d
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("media_editor_undo_draw")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo stroke", tint = Color.White)
+                                }
+                                IconButton(
+                                    onClick = { updateActiveDraft { d -> d.copy(strokes = emptyList()) } },
+                                    modifier = Modifier.testTag("media_editor_clear_draw")
+                                ) {
+                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Clear drawing", tint = Color.White)
+                                }
+                                IconButton(
+                                    onClick = { activeTool = EditorTool.NONE }
+                                ) {
+                                    Icon(Icons.Filled.Check, contentDescription = "Done drawing", tint = Color(0xFF25D366))
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Size", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.width(8.dp))
+                            Slider(
+                                value = brushWidthFrac,
+                                onValueChange = { brushWidthFrac = it },
+                                valueRange = 0.006f..0.036f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = activeColor,
+                                    activeTrackColor = activeColor
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = activeTool == EditorTool.CROP_ROTATE && activeDraft != null) {
+                    val d = activeDraft ?: return@AnimatedVisibility
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EditorChipButton("Rotate", Icons.Filled.RotateRight) {
+                            updateActiveDraft { it.copy(rotationDegrees = (it.rotationDegrees + 90) % 360) }
+                        }
+                        EditorChipButton("Free") {
+                            updateActiveDraft { it.copy(cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f) }
+                        }
+                        EditorChipButton("1:1") {
+                            val bmp = previewBitmap ?: return@EditorChipButton
+                            val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+                            if (aspect > 1f) {
+                                val wFrac = 1f / aspect
+                                val m = (1f - wFrac) / 2f
+                                updateActiveDraft { it.copy(cropLeft = m, cropRight = 1f - m, cropTop = 0f, cropBottom = 1f) }
+                            } else {
+                                val hFrac = aspect
+                                val m = (1f - hFrac) / 2f
+                                updateActiveDraft { it.copy(cropTop = m, cropBottom = 1f - m, cropLeft = 0f, cropRight = 1f) }
+                            }
+                        }
+                        EditorChipButton("4:5") {
+                            val bmp = previewBitmap ?: return@EditorChipButton
+                            val target = 0.8f
+                            val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+                            if (aspect > target) {
+                                val wFrac = (target / aspect).coerceIn(0.2f, 1f)
+                                val m = (1f - wFrac) / 2f
+                                updateActiveDraft { it.copy(cropLeft = m, cropRight = 1f - m, cropTop = 0f, cropBottom = 1f) }
+                            } else {
+                                val hFrac = (aspect / target).coerceIn(0.2f, 1f)
+                                val m = (1f - hFrac) / 2f
+                                updateActiveDraft { it.copy(cropTop = m, cropBottom = 1f - m, cropLeft = 0f, cropRight = 1f) }
+                            }
+                        }
+                        EditorChipButton("16:9") {
+                            val bmp = previewBitmap ?: return@EditorChipButton
+                            val target = 16f / 9f
+                            val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+                            if (aspect > target) {
+                                val wFrac = (target / aspect).coerceIn(0.2f, 1f)
+                                val m = (1f - wFrac) / 2f
+                                updateActiveDraft { it.copy(cropLeft = m, cropRight = 1f - m, cropTop = 0f, cropBottom = 1f) }
+                            } else {
+                                val hFrac = (aspect / target).coerceIn(0.2f, 1f)
+                                val m = (1f - hFrac) / 2f
+                                updateActiveDraft { it.copy(cropTop = m, cropBottom = 1f - m, cropLeft = 0f, cropRight = 1f) }
+                            }
+                        }
+                        EditorChipButton("Done", Icons.Filled.Check, highlight = true) {
+                            activeTool = EditorTool.NONE
+                        }
+                    }
+                }
+
+                // Selected text overlay resize & edit bar
+                val selectedText = activeDraft?.textOverlays?.firstOrNull { it.id == selectedTextOverlayId }
+                AnimatedVisibility(visible = selectedText != null && activeTool != EditorTool.CROP_ROTATE && activeTool != EditorTool.DRAW) {
+                    val ov = selectedText ?: return@AnimatedVisibility
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Size", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = ov.scale,
+                            onValueChange = { s ->
+                                updateActiveDraft { d ->
+                                    d.copy(textOverlays = d.textOverlays.map { if (it.id == ov.id) it.copy(scale = s) else it })
+                                }
+                            },
+                            valueRange = 0.55f..2.2f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color(0xFF25D366),
+                                activeTrackColor = Color(0xFF25D366)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            editingTextId = ov.id
+                            textDraft = ov.text
+                            activeColor = Color(ov.colorArgb)
+                            textBgEnabled = ov.hasBackground
+                            textScale = ov.scale
+                            showTextDialog = true
+                        }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Edit text", tint = Color.White)
+                        }
+                        IconButton(onClick = {
+                            updateActiveDraft { d ->
+                                d.copy(textOverlays = d.textOverlays.filterNot { it.id == ov.id })
+                            }
+                            selectedTextOverlayId = null
+                        }) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove text", tint = Color(0xFFFF453A))
+                        }
+                    }
+                }
+
+                // Main Editor Canvas
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = previewBitmap
+                    if (loadingBitmap || bmp == null) {
+                        CircularProgressIndicator(color = Color.White)
+                    } else {
+                        val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                        val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                        val bmpRatio = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
+                        val dispW: Float
+                        val dispH: Float
+                        if (maxW / maxH > bmpRatio) {
+                            dispH = maxH
+                            dispW = dispH * bmpRatio
+                        } else {
+                            dispW = maxW
+                            dispH = dispW / bmpRatio
+                        }
+                        val dispWDp = with(density) { dispW.toDp() }
+                        val dispHDp = with(density) { dispH.toDp() }
+                        val d = activeDraft
+
+                        Box(
+                            modifier = Modifier
+                                .size(dispWDp, dispHDp)
+                                .clip(RoundedCornerShape(10.dp))
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Edited photo preview",
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            // Strokes Canvas (always visible when not cropping)
+                            if (activeTool != EditorTool.CROP_ROTATE && d != null) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (activeTool == EditorTool.DRAW) {
+                                                Modifier.pointerInput(activeColor, brushWidthFrac, activeIndex) {
+                                                    detectDragGestures(
+                                                        onDragStart = { start ->
+                                                            val norm = Offset(
+                                                                (start.x / dispW).coerceIn(0f, 1f),
+                                                                (start.y / dispH).coerceIn(0f, 1f)
+                                                            )
+                                                            liveStrokePoints = listOf(norm)
+                                                        },
+                                                        onDrag = { change, _ ->
+                                                            change.consume()
+                                                            val norm = Offset(
+                                                                (change.position.x / dispW).coerceIn(0f, 1f),
+                                                                (change.position.y / dispH).coerceIn(0f, 1f)
+                                                            )
+                                                            liveStrokePoints = liveStrokePoints + norm
+                                                        },
+                                                        onDragEnd = {
+                                                            if (liveStrokePoints.size >= 2) {
+                                                                val newStroke = EditorStroke(
+                                                                    points = liveStrokePoints,
+                                                                    colorArgb = activeColor.toArgb(),
+                                                                    widthFraction = brushWidthFrac
+                                                                )
+                                                                updateActiveDraft { cur ->
+                                                                    cur.copy(strokes = cur.strokes + newStroke)
+                                                                }
+                                                            }
+                                                            liveStrokePoints = emptyList()
+                                                        },
+                                                        onDragCancel = { liveStrokePoints = emptyList() }
+                                                    )
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    val minS = min(size.width, size.height)
+                                    fun drawStroke(pts: List<Offset>, color: Color, widthF: Float) {
+                                        if (pts.size < 2) return
+                                        val path = Path().apply {
+                                            moveTo(pts.first().x * size.width, pts.first().y * size.height)
+                                            for (i in 1 until pts.size) {
+                                                val prev = pts[i - 1]
+                                                val curr = pts[i]
+                                                val mx = (prev.x + curr.x) * 0.5f * size.width
+                                                val my = (prev.y + curr.y) * 0.5f * size.height
+                                                quadraticTo(prev.x * size.width, prev.y * size.height, mx, my)
+                                            }
+                                            lineTo(pts.last().x * size.width, pts.last().y * size.height)
+                                        }
+                                        drawPath(
+                                            path = path,
+                                            color = color,
+                                            style = Stroke(
+                                                width = (widthF * minS).coerceAtLeast(3f),
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round
+                                            )
+                                        )
+                                    }
+                                    d.strokes.forEach { s ->
+                                        drawStroke(s.points, Color(s.colorArgb), s.widthFraction)
+                                    }
+                                    if (liveStrokePoints.size >= 2) {
+                                        drawStroke(liveStrokePoints, activeColor, brushWidthFrac)
+                                    }
+                                }
+                            }
+
+                            // Draggable Text Overlays
+                            if (activeTool != EditorTool.CROP_ROTATE && d != null) {
+                                d.textOverlays.forEach { ov ->
+                                    val isSel = ov.id == selectedTextOverlayId
+                                    val isDarkText = ov.colorArgb == android.graphics.Color.BLACK
+                                    val baseSp = (min(dispWDp.value, dispHDp.value) * 0.068f * ov.scale).coerceIn(14f, 44f)
+                                    Box(
+                                        modifier = Modifier
+                                            .offset {
+                                                IntOffset(
+                                                    (ov.xFraction * dispW).roundToInt() - (dispW * 0.35f).roundToInt(),
+                                                    (ov.yFraction * dispH).roundToInt() - 36
+                                                )
+                                            }
+                                            .width(with(density) { (dispW * 0.7f).toDp() })
+                                            .pointerInput(ov.id, activeTool) {
+                                                if (activeTool != EditorTool.DRAW) {
+                                                    detectDragGestures(
+                                                        onDragStart = { selectedTextOverlayId = ov.id },
+                                                        onDrag = { change, drag ->
+                                                            change.consume()
+                                                            updateActiveDraft { cur ->
+                                                                cur.copy(
+                                                                    textOverlays = cur.textOverlays.map {
+                                                                        if (it.id == ov.id) {
+                                                                            it.copy(
+                                                                                xFraction = (it.xFraction + drag.x / dispW).coerceIn(0.08f, 0.92f),
+                                                                                yFraction = (it.yFraction + drag.y / dispH).coerceIn(0.08f, 0.92f)
+                                                                            )
+                                                                        } else it
+                                                                    }
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            .clickable {
+                                                selectedTextOverlayId = ov.id
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .then(
+                                                    if (ov.hasBackground) {
+                                                        Modifier
+                                                            .background(
+                                                                if (isDarkText) Color.White.copy(alpha = 0.9f)
+                                                                else Color(0xCC12161A),
+                                                                RoundedCornerShape(8.dp)
+                                                            )
+                                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    } else Modifier
+                                                )
+                                                .then(
+                                                    if (isSel) Modifier.border(1.dp, Color(0xFF25D366), RoundedCornerShape(8.dp))
+                                                    else Modifier
+                                                )
+                                        ) {
+                                            Text(
+                                                text = ov.text,
+                                                color = Color(ov.colorArgb),
+                                                fontSize = baseSp.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Interactive Crop Rectangle Overlay
+                            if (activeTool == EditorTool.CROP_ROTATE && d != null) {
+                                CropOverlayHandles(
+                                    cropLeft = d.cropLeft,
+                                    cropTop = d.cropTop,
+                                    cropRight = d.cropRight,
+                                    cropBottom = d.cropBottom,
+                                    widthPx = dispW,
+                                    heightPx = dispH,
+                                    onUpdate = { l, t, r, b ->
+                                        updateActiveDraft { it.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Multi-Image Thumbnail Strip (for 2..5 photos or when adding more)
+                if (drafts.size > 1 || (onAddMoreClick != null && drafts.size < 5)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        drafts.forEachIndexed { idx, item ->
+                            val isSelected = idx == activeIndex
+                            val thumbBmp = bitmapCache[item.id]
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) Color(0xFF25D366) else Color.White.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        activeIndex = idx
+                                        selectedTextOverlayId = null
+                                    }
+                            ) {
+                                if (thumbBmp != null && !thumbBmp.isRecycled) {
+                                    Image(
+                                        bitmap = thumbBmp.asImageBitmap(),
+                                        contentDescription = "Selected photo ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(Modifier.fillMaxSize().background(Color(0xFF1F272B)))
+                                }
+                                if (drafts.size > 1) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .clickable {
+                                                drafts.removeAt(idx)
+                                                if (activeIndex >= drafts.size) {
+                                                    activeIndex = (drafts.size - 1).coerceAtLeast(0)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Remove photo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (onAddMoreClick != null && drafts.size < 5) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1A2226))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onAddMoreClick)
+                                    .testTag("media_editor_add_more_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "Add more photos", tint = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                // Bottom WhatsApp-style Caption Pill
+                Surface(
+                    color = Color(0xFF1A2226),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddPhotoAlternate,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            val captionText = activeDraft?.caption.orEmpty()
+                            if (captionText.isEmpty()) {
+                                Text(
+                                    text = "Add a caption...",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                            BasicTextField(
+                                value = captionText,
+                                onValueChange = { next ->
+                                    updateActiveDraft { it.copy(caption = next.take(1500)) }
+                                },
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 16.sp
+                                ),
+                                maxLines = 3,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("media_editor_caption_input")
+                            )
+                        }
+                    }
+                }
+
+                // Bottom Recipient Chip + Circular Send Button (matches WhatsApp preview layout)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Surface(
+                        color = Color(0xFF1A2226),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = if (drafts.size > 1) "$recipientLabel • ${activeIndex + 1}/${drafts.size}" else recipientLabel,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = Color(0xFF25D366),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isExporting && drafts.isNotEmpty()) {
+                                isExporting = true
+                                scope.launch {
+                                    val outputs = withContext(Dispatchers.IO) {
+                                        drafts.mapNotNull { d ->
+                                            val src = bitmapCache[d.id] ?: decodeUriToEditorBitmap(context, d.uri)
+                                            src?.let {
+                                                val rendered = renderFinalEditedBitmap(it, d)
+                                                val b64 = bitmapToOptimizedJpegBase64(rendered)
+                                                EditedMediaOutput(base64Jpeg = b64, caption = d.caption.trim())
+                                            }
+                                        }
+                                    }
+                                    isExporting = false
+                                    if (outputs.isNotEmpty()) {
+                                        onSend(outputs)
+                                    }
+                                }
+                            }
+                            .testTag("media_editor_send_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isExporting) {
+                                CircularProgressIndicator(
+                                    color = Color.Black,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send photos",
+                                    tint = Color.Black
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Add / Edit Text Overlay Dialog
+    if (showTextDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showTextDialog = false
+                if (activeTool == EditorTool.TEXT) activeTool = EditorTool.NONE
+            },
+            containerColor = Color(0xFF1F272B),
+            title = { Text(if (editingTextId == null) "Add text" else "Edit text", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = textDraft,
+                        onValueChange = { textDraft = it.take(120) },
+                        placeholder = { Text("Type text...", color = Color.White.copy(alpha = 0.5f)) },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        EDITOR_PALETTE.forEach { swatch ->
+                            ColorSwatchDot(
+                                color = swatch,
+                                selected = activeColor == swatch,
+                                onClick = { activeColor = swatch }
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TextButton(onClick = { textBgEnabled = !textBgEnabled }) {
+                            Text(if (textBgEnabled) "Background: ON" else "Background: OFF", color = Color(0xFF25D366))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = textDraft.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val existingId = editingTextId
+                            if (existingId != null) {
+                                updateActiveDraft { d ->
+                                    d.copy(
+                                        textOverlays = d.textOverlays.map {
+                                            if (it.id == existingId) it.copy(
+                                                text = trimmed,
+                                                colorArgb = activeColor.toArgb(),
+                                                hasBackground = textBgEnabled,
+                                                scale = textScale
+                                            ) else it
+                                        }
+                                    )
+                                }
+                                selectedTextOverlayId = existingId
+                            } else {
+                                val newOv = EditorTextOverlay(
+                                    text = trimmed,
+                                    colorArgb = activeColor.toArgb(),
+                                    hasBackground = textBgEnabled,
+                                    scale = textScale
+                                )
+                                updateActiveDraft { d -> d.copy(textOverlays = d.textOverlays + newOv) }
+                                selectedTextOverlayId = newOv.id
+                            }
+                        }
+                        showTextDialog = false
+                        activeTool = EditorTool.NONE
+                    }
+                ) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showTextDialog = false
+                    activeTool = EditorTool.NONE
+                }) { Text("Cancel", color = Color.White.copy(alpha = 0.8f)) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CropOverlayHandles(
+    cropLeft: Float,
+    cropTop: Float,
+    cropRight: Float,
+    cropBottom: Float,
+    widthPx: Float,
+    heightPx: Float,
+    onUpdate: (Float, Float, Float, Float) -> Unit
+) {
+    val handleSize = 26f
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val l = cropLeft * size.width
+        val t = cropTop * size.height
+        val r = cropRight * size.width
+        val b = cropBottom * size.height
+        val dim = Color.Black.copy(alpha = 0.56f)
+        // Dim outer regions
+        drawRect(dim, Offset.Zero, Size(size.width, t))
+        drawRect(dim, Offset(0f, b), Size(size.width, size.height - b))
+        drawRect(dim, Offset(0f, t), Size(l, b - t))
+        drawRect(dim, Offset(r, t), Size(size.width - r, b - t))
+        // Border & Rule-of-thirds grid
+        drawRect(Color.White, Offset(l, t), Size(r - l, b - t), style = Stroke(width = 3f))
+        val cw = (r - l) / 3f
+        val ch = (b - t) / 3f
+        for (i in 1..2) {
+            drawLine(Color.White.copy(alpha = 0.45f), Offset(l + cw * i, t), Offset(l + cw * i, b), strokeWidth = 1.5f)
+            drawLine(Color.White.copy(alpha = 0.45f), Offset(l, t + ch * i), Offset(r, t + ch * i), strokeWidth = 1.5f)
+        }
+        // Corner L-brackets
+        val br = 26f
+        val strokeW = 7f
+        val c = Color(0xFF25D366)
+        drawLine(c, Offset(l, t), Offset(l + br, t), strokeW)
+        drawLine(c, Offset(l, t), Offset(l, t + br), strokeW)
+        drawLine(c, Offset(r, t), Offset(r - br, t), strokeW)
+        drawLine(c, Offset(r, t), Offset(r, t + br), strokeW)
+        drawLine(c, Offset(l, b), Offset(l + br, b), strokeW)
+        drawLine(c, Offset(l, b), Offset(l, b - br), strokeW)
+        drawLine(c, Offset(r, b), Offset(r - br, b), strokeW)
+        drawLine(c, Offset(r, b), Offset(r, b - br), strokeW)
+    }
+
+    // Invisible drag handler selecting nearest corner/edge or panning crop box
+    var dragMode by remember { mutableStateOf("none") }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(cropLeft, cropTop, cropRight, cropBottom, widthPx, heightPx) {
+                detectDragGestures(
+                    onDragStart = { p ->
+                        val nx = p.x / widthPx
+                        val ny = p.y / heightPx
+                        val nearL = kotlin.math.abs(nx - cropLeft) < 0.14f
+                        val nearR = kotlin.math.abs(nx - cropRight) < 0.14f
+                        val nearT = kotlin.math.abs(ny - cropTop) < 0.14f
+                        val nearB = kotlin.math.abs(ny - cropBottom) < 0.14f
+                        dragMode = when {
+                            nearL && nearT -> "lt"
+                            nearR && nearT -> "rt"
+                            nearL && nearB -> "lb"
+                            nearR && nearB -> "rb"
+                            nearL -> "l"
+                            nearR -> "r"
+                            nearT -> "t"
+                            nearB -> "b"
+                            nx in cropLeft..cropRight && ny in cropTop..cropBottom -> "move"
+                            else -> "none"
+                        }
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        val dx = drag.x / widthPx
+                        val dy = drag.y / heightPx
+                        val minSpan = 0.16f
+                        when (dragMode) {
+                            "lt" -> onUpdate(
+                                (cropLeft + dx).coerceIn(0f, cropRight - minSpan),
+                                (cropTop + dy).coerceIn(0f, cropBottom - minSpan),
+                                cropRight, cropBottom
+                            )
+                            "rt" -> onUpdate(
+                                cropLeft,
+                                (cropTop + dy).coerceIn(0f, cropBottom - minSpan),
+                                (cropRight + dx).coerceIn(cropLeft + minSpan, 1f),
+                                cropBottom
+                            )
+                            "lb" -> onUpdate(
+                                (cropLeft + dx).coerceIn(0f, cropRight - minSpan),
+                                cropTop,
+                                cropRight,
+                                (cropBottom + dy).coerceIn(cropTop + minSpan, 1f)
+                            )
+                            "rb" -> onUpdate(
+                                cropLeft, cropTop,
+                                (cropRight + dx).coerceIn(cropLeft + minSpan, 1f),
+                                (cropBottom + dy).coerceIn(cropTop + minSpan, 1f)
+                            )
+                            "l" -> onUpdate((cropLeft + dx).coerceIn(0f, cropRight - minSpan), cropTop, cropRight, cropBottom)
+                            "r" -> onUpdate(cropLeft, cropTop, (cropRight + dx).coerceIn(cropLeft + minSpan, 1f), cropBottom)
+                            "t" -> onUpdate(cropLeft, (cropTop + dy).coerceIn(0f, cropBottom - minSpan), cropRight, cropBottom)
+                            "b" -> onUpdate(cropLeft, cropTop, cropRight, (cropBottom + dy).coerceIn(cropTop + minSpan, 1f))
+                            "move" -> {
+                                val w = cropRight - cropLeft
+                                val h = cropBottom - cropTop
+                                val nl = (cropLeft + dx).coerceIn(0f, 1f - w)
+                                val nt = (cropTop + dy).coerceIn(0f, 1f - h)
+                                onUpdate(nl, nt, nl + w, nt + h)
+                            }
+                        }
+                    },
+                    onDragEnd = { dragMode = "none" }
+                )
+            }
+    )
+}
+
+@Composable
+private fun EditorCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean = false,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) Color(0xFF25D366) else Color.Black.copy(alpha = 0.56f),
+        shape = CircleShape,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) Color.Black else Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditorChipButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    highlight: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (highlight) Color(0xFF25D366) else Color(0xFF1F272B),
+        shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (highlight) Color.Black else Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = label,
+                color = if (highlight) Color.Black else Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColorSwatchDot(
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(color)
+            .border(
+                width = if (selected) 3.dp else 1.5.dp,
+                color = if (selected) Color(0xFF25D366) else Color.White.copy(alpha = 0.5f),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+    )
+}

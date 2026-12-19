@@ -4520,10 +4520,9 @@ begin
           if coalesce(v_peer.is_service_account, false)
              or v_peer.id = 'uchat_service_notification'
              or coalesce(v_peer.is_admin, false)
-             or coalesce(v_peer.is_affiliate, false)
              or lower(coalesce(v_peer.username_lower, '')) = 'uchat'
              or coalesce(v_peer.no_one_can_reply, false) then
-            raise exception 'You cannot send messages to this official or affiliate account';
+            raise exception 'You cannot send messages to this account right now';
           end if;
         elsif v_peer_uid = 'uchat_service_notification' or v_peer_uid = 'usr_uchat_admin' then
           raise exception 'You cannot send messages to this official or affiliate account';
@@ -7161,9 +7160,7 @@ begin
   insert into public.user_sessions (token_hash, user_id, expires_at, created_at)
   values (v_token_hash, v_user_id, v_now + interval '90 days', v_now);
 
-  v_welcome_text := E'🎉 Welcome to UChat!\nYour UChat account has been successfully created with this username @'
-    || v_username
-    || E' . You''re all set to connect and chat.\nMade with ❤️ in India 🇮🇳';
+  v_welcome_text := E'🎉 Welcome to UChat!\nYour UChat account has been successfully created. You''re all set to connect and chat.\nMade with ❤️ in India 🇮🇳';
   perform public.uchat_deliver_system_or_privileged_dm(
     'uchat_service_notification',
     v_user_id,
@@ -7224,6 +7221,60 @@ $$;
 revoke all on function public.uchat_is_blocked_email_domain(text) from public, anon, authenticated;
 grant execute on function public.uchat_is_blocked_email_domain(text) to service_role;
 
+create or replace function public.uchat_record_my_device_context(
+  p_device_id text,
+  p_device_name text default '',
+  p_ip_address text default '',
+  p_location text default ''
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $fn$
+declare
+  v_uid text := public.uchat_uid();
+  v_dev_id text := left(trim(coalesce(p_device_id, '')), 120);
+  v_dev_name text := coalesce(nullif(left(trim(coalesce(p_device_name, '')), 120), ''), 'Android Device');
+  v_ip text := left(trim(coalesce(p_ip_address, '')), 64);
+  v_loc text := left(trim(coalesce(p_location, '')), 200);
+  v_now timestamptz := now();
+begin
+  if v_uid is null or v_uid = '' then
+    raise exception 'Not authenticated.';
+  end if;
+  if v_dev_id = '' then
+    return false;
+  end if;
+
+  insert into public.user_device_logins (
+    user_id, device_id, device_name, ip_address, location, first_seen_at, last_seen_at
+  ) values (
+    v_uid, v_dev_id, v_dev_name, v_ip, v_loc, v_now, v_now
+  )
+  on conflict (user_id, device_id) do update
+    set device_name = case
+          when excluded.device_name <> '' then excluded.device_name
+          else public.user_device_logins.device_name
+        end,
+        ip_address = case
+          when excluded.ip_address <> '' and lower(excluded.ip_address) <> 'unavailable'
+            then excluded.ip_address
+          else public.user_device_logins.ip_address
+        end,
+        location = case
+          when excluded.location <> '' and lower(excluded.location) <> 'unavailable'
+            then excluded.location
+          else public.user_device_logins.location
+        end,
+        last_seen_at = v_now;
+
+  return true;
+end;
+$fn$;
+
+grant execute on function public.uchat_record_my_device_context(text, text, text, text) to anon, authenticated;
+
 create or replace function public.uchat_admin_list_members()
 returns jsonb
 language plpgsql
@@ -7244,6 +7295,11 @@ begin
         'display_name', p.display_name,
         'email', coalesce(ua.email_lower, ''),
         'email_verified', coalesce(ua.email_verified, false),
+        'device_name', coalesce(dl.device_name, ''),
+        'ip_address', coalesce(dl.ip_address, ''),
+        'location', coalesce(dl.location, ''),
+        'last_login_at', dl.last_seen_at,
+        'recent_devices', coalesce(dev_hist.devices, '[]'::jsonb),
         'about', p.about,
         'birthday', coalesce(p.birthday, ''),
         'avatar_url', p.avatar_url,
@@ -7273,7 +7329,32 @@ begin
     '[]'::jsonb
   ) into v_result
   from public.profiles p
-  left join public.user_accounts ua on ua.user_id = p.id;
+  left join public.user_accounts ua on ua.user_id = p.id
+  left join lateral (
+    select d.device_name, d.ip_address, d.location, d.last_seen_at
+    from public.user_device_logins d
+    where d.user_id = p.id
+    order by d.last_seen_at desc
+    limit 1
+  ) dl on true
+  left join lateral (
+    select jsonb_agg(
+      jsonb_build_object(
+        'device_name', sub.device_name,
+        'ip_address', sub.ip_address,
+        'location', sub.location,
+        'last_seen_at', sub.last_seen_at
+      )
+      order by sub.last_seen_at desc
+    ) as devices
+    from (
+      select d2.device_name, d2.ip_address, d2.location, d2.last_seen_at
+      from public.user_device_logins d2
+      where d2.user_id = p.id
+      order by d2.last_seen_at desc
+      limit 5
+    ) sub
+  ) dev_hist on true;
 
   return v_result;
 end;
@@ -7282,4 +7363,5 @@ $fn$;
 grant execute on function public.uchat_admin_list_members() to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
 

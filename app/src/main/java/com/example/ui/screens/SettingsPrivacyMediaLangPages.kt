@@ -1448,20 +1448,37 @@ fun HelpAndLegalSubpage(
     }
 
     if (showHelpDialog) {
-        AlertDialog(
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = { showHelpDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text(strings.helpCenter) },
-            text = {
-                Text(
-                    text = "UChat stores your conversations locally for fast offline access and syncs messages, voice & video calls, channels, and linked browsers securely. Tap any chat to react, share photos/PDFs/audio/documents, or swipe left in your chat list to trigger your custom swipe gesture.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showHelpDialog = false }) { Text(strings.done) }
-            }
-        )
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            com.example.ui.components.ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
+            HelpCenterScreen(
+                onBack = { showHelpDialog = false },
+                onOpenReportProblem = {
+                    showHelpDialog = false
+                    showReportDialog = true
+                },
+                onContactSupport = {
+                    val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                        data = Uri.parse("mailto:services.uchat@gmail.com")
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf("services.uchat@gmail.com"))
+                        putExtra(Intent.EXTRA_SUBJECT, "UChat Support")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching {
+                        context.startActivity(mailIntent)
+                    }.onFailure {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("UChat Support Email", "services.uchat@gmail.com"))
+                        viewModel.showStatus("No email app found. Copied services.uchat@gmail.com")
+                    }
+                }
+            )
+        }
     }
 
     if (showReportDialog) {

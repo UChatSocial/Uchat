@@ -113,6 +113,9 @@ class UChatViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _deletedForMeIds = MutableStateFlow(localCache?.getDeletedForMeIds(currentUserId).orEmpty())
+    val deletedForMeIds: StateFlow<Set<String>> = _deletedForMeIds.asStateFlow()
+
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
@@ -1676,6 +1679,18 @@ class UChatViewModel(
             chatRepo.softDeleteMessage(conversationId, messageId)
                 .onFailure { showStatus(it.message ?: "Could not delete message") }
         }
+    }
+
+    fun deleteMessageForMe(messageId: String) {
+        val updated = localCache?.addDeletedForMeId(currentUserId, messageId)
+            ?: (_deletedForMeIds.value + messageId)
+        _deletedForMeIds.value = updated
+    }
+
+    fun undoDeleteMessageForMe(messageId: String) {
+        val updated = localCache?.removeDeletedForMeId(currentUserId, messageId)
+            ?: (_deletedForMeIds.value - messageId)
+        _deletedForMeIds.value = updated
     }
 
     fun reactToMessage(conversationId: String, message: ChatMessage, emoji: String) {

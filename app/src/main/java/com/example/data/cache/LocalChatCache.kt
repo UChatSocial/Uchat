@@ -547,4 +547,33 @@ class LocalChatCache(private val appContext: Context) {
         createdAt = if (o.has("createdAt") && !o.isNull("createdAt")) AppTimestamp(o.optLong("createdAt")) else null,
         updatedAt = if (o.has("updatedAt") && !o.isNull("updatedAt")) AppTimestamp(o.optLong("updatedAt")) else null
     )
+
+    private val deletedForMeMem = ConcurrentHashMap<String, Set<String>>()
+
+    private fun deletedForMePrefs() =
+        appContext.getSharedPreferences("uchat_deleted_for_me_v1", Context.MODE_PRIVATE)
+
+    fun getDeletedForMeIds(userId: String): Set<String> {
+        if (userId.isBlank()) return emptySet()
+        deletedForMeMem[userId]?.let { return it }
+        val loaded = deletedForMePrefs().getStringSet("ids_$userId", emptySet())?.toSet().orEmpty()
+        deletedForMeMem[userId] = loaded
+        return loaded
+    }
+
+    fun addDeletedForMeId(userId: String, messageId: String): Set<String> {
+        if (userId.isBlank() || messageId.isBlank()) return getDeletedForMeIds(userId)
+        val updated = getDeletedForMeIds(userId) + messageId
+        deletedForMeMem[userId] = updated
+        deletedForMePrefs().edit().putStringSet("ids_$userId", updated.toHashSet()).apply()
+        return updated
+    }
+
+    fun removeDeletedForMeId(userId: String, messageId: String): Set<String> {
+        if (userId.isBlank() || messageId.isBlank()) return getDeletedForMeIds(userId)
+        val updated = getDeletedForMeIds(userId) - messageId
+        deletedForMeMem[userId] = updated
+        deletedForMePrefs().edit().putStringSet("ids_$userId", updated.toHashSet()).apply()
+        return updated
+    }
 }

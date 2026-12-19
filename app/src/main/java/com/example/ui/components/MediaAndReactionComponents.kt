@@ -435,19 +435,27 @@ fun FullScreenImageViewer(
     var showReactionBar by remember { mutableStateOf(false) }
     var showCustomEmojiDialog by remember { mutableStateOf(false) }
 
+    val viewerCtx = androidx.compose.ui.platform.LocalContext.current
     val validLocalFile = remember(payload.localFile?.absolutePath) {
         payload.localFile?.takeIf { it.exists() && it.length() > 0L }
     }
-    val isUrl = remember(payload.mediaValue) {
-        payload.mediaValue != null &&
-            (payload.mediaValue.startsWith("https://") || payload.mediaValue.startsWith("http://"))
+    val rawMedia = payload.mediaValue?.trim().orEmpty()
+    val isUriOrUrl = remember(rawMedia) {
+        rawMedia.startsWith("https://", ignoreCase = true) ||
+            rawMedia.startsWith("http://", ignoreCase = true) ||
+            rawMedia.startsWith("content://", ignoreCase = true) ||
+            rawMedia.startsWith("file://", ignoreCase = true)
     }
-    val decodedBitmap = remember(payload.mediaValue, validLocalFile, isUrl) {
-        if (validLocalFile == null && !isUrl && !payload.mediaValue.isNullOrBlank()) {
-            MediaUtils.decodeBase64ToImageBitmap(payload.mediaValue)
+    val decodedBitmap = remember(rawMedia, validLocalFile, isUriOrUrl) {
+        if (validLocalFile == null && !isUriOrUrl && rawMedia.isNotBlank()) {
+            MediaUtils.decodeBase64ToImageBitmap(rawMedia)
         } else {
             null
         }
+    }
+    var imageLoadFailed by remember(rawMedia, validLocalFile) { mutableStateOf(false) }
+    var imageLoading by remember(rawMedia, validLocalFile) {
+        mutableStateOf(validLocalFile != null || isUriOrUrl)
     }
 
     Dialog(
@@ -462,11 +470,6 @@ fun FullScreenImageViewer(
         DisposableEffect(view) {
             val dialogWindow = (view.parent as? DialogWindowProvider)?.window
             val activityWindow = view.context.findActivityWindow()
-
-            @Suppress("DEPRECATION")
-            val prevActStatus = activityWindow?.statusBarColor
-            @Suppress("DEPRECATION")
-            val prevActNav = activityWindow?.navigationBarColor
             val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
             val prevLightStatus = actController?.isAppearanceLightStatusBars
             val prevLightNav = actController?.isAppearanceLightNavigationBars
@@ -474,31 +477,26 @@ fun FullScreenImageViewer(
             listOfNotNull(dialogWindow, activityWindow).forEach { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)
                 @Suppress("DEPRECATION")
-                w.statusBarColor = android.graphics.Color.BLACK
+                w.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
-                w.navigationBarColor = android.graphics.Color.BLACK
+                w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    w.isStatusBarContrastEnforced = false
+                    w.isNavigationBarContrastEnforced = false
+                }
                 val ctrl = WindowCompat.getInsetsController(w, w.decorView)
                 ctrl.isAppearanceLightStatusBars = false
                 ctrl.isAppearanceLightNavigationBars = false
             }
-            dialogWindow?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
 
             onDispose {
-                if (activityWindow != null) {
-                    @Suppress("DEPRECATION")
-                    if (prevActStatus != null) activityWindow.statusBarColor = prevActStatus
-                    @Suppress("DEPRECATION")
-                    if (prevActNav != null) activityWindow.navigationBarColor = prevActNav
-                }
                 if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
                 if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
             }
         }
 
         val safeTopDp = rememberSafeStatusBarTopDp()
-        val rawSafeBottomDp = rememberSafeNavigationBarBottomDp()
-        // Guarantee generous bottom clearance even on OEM devices that under-report gesture wire / 3-button nav bars
-        val safeBottomDp = maxOf(rawSafeBottomDp, 28.dp)
+        val safeBottomDp = rememberSafeNavigationBarBottomDp()
 
         Box(
             modifier = Modifier
@@ -506,14 +504,11 @@ fun FullScreenImageViewer(
                 .background(Color.Black)
                 .testTag("fullscreen_image_viewer")
         ) {
-            // Zoomable & pannable photo canvas strictly clipped inside status & navigation bar insets
-            // so zoomed photos NEVER bleed behind a transparent/blurred status bar
+            // Zoomable & pannable photo canvas spanning cleanly edge-to-edge on pure black
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = safeTopDp, bottom = safeBottomDp)
-                    .clipToBounds()
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = {
@@ -560,23 +555,55 @@ fun FullScreenImageViewer(
                     )
                 when {
                     validLocalFile != null -> {
+                        val req = remember(viewerCtx, validLocalFile.absolutePath) {
+                            coil.request.ImageRequest.Builder(viewerCtx)
+                                .data(validLocalFile)
+                                .allowHardware(false)
+                                .crossfade(false)
+                                .build()
+                        }
                         AsyncImage(
-                            model = validLocalFile,
+                            model = req,
                             contentDescription = payload.caption.ifBlank { "Full screen photo" },
                             contentScale = ContentScale.Fit,
+                            onLoading = { imageLoading = true; imageLoadFailed = false },
+                            onSuccess = { imageLoading = false; imageLoadFailed = false },
+                            onError = { imageLoading = false; imageLoadFailed = true },
                             modifier = imgModifier
                         )
                     }
-                    isUrl && !payload.mediaValue.isNullOrBlank() -> {
-                        val viewerCtx = androidx.compose.ui.platform.LocalContext.current
+                    isUriOrUrl -> {
+                        val isGif = rawMedia.contains(".gif", ignoreCase = true)
                         val gifLoader = remember(viewerCtx) { UChatGifImageLoader.get(viewerCtx) }
-                        AsyncImage(
-                            model = payload.mediaValue,
-                            imageLoader = gifLoader,
-                            contentDescription = payload.caption.ifBlank { "Full screen media" },
-                            contentScale = ContentScale.Fit,
-                            modifier = imgModifier
-                        )
+                        val req = remember(viewerCtx, rawMedia) {
+                            coil.request.ImageRequest.Builder(viewerCtx)
+                                .data(rawMedia)
+                                .allowHardware(false)
+                                .crossfade(false)
+                                .build()
+                        }
+                        if (isGif) {
+                            AsyncImage(
+                                model = req,
+                                imageLoader = gifLoader,
+                                contentDescription = payload.caption.ifBlank { "Full screen media" },
+                                contentScale = ContentScale.Fit,
+                                onLoading = { imageLoading = true; imageLoadFailed = false },
+                                onSuccess = { imageLoading = false; imageLoadFailed = false },
+                                onError = { imageLoading = false; imageLoadFailed = true },
+                                modifier = imgModifier
+                            )
+                        } else {
+                            AsyncImage(
+                                model = req,
+                                contentDescription = payload.caption.ifBlank { "Full screen media" },
+                                contentScale = ContentScale.Fit,
+                                onLoading = { imageLoading = true; imageLoadFailed = false },
+                                onSuccess = { imageLoading = false; imageLoadFailed = false },
+                                onError = { imageLoading = false; imageLoadFailed = true },
+                                modifier = imgModifier
+                            )
+                        }
                     }
                     decodedBitmap != null -> {
                         Image(
@@ -586,28 +613,31 @@ fun FullScreenImageViewer(
                             modifier = imgModifier
                         )
                     }
+                    else -> {
+                        Text(
+                            text = "Unable to display image",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+
+                if (imageLoading && !imageLoadFailed) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(32.dp)
+                    )
+                } else if (imageLoadFailed && decodedBitmap == null) {
+                    Text(
+                        text = "Could not load image",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
                 }
             }
 
-            // Guaranteed solid pure black status bar backing (always opaque even on OEM ROMs)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(safeTopDp)
-                    .background(Color.Black)
-            )
-
-            // Guaranteed solid pure black navigation bar backing
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(safeBottomDp)
-                    .background(Color.Black)
-            )
-
-            // Top Chrome Bar (solid black status bar top, clean dark gradient below)
+            // Top Chrome Bar (clean dark gradient over edge-to-edge black background)
             AnimatedVisibility(
                 visible = showChrome,
                 enter = fadeIn(),
@@ -716,7 +746,7 @@ fun FullScreenImageViewer(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 20.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = safeBottomDp + 18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                     if (payload.caption.isNotBlank()) {

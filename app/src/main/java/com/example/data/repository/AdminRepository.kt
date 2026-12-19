@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.model.AdminDashboardStats
+import com.example.data.model.AdminDeviceLoginRecord
 import com.example.data.model.AdminMemberRecord
 import com.example.data.model.AdminReportRecord
 import com.example.data.model.AdminTesterAccount
@@ -125,6 +126,30 @@ class AdminRepository(
             val list = List(arr.length()) { idx ->
                 val obj = arr.getJSONObject(idx)
                 val uid = obj.optString("id", "")
+                val devicesArr = obj.optJSONArray("recent_devices")
+                val recentDevices = if (devicesArr != null) {
+                    buildList {
+                        for (dIdx in 0 until devicesArr.length()) {
+                            val dObj = devicesArr.optJSONObject(dIdx) ?: continue
+                            add(
+                                AdminDeviceLoginRecord(
+                                    deviceName = optNullableString(dObj, "device_name").orEmpty().trim(),
+                                    ipAddress = optNullableString(dObj, "ip_address").orEmpty().trim()
+                                        .takeUnless { it.equals("Unavailable", ignoreCase = true) }.orEmpty(),
+                                    location = optNullableString(dObj, "location").orEmpty().trim()
+                                        .takeUnless { it.equals("Unavailable", ignoreCase = true) }.orEmpty(),
+                                    lastSeenAt = AppTimestamp.parseIso(optNullableString(dObj, "last_seen_at"))
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val cleanIp = optNullableString(obj, "ip_address").orEmpty().trim()
+                    .takeUnless { it.equals("Unavailable", ignoreCase = true) }.orEmpty()
+                val cleanLocation = optNullableString(obj, "location").orEmpty().trim()
+                    .takeUnless { it.equals("Unavailable", ignoreCase = true) }.orEmpty()
                 AdminMemberRecord(
                     userId = uid,
                     username = obj.optString("username", ""),
@@ -132,6 +157,13 @@ class AdminRepository(
                     displayName = obj.optString("display_name", ""),
                     email = optNullableString(obj, "email").orEmpty().trim(),
                     emailVerified = obj.optBoolean("email_verified", false),
+                    deviceName = optNullableString(obj, "device_name").orEmpty().trim(),
+                    ipAddress = cleanIp,
+                    location = cleanLocation,
+                    lastLoginAt = AppTimestamp.parseIso(optNullableString(obj, "last_login_at")),
+                    recentDevices = recentDevices,
+                    hasServerEmailField = obj.has("email"),
+                    hasServerDeviceFields = obj.has("ip_address") && obj.has("device_name") && obj.has("location"),
                     about = obj.optString("about", ""),
                     birthday = optNullableString(obj, "birthday").orEmpty(),
                     avatarUrl = optNullableString(obj, "avatar_url"),

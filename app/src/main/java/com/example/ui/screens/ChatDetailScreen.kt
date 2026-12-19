@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -158,6 +159,7 @@ import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.KlipyAnimatedImage
+import com.example.ui.components.MediaEditorOverlay
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.RichTextFormattingToolbar
@@ -220,6 +222,7 @@ fun ChatDetailScreen(
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val disappearingTimers by viewModel.disappearingTimersState.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val deletedForMeIds by viewModel.deletedForMeIds.collectAsStateWithLifecycle()
 
     val myProfile = (myProfileState as? UiState.Success)?.data
     val allProfiles = (profilesState as? UiState.Success)?.data ?: emptyList()
@@ -286,6 +289,16 @@ fun ChatDetailScreen(
     var pendingSaveMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var fullScreenImageMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var customEmojiTargetMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
+    var pendingEditorUris by remember(conversation.id) { mutableStateOf<List<Uri>>(emptyList()) }
+    var deleteDialogMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var undoDeleteTargetId by remember(conversation.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(undoDeleteTargetId) {
+        if (undoDeleteTargetId != null) {
+            delay(3000L)
+            undoDeleteTargetId = null
+        }
+    }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -317,10 +330,10 @@ fun ChatDetailScreen(
         }
     }
 
-    // Mark messages delivered & read whenever snapshot updates (filtering out any deleted messages completely)
-    val messagesList = remember(messagesState) {
+    // Mark messages delivered & read whenever snapshot updates (filtering out deleted & Delete-for-Me messages)
+    val messagesList = remember(messagesState, deletedForMeIds) {
         ((messagesState as? UiState.Success)?.data ?: emptyList())
-            .filter { !it.deleted && it.text != "This message was deleted" }
+            .filter { !it.deleted && it.text != "This message was deleted" && it.id !in deletedForMeIds }
     }
     LaunchedEffect(messagesList.size, conversation.id) {
         if (messagesList.isNotEmpty()) {
@@ -401,20 +414,20 @@ fun ChatDetailScreen(
         }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(5)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val mime = AttachmentPolicy.resolveUriMimeType(context, uri, null)
-                if (AttachmentPolicy.isBlockedVideoType(mimeType = mime)) {
-                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
-                    return@launch
+                val allowed = uris.filter { uri ->
+                    val mime = AttachmentPolicy.resolveUriMimeType(context, uri, null)
+                    !AttachmentPolicy.isBlockedVideoType(mimeType = mime)
                 }
-                val base64 = MediaUtils.readFullQualityImageAsBase64(context, uri)
-                if (base64 != null) {
-                    viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
-                    replyTarget = null
-                } else {
-                    viewModel.showStatus("Photo exceeds the 8 MB upload limit or could not be read.")
+                if (allowed.size < uris.size) {
+                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                }
+                if (allowed.isNotEmpty()) {
+                    pendingEditorUris = (pendingEditorUris + allowed).distinct().take(5)
                 }
             }
         }
@@ -423,10 +436,23 @@ fun ChatDetailScreen(
     val cameraPreviewLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
         if (bmp != null) {
             scope.launch {
-                val base64 = MediaUtils.bitmapToFullQualityBase64(bmp)
-                if (base64 != null) {
-                    viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
-                    replyTarget = null
+                val tmpUri = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val tmp = File(context.cacheDir, "uchat_cam_${System.currentTimeMillis()}.jpg")
+                        tmp.outputStream().use { out ->
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, out)
+                        }
+                        Uri.fromFile(tmp)
+                    }.getOrNull()
+                }
+                if (tmpUri != null) {
+                    pendingEditorUris = listOf(tmpUri)
+                } else {
+                    val base64 = MediaUtils.bitmapToFullQualityBase64(bmp)
+                    if (base64 != null) {
+                        viewModel.sendMessage(conversation, messageType = "image", text = "", mediaBase64 = base64, replyTo = replyTarget)
+                        replyTarget = null
+                    }
                 }
             }
         }
@@ -1205,28 +1231,37 @@ fun ChatDetailScreen(
                                 onValueChange = { composerText = it }
                             )
                         }
+                        val isDark = LocalUChatColors.current.isDarkTheme
+                        val pillContainer = if (isDark) {
+                            Color(0xFF1F2329).copy(alpha = 0.94f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else if (isDark) {
+                            Color.White.copy(alpha = 0.12f)
                         } else {
                             LocalUChatColors.current.divider
                         }
+                        val composerIconTint = if (isDark) Color(0xFF9EA6B2) else MaterialTheme.colorScheme.onSurfaceVariant
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = pillContainer,
                                 shape = RoundedCornerShape(28.dp),
-                                shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 1.5.dp else 0.dp,
+                                shadowElevation = if (!isDark) 1.5.dp else 0.dp,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .border(1.dp, pillBorderColor, RoundedCornerShape(28.dp))
+                                    .border(0.8.dp, pillBorderColor, RoundedCornerShape(28.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
                                 ) {
                                     IconButton(
                                         onClick = {
@@ -1245,7 +1280,8 @@ fun ChatDetailScreen(
                                         Icon(
                                             imageVector = if (showStickerTray) Icons.Filled.Keyboard else Icons.Outlined.StickyNote2,
                                             contentDescription = if (showStickerTray) "Switch to keyboard" else "Stickers and animated emojis",
-                                            tint = if (showStickerTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = if (showStickerTray) MaterialTheme.colorScheme.primary else composerIconTint,
+                                            modifier = Modifier.size(23.dp)
                                         )
                                     }
                                     OutlinedTextField(
@@ -1265,11 +1301,12 @@ fun ChatDetailScreen(
                                         },
                                         placeholder = {
                                             Text(
-                                                text = if (isSelfChat) "Write a note to yourself..." else "Message",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = if (isSelfChat) "Write a note..." else "Message",
+                                                color = composerIconTint,
+                                                fontSize = 16.sp
                                             )
                                         },
-                                        maxLines = 4,
+                                        maxLines = 5,
                                         colors = OutlinedTextFieldDefaults.colors(
                                             focusedBorderColor = Color.Transparent,
                                             unfocusedBorderColor = Color.Transparent,
@@ -1296,18 +1333,14 @@ fun ChatDetailScreen(
                                         },
                                         modifier = Modifier.testTag("composer_attach_button")
                                     ) {
-                                        Icon(Icons.Filled.AttachFile, contentDescription = "Attach media", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            showStickerTray = false
-                                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                                            if (granted) cameraPreviewLauncher.launch(null)
-                                            else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                        },
-                                        modifier = Modifier.testTag("composer_camera_button")
-                                    ) {
-                                        Icon(Icons.Filled.CameraAlt, contentDescription = "Camera capture", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(
+                                            imageVector = Icons.Filled.AttachFile,
+                                            contentDescription = "Attach media",
+                                            tint = composerIconTint,
+                                            modifier = Modifier
+                                                .size(23.dp)
+                                                .graphicsLayer { rotationZ = 42f }
+                                        )
                                     }
                                 }
                             }
@@ -1338,7 +1371,8 @@ fun ChatDetailScreen(
                                         Icon(
                                             Icons.AutoMirrored.Filled.Send,
                                             contentDescription = "Send message",
-                                            tint = MaterialTheme.colorScheme.onPrimary
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
@@ -1366,7 +1400,8 @@ fun ChatDetailScreen(
                                         Icon(
                                             Icons.Filled.Mic,
                                             contentDescription = "Record voice message",
-                                            tint = MaterialTheme.colorScheme.onPrimary
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(23.dp)
                                         )
                                     }
                                 }
@@ -1465,6 +1500,58 @@ fun ChatDetailScreen(
                 viewModel = viewModel,
                 onDismiss = { showProfilePopup = false }
             )
+        }
+
+        // Floating 3-second Undo bar after "Delete for me"
+        val pendingUndoId = undoDeleteTargetId
+        AnimatedVisibility(
+            visible = pendingUndoId != null,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeNavAndImePadding()
+                .padding(horizontal = 16.dp, vertical = 78.dp)
+                .zIndex(20f)
+        ) {
+            Surface(
+                color = Color(0xFF1F242B),
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+                    .testTag("undo_delete_for_me_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Message deleted for you",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium
+                    )
+                    TextButton(
+                        onClick = {
+                            if (pendingUndoId != null) {
+                                viewModel.undoDeleteMessageForMe(pendingUndoId)
+                            }
+                            undoDeleteTargetId = null
+                        },
+                        modifier = Modifier.testTag("undo_delete_for_me_button")
+                    ) {
+                        Text(
+                            text = "UNDO",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1713,9 +1800,9 @@ fun ChatDetailScreen(
                         selectedMessage = null
                     }
                 }
-                if (isMine && !msg.deleted) {
+                if (!msg.deleted) {
                     MessageActionOption(Icons.Filled.DeleteOutline, "Delete message", MaterialTheme.colorScheme.error) {
-                        viewModel.deleteMessage(conversation.id, msg.id)
+                        deleteDialogMessage = msg
                         selectedMessage = null
                     }
                 }
@@ -2131,6 +2218,109 @@ fun ChatDetailScreen(
                 onDismiss = { fullScreenImageMessageId = null }
             )
         }
+    }
+
+    // Delete message confirmation dialog (Sender: Cancel / Delete for me / Delete for everyone; Receiver: Cancel / Delete for me)
+    deleteDialogMessage?.let { msgToDelete ->
+        val isMineDelete = msgToDelete.senderId == myUid
+        AlertDialog(
+            onDismissRequest = { deleteDialogMessage = null },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = {
+                Text(
+                    text = if (isMineDelete) "Delete message?" else "Delete for me?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isMineDelete) {
+                            "Choose whether to remove this message only on this device, or permanently delete it for everyone from UChat servers."
+                        } else {
+                            "This message will be cleared from this device only. Other participants will still see it."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (isMineDelete) {
+                        Button(
+                            onClick = {
+                                viewModel.deleteMessage(conversation.id, msgToDelete.id)
+                                deleteDialogMessage = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("delete_for_everyone_button")
+                        ) {
+                            Text("Delete for everyone", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.deleteMessageForMe(msgToDelete.id)
+                            undoDeleteTargetId = msgToDelete.id
+                            deleteDialogMessage = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_for_me_button")
+                    ) {
+                        Text(
+                            text = "Delete for me",
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    TextButton(
+                        onClick = { deleteDialogMessage = null },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_cancel_button")
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    // WhatsApp-style multi-image preview & editor (up to 5 photos, no HD/Sticker/AI buttons)
+    if (pendingEditorUris.isNotEmpty()) {
+        MediaEditorOverlay(
+            initialUris = pendingEditorUris,
+            recipientLabel = if (isSelfChat) "Me (You)" else liveChatTitle,
+            onAddMoreClick = if (pendingEditorUris.size < 5) {
+                { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            } else null,
+            onSaveMessage = { msg -> viewModel.showStatus(msg) },
+            onDismiss = { pendingEditorUris = emptyList() },
+            onSend = { outputs ->
+                pendingEditorUris = emptyList()
+                val targetReply = replyTarget
+                replyTarget = null
+                outputs.forEachIndexed { idx, edited ->
+                    viewModel.sendMessage(
+                        conversation = conversation,
+                        messageType = "image",
+                        text = edited.caption,
+                        mediaBase64 = edited.base64Jpeg,
+                        replyTo = if (idx == 0) targetReply else null
+                    )
+                }
+            }
+        )
     }
 }
 

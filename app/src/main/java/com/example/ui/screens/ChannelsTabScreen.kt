@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -116,6 +117,7 @@ import androidx.compose.foundation.layout.statusBars
 import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.MediaEditorOverlay
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
@@ -398,6 +400,7 @@ fun ChannelDetailScreen(
     var deleteConfirmPost by remember(channel.id) { mutableStateOf<ChannelPost?>(null) }
     var fullScreenPostId by remember(channel.id) { mutableStateOf<String?>(null) }
     var pendingSaveImageBytes by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var pendingEditorUris by remember(channel.id) { mutableStateOf<List<Uri>>(emptyList()) }
 
     val postsList = remember(postsState) {
         ((postsState as? UiState.Success)?.data ?: emptyList())
@@ -472,11 +475,11 @@ fun ChannelDetailScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                attachedImageBase64 = MediaUtils.compressUriToBase64(context, uri, 900, 290_000)
-            }
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(5)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingEditorUris = (pendingEditorUris + uris).distinct().take(5)
         }
     }
 
@@ -1200,6 +1203,32 @@ fun ChannelDetailScreen(
             onDismiss = { showAdminPhotoSheet = false }
         )
     }
+
+    // WhatsApp-style multi-image preview & editor for Channel broadcasts (up to 5 photos, no HD/Sticker/AI)
+    if (pendingEditorUris.isNotEmpty()) {
+        MediaEditorOverlay(
+            initialUris = pendingEditorUris,
+            recipientLabel = channel.name,
+            onAddMoreClick = if (pendingEditorUris.size < 5) {
+                { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            } else null,
+            onSaveMessage = { msg -> viewModel.showStatus(msg) },
+            onDismiss = { pendingEditorUris = emptyList() },
+            onSend = { outputs ->
+                pendingEditorUris = emptyList()
+                val draftFallbackCaption = postText.text.trim()
+                if (draftFallbackCaption.isNotBlank()) {
+                    postText = TextFieldValue("")
+                }
+                outputs.forEachIndexed { idx, edited ->
+                    val finalCaption = edited.caption.ifBlank {
+                        if (idx == 0) draftFallbackCaption else ""
+                    }
+                    viewModel.publishChannelPost(channel, finalCaption, edited.base64Jpeg)
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1252,14 +1281,16 @@ private fun ChannelPostBubble(
                 .testTag("channel_post_bubble_${post.id}")
         ) {
             if (hasImage) {
-                Column(modifier = Modifier.padding(4.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     AdaptiveBubbleImage(
                         mediaValue = post.mediaBase64,
                         contentDescription = post.text.ifBlank { "Channel broadcast photo" },
-                        cornerRadius = 12.dp,
+                        cornerRadius = 0.dp,
                         onClick = onOpenImage,
                         onLongClick = onLongPress,
-                        modifier = Modifier.testTag("channel_post_image_${post.id}"),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("channel_post_image_${post.id}"),
                         overlayFooter = if (!hasCaption) {
                             {
                                 Text(
@@ -1279,7 +1310,8 @@ private fun ChannelPostBubble(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 5.dp)
+                                .background(extended.incomingBubble)
+                                .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 7.dp)
                         ) {
                             Text(
                                 text = parseRichMessageAnnotatedString(post.text),

@@ -96,7 +96,7 @@ data class UserProfile(
         isAdminAccount() || isAffiliate
 
     fun blocksRepliesFromOthers(): Boolean =
-        isServiceNotificationAccount() || isAdminAccount() || isAffiliate || noOneCanReply
+        isServiceNotificationAccount() || isAdminAccount() || noOneCanReply
 
     fun hidesPresenceAndCalls(): Boolean =
         isAdminAccount() || isAffiliate || isServiceNotificationAccount()
@@ -495,6 +495,13 @@ data class AdminReportRecord(
     val isResolved: Boolean get() = status.equals("resolved", ignoreCase = true)
 }
 
+data class AdminDeviceLoginRecord(
+    val deviceName: String = "",
+    val ipAddress: String = "",
+    val location: String = "",
+    val lastSeenAt: AppTimestamp? = null
+)
+
 data class AdminMemberRecord(
     val userId: String,
     val username: String,
@@ -502,6 +509,13 @@ data class AdminMemberRecord(
     val displayName: String,
     val email: String = "",
     val emailVerified: Boolean = false,
+    val deviceName: String = "",
+    val ipAddress: String = "",
+    val location: String = "",
+    val lastLoginAt: AppTimestamp? = null,
+    val recentDevices: List<AdminDeviceLoginRecord> = emptyList(),
+    val hasServerEmailField: Boolean = true,
+    val hasServerDeviceFields: Boolean = true,
     val about: String = "",
     val avatarUrl: String? = null,
     val birthday: String = "",

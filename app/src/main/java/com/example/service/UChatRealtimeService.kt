@@ -652,7 +652,6 @@ class UChatRealtimeService : Service() {
                 val uname = p.optString("username_lower", p.optString("username", "")).trim().removePrefix("@")
                 p.optBoolean("is_service_account", false) ||
                     p.optBoolean("is_admin", false) ||
-                    p.optBoolean("is_affiliate", false) ||
                     p.optBoolean("no_one_can_reply", false) ||
                     uname.equals("uchat", ignoreCase = true)
             } else {

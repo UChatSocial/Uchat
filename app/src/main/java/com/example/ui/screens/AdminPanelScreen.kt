@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
@@ -1372,7 +1373,7 @@ private fun AdminAllMembersPage(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search by name, @username, or email") },
+            placeholder = { Text("Search name, @username, email, IP, or device") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotBlank()) {
@@ -1443,12 +1444,25 @@ private fun AdminAllMembersPage(
             }
             is UiState.Success -> {
                 val q = searchQuery.trim().lowercase().removePrefix("@")
+                val sampleNonService = remember(membersState.data) {
+                    membersState.data.firstOrNull { !it.isServiceAccount }
+                }
+                val needsMemberDetailsSql = sampleNonService != null &&
+                    (!sampleNonService.hasServerEmailField || !sampleNonService.hasServerDeviceFields)
                 val filtered = remember(membersState.data, q, filter) {
                     membersState.data.filter { m ->
                         val matchesQuery = q.isBlank() ||
                             m.displayName.lowercase().contains(q) ||
                             m.usernameLower.contains(q) ||
-                            m.email.lowercase().contains(q)
+                            m.email.lowercase().contains(q) ||
+                            m.deviceName.lowercase().contains(q) ||
+                            m.ipAddress.lowercase().contains(q) ||
+                            m.location.lowercase().contains(q) ||
+                            m.recentDevices.any { d ->
+                                d.deviceName.lowercase().contains(q) ||
+                                    d.ipAddress.lowercase().contains(q) ||
+                                    d.location.lowercase().contains(q)
+                            }
                         val matchesFilter = when (filter) {
                             MemberFilter.ALL -> true
                             MemberFilter.AFFILIATES -> m.isAffiliate || m.isAdmin
@@ -1471,9 +1485,43 @@ private fun AdminAllMembersPage(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (needsMemberDetailsSql) {
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .testTag("admin_members_sql_warning_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Database update needed to show user emails, device model, IP address, and location. Run supabase_admin_member_details.sql in Supabase SQL Editor, then refresh.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             Text(
-                                text = "${filtered.size} account(s) • Tap any member to view full details & creation date",
+                                text = "${filtered.size} account(s) • Tap any member for full email, device, IP & location",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -1598,6 +1646,11 @@ private fun AdminMemberCard(
                     )
                     if (!member.isServiceAccount) {
                         Spacer(Modifier.height(3.dp))
+                        val emailDisplayText = when {
+                            member.email.isNotBlank() -> member.email
+                            !member.hasServerEmailField -> "Email requires SQL update"
+                            else -> "No email linked"
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1610,7 +1663,7 @@ private fun AdminMemberCard(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = member.email.ifBlank { "No email linked" },
+                                text = emailDisplayText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (member.email.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 maxLines = 1,
@@ -1623,6 +1676,34 @@ private fun AdminMemberCard(
                                     contentDescription = "Email verified",
                                     tint = Color(0xFF25D366),
                                     modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                        val deviceSummary = listOfNotNull(
+                            member.deviceName.takeIf { it.isNotBlank() },
+                            member.ipAddress.takeIf { it.isNotBlank() },
+                            member.location.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        if (deviceSummary.isNotBlank() || !member.hasServerDeviceFields) {
+                            Spacer(Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.testTag("admin_member_device_${member.userId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = if (deviceSummary.isNotBlank()) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = deviceSummary.ifBlank { "Device/IP requires SQL update" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                             }
                         }

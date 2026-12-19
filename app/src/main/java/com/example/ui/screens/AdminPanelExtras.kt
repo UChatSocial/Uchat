@@ -39,8 +39,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
@@ -298,7 +300,11 @@ fun AdminMemberDetailScreen(
                                         }
                                     }
                                     Text(
-                                        text = member.email.ifBlank { "No email linked" },
+                                        text = when {
+                                            member.email.isNotBlank() -> member.email
+                                            !member.hasServerEmailField -> "Run supabase_admin_member_details.sql to load email"
+                                            else -> "No email linked"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = if (member.email.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -371,6 +377,168 @@ fun AdminMemberDetailScreen(
                         if (member.birthday.isNotBlank()) {
                             HorizontalDivider(color = LocalUChatColors.current.divider)
                             DetailKeyValueRow(label = "Birthday", value = member.birthday)
+                        }
+                    }
+                }
+
+                // Device, IP Address & Location Card (Admin-only)
+                if (!member.isServiceAccount) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+                            .testTag("admin_member_device_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Device, IP & Location",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            if (!member.hasServerDeviceFields) {
+                                Text(
+                                    text = "Run supabase_admin_member_details.sql in Supabase SQL Editor, then refresh to load device model, IP address, and location.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            } else {
+                                DetailKeyValueRow(
+                                    label = "Device Model",
+                                    value = member.deviceName.ifBlank { "Not recorded yet" },
+                                    testTag = "admin_member_detail_device_value"
+                                )
+                                HorizontalDivider(color = LocalUChatColors.current.divider)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "IP Address",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = member.ipAddress.ifBlank { "Not recorded yet" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (member.ipAddress.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("admin_member_detail_ip_value")
+                                        )
+                                    }
+                                    if (member.ipAddress.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { clipboard.setText(AnnotatedString(member.ipAddress)) },
+                                            modifier = Modifier.testTag("admin_member_copy_ip_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy IP Address",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = LocalUChatColors.current.divider)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.LocationOn,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Location / Address",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = member.location.ifBlank { "Not recorded yet" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (member.location.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("admin_member_detail_location_value")
+                                        )
+                                    }
+                                    if (member.location.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { clipboard.setText(AnnotatedString(member.location)) },
+                                            modifier = Modifier.testTag("admin_member_copy_location_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy Location",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (member.lastLoginAt != null) {
+                                    HorizontalDivider(color = LocalUChatColors.current.divider)
+                                    DetailKeyValueRow(
+                                        label = "Last Login Recorded",
+                                        value = formatFullDateTime(member.lastLoginAt),
+                                        testTag = "admin_member_detail_last_login_value"
+                                    )
+                                }
+                                if (member.recentDevices.size > 1) {
+                                    HorizontalDivider(color = LocalUChatColors.current.divider)
+                                    Text(
+                                        text = "Recent Devices (${member.recentDevices.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    member.recentDevices.forEach { dev ->
+                                        val meta = listOfNotNull(
+                                            dev.ipAddress.takeIf { it.isNotBlank() },
+                                            dev.location.takeIf { it.isNotBlank() },
+                                            dev.lastSeenAt?.let { formatTimestampShort(it) }
+                                        ).joinToString(" • ")
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = dev.deviceName.ifBlank { "Android Device" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            if (meta.isNotBlank()) {
+                                                Text(
+                                                    text = meta,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
