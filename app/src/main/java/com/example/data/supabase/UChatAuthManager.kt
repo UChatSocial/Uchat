@@ -35,6 +35,13 @@ private val Context.uchatSessionStore by preferencesDataStore(name = "uchat_sess
 private const val AUTH_TAG = "UChatAuth"
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 private val USERNAME_REGEX = Regex("^[a-z0-9_]{3,24}$")
+private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,24}$")
+
+data class SignupOtpSendResult(
+    val email: String,
+    val cooldownSeconds: Int = 60,
+    val expiresInSeconds: Int = 600
+)
 
 data class UChatSession(
     val userId: String,
@@ -231,10 +238,121 @@ class UChatAuthManager(private val appContext: Context) {
         }
     }
 
+    fun validateEmailFormat(raw: String): String? {
+        val cleaned = raw.trim().lowercase()
+        if (cleaned.isBlank()) return "Please enter your email address."
+        if (cleaned.length > 160 || !EMAIL_REGEX.matches(cleaned)) {
+            return "Please enter a valid email address."
+        }
+        return null
+    }
+
+    suspend fun sendSignupOtp(rawEmail: String): Result<SignupOtpSendResult> = withContext(Dispatchers.IO) {
+        try {
+            if (BuildConfig.TESTER_ONLY_BUILD) {
+                return@withContext Result.failure(
+                    IllegalStateException("Sign up is disabled in the Exclusive Tester app. Please sign in with your admin-issued Test ID.")
+                )
+            }
+            SupabaseConfig.requireConfigured()
+            val email = rawEmail.trim().lowercase()
+            val emailErr = validateEmailFormat(email)
+            if (emailErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(emailErr))
+            }
+
+            val payload = JSONObject().put("email", email).toString()
+            val req = Request.Builder()
+                .url("${SupabaseConfig.baseUrl}/functions/v1/send-signup-otp")
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val serverErr = obj?.optString("error").orEmpty()
+                        .ifBlank { obj?.optString("message").orEmpty() }
+                    val friendly = when {
+                        resp.code == 404 ->
+                            "Email OTP function is not deployed yet. Deploy `send-signup-otp` in Supabase Edge Functions."
+                        serverErr.isNotBlank() -> serverErr
+                        else -> extractRpcError(text, resp.code)
+                    }
+                    return@withContext Result.failure(IllegalStateException(friendly))
+                }
+                Result.success(
+                    SignupOtpSendResult(
+                        email = obj?.optString("email", email)?.ifBlank { email } ?: email,
+                        cooldownSeconds = obj?.optInt("cooldown_seconds", 60)?.coerceAtLeast(15) ?: 60,
+                        expiresInSeconds = obj?.optInt("expires_in_seconds", 600)?.coerceAtLeast(60) ?: 600
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapNetworkError(e)))
+        }
+    }
+
+    suspend fun verifySignupOtp(
+        rawEmail: String,
+        rawCode: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            SupabaseConfig.requireConfigured()
+            val email = rawEmail.trim().lowercase()
+            val emailErr = validateEmailFormat(email)
+            if (emailErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(emailErr))
+            }
+            val code = rawCode.filter { it.isDigit() }
+            if (code.length != 6) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter the 6-digit verification code."))
+            }
+
+            val payload = JSONObject()
+                .put("p_email", email)
+                .put("p_code", code)
+                .toString()
+
+            val req = Request.Builder()
+                .url("${SupabaseConfig.baseUrl}/rest/v1/rpc/uchat_verify_signup_otp")
+                .addHeader("apikey", SupabaseConfig.anonKey)
+                .addHeader("Authorization", "Bearer ${SupabaseConfig.anonKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(extractRpcError(text, resp.code)))
+                }
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                val token = obj?.optString("verification_token", "").orEmpty().trim()
+                if (token.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Verification succeeded but no token was returned. Please try again.")
+                    )
+                }
+                Result.success(token)
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapNetworkError(e)))
+        }
+    }
+
     suspend fun signUp(
         rawUsername: String,
         rawDisplayName: String,
-        password: String
+        password: String,
+        rawEmail: String,
+        verificationToken: String
     ): Result<UChatSession> = withContext(Dispatchers.IO) {
         try {
             if (BuildConfig.TESTER_ONLY_BUILD) {
@@ -243,6 +361,15 @@ class UChatAuthManager(private val appContext: Context) {
                 )
             }
             SupabaseConfig.requireConfigured()
+            val email = rawEmail.trim().lowercase()
+            val emailErr = validateEmailFormat(email)
+            if (emailErr != null) {
+                return@withContext Result.failure(IllegalArgumentException(emailErr))
+            }
+            val cleanToken = verificationToken.trim()
+            if (cleanToken.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Please verify your email address first."))
+            }
             val username = rawUsername.trim().lowercase().removePrefix("@")
             val formatErr = validateUsernameFormat(username)
             if (formatErr != null) {
@@ -250,7 +377,7 @@ class UChatAuthManager(private val appContext: Context) {
             }
             val displayName = rawDisplayName.trim().take(60)
             if (displayName.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("Please enter your display name."))
+                return@withContext Result.failure(IllegalArgumentException("Please enter your name."))
             }
             if (password.length < 6) {
                 return@withContext Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
@@ -260,6 +387,8 @@ class UChatAuthManager(private val appContext: Context) {
                 .put("p_username", username)
                 .put("p_display_name", displayName)
                 .put("p_password", password)
+                .put("p_email", email)
+                .put("p_verification_token", cleanToken)
                 .toString()
 
             val req = Request.Builder()
