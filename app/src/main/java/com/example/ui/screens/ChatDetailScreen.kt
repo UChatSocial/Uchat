@@ -177,6 +177,8 @@ import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.formatDurationSec
 import com.example.ui.components.formatFullViewerTimestamp
 import com.example.ui.components.formatTime12Hour
+import com.example.ui.components.ExpandableLinkableText
+import com.example.ui.components.UChatBrowserController
 import com.example.ui.components.parseRichMessageAnnotatedString
 import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
 import com.example.ui.components.safeNavAndImePadding
@@ -1000,9 +1002,7 @@ fun ChatDetailScreen(
                                             if (uchatHandle != null) {
                                                 viewModel.openDirectChatByUsername(uchatHandle)
                                             } else {
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                                }
+                                                UChatBrowserController.openSmartLink(context, url)
                                             }
                                         },
                                         onOpenDocument = { file, displayName ->
@@ -1253,9 +1253,10 @@ fun ChatDetailScreen(
                             Color.Black.copy(alpha = 0.08f)
                         }
                         val composerIconTint = if (isDark) Color(0xFF9EA6B2) else Color(0xFF6B7280)
-                        val actionCircleColor = Color(0xFF2AABEE)
+                        val actionCircleColor = MaterialTheme.colorScheme.primary
+                        val actionCircleContentColor = MaterialTheme.colorScheme.onPrimary
 
-                        // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Blue Mic/Send Circle]
+                        // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Theme-Colored Mic/Send Circle]
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1385,7 +1386,7 @@ fun ChatDetailScreen(
                                                     Icon(
                                                         Icons.AutoMirrored.Filled.Send,
                                                         contentDescription = "Send message",
-                                                        tint = Color.White,
+                                                        tint = actionCircleContentColor,
                                                         modifier = Modifier.size(20.dp)
                                                     )
                                                 }
@@ -1419,7 +1420,7 @@ fun ChatDetailScreen(
                                                     Icon(
                                                         Icons.Filled.Mic,
                                                         contentDescription = "Record voice message",
-                                                        tint = Color.White,
+                                                        tint = actionCircleContentColor,
                                                         modifier = Modifier.size(22.dp)
                                                     )
                                                 }
@@ -2329,6 +2330,7 @@ fun ChatDetailScreen(
             onAddMoreClick = if (pendingEditorUris.size < 5) {
                 { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             } else null,
+            onRemoveUri = { removed -> pendingEditorUris = pendingEditorUris.filterNot { it == removed } },
             onSaveMessage = { msg -> viewModel.showStatus(msg) },
             onDismiss = { pendingEditorUris = emptyList() },
             onSend = { outputs ->
@@ -2821,10 +2823,12 @@ private fun MessageBubbleItem(
                                         }
                                     )
                                     if (message.text.isNotBlank()) {
-                                        Text(
-                                            text = parseRichMessageAnnotatedString(message.text),
+                                        ExpandableLinkableText(
+                                            rawText = message.text,
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = bubbleTextColor,
+                                            onOpenUrl = onOpenUrl,
+                                            onLongPress = onLongPress,
                                             modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 2.dp)
                                         )
                                     }
@@ -2836,10 +2840,12 @@ private fun MessageBubbleItem(
                                     )
                                     if (message.text.isNotBlank()) {
                                         Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = parseRichMessageAnnotatedString(message.text),
+                                        ExpandableLinkableText(
+                                            rawText = message.text,
                                             style = MaterialTheme.typography.bodyLarge,
-                                            color = bubbleTextColor
+                                            color = bubbleTextColor,
+                                            onOpenUrl = onOpenUrl,
+                                            onLongPress = onLongPress
                                         )
                                     }
                                 }
@@ -3082,13 +3088,12 @@ private fun MessageBubbleItem(
                                 }
                             }
                             else -> {
-                                val styledText = remember(message.text) {
-                                    parseRichMessageAnnotatedString(message.text)
-                                }
-                                Text(
-                                    text = styledText,
+                                ExpandableLinkableText(
+                                    rawText = message.text,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = bubbleTextColor
+                                    color = bubbleTextColor,
+                                    onOpenUrl = onOpenUrl,
+                                    onLongPress = onLongPress
                                 )
                                 val firstUrl = remember(message.text) { extractFirstUrl(stripRichFormatting(message.text)) }
                                 if (firstUrl != null) {

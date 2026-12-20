@@ -107,6 +107,8 @@ import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.RichTextFormattingToolbar
 import com.example.ui.components.RichTextVisualTransformation
 import com.example.ui.components.cleanupEmptyRichTagsOnDelete
+import com.example.ui.components.ExpandableLinkableText
+import com.example.ui.components.UChatBrowserController
 import com.example.ui.components.parseRichMessageAnnotatedString
 import com.example.ui.components.stripRichFormatting
 import com.example.ui.components.EmojiReactionBar
@@ -1212,6 +1214,7 @@ fun ChannelDetailScreen(
             onAddMoreClick = if (pendingEditorUris.size < 5) {
                 { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             } else null,
+            onRemoveUri = { removed -> pendingEditorUris = pendingEditorUris.filterNot { it == removed } },
             onSaveMessage = { msg -> viewModel.showStatus(msg) },
             onDismiss = { pendingEditorUris = emptyList() },
             onSend = { outputs ->
@@ -1240,6 +1243,7 @@ private fun ChannelPostBubble(
     onOpenReactions: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    val context = LocalContext.current
     val extended = LocalUChatColors.current
     val cornerRadiusDp by UChatUiPreferences.bubbleCornerDp.collectAsStateWithLifecycle()
     val hasImage = !post.mediaBase64.isNullOrBlank()
@@ -1313,10 +1317,12 @@ private fun ChannelPostBubble(
                                 .background(extended.incomingBubble)
                                 .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 7.dp)
                         ) {
-                            Text(
-                                text = parseRichMessageAnnotatedString(post.text),
+                            ExpandableLinkableText(
+                                rawText = post.text,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = extended.onIncomingBubble
+                                color = extended.onIncomingBubble,
+                                onOpenUrl = { url -> UChatBrowserController.openSmartLink(context, url) },
+                                onLongPress = onLongPress
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
@@ -1332,10 +1338,12 @@ private fun ChannelPostBubble(
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
-                    Text(
-                        text = parseRichMessageAnnotatedString(post.text),
+                    ExpandableLinkableText(
+                        rawText = post.text,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = extended.onIncomingBubble
+                        color = extended.onIncomingBubble,
+                        onOpenUrl = { url -> UChatBrowserController.openSmartLink(context, url) },
+                        onLongPress = onLongPress
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(

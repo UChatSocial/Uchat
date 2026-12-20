@@ -773,15 +773,7 @@ fun ChatContactInfoScreen(
                         SharedLinkCard(
                             item = item,
                             onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(item.url)).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                    )
-                                }.onFailure {
-                                    viewModel.showStatus("Unable to open link")
-                                }
+                                com.example.ui.components.UChatBrowserController.openSmartLink(context, item.url)
                             }
                         )
                     }

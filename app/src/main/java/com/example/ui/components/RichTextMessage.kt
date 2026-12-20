@@ -1,20 +1,20 @@
 package com.example.ui.components
 
+import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,11 +23,17 @@ import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,10 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -50,17 +60,26 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 private val RICH_TAG_TOKEN_REGEX = Regex(
-    """\[(/?)(b|i|u|s|color)(?:=(#[0-9A-Fa-f]{6}))?\]""",
+    """\[(/?)(b|i|u|s|color|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]""",
     RegexOption.IGNORE_CASE
 )
 private val EMPTY_RICH_TAG_PAIR_REGEX = Regex(
-    """\[(b|i|u|s)\]\s*\[/\1\]|\[color=#[0-9A-Fa-f]{6}\]\s*\[/color\]""",
+    """\[(b|i|u|s)\]\s*\[/\1\]|\[color=#[0-9A-Fa-f]{6}\]\s*\[/color\]|\[link=[^\]\s]+\]\s*\[/link\]""",
     RegexOption.IGNORE_CASE
+)
+
+private const val ANNOTATION_LINK_TAG = "UCHAT_LINK"
+private const val ANNOTATION_EMAIL_TAG = "UCHAT_EMAIL"
+
+private val AUTO_LINK_REGEX = Regex(
+    """(?i)(mailto:[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|(https?://[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|(www\.[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)"""
 )
 
 data class RichTextColorSwatch(
@@ -81,15 +100,23 @@ val RichTextColorPalette = listOf(
     RichTextColorSwatch("Pink", "#EC4899", Color(0xFFEC4899))
 )
 
+private fun isSafeCustomLinkTarget(raw: String): Boolean {
+    val t = raw.trim()
+    if (t.isBlank()) return false
+    if (t.startsWith("mailto:", ignoreCase = true) || UChatBrowserController.isBareEmail(t)) return true
+    return UChatBrowserController.normalizeWebUrl(t) != null
+}
+
 private fun buildRichSpanStyle(
     boldDepth: Int,
     italicDepth: Int,
     underlineDepth: Int,
     strikeDepth: Int,
-    colorStack: ArrayDeque<Color>
+    colorStack: ArrayDeque<Color>,
+    hasCustomLink: Boolean
 ): SpanStyle {
     val decorations = mutableListOf<TextDecoration>()
-    if (underlineDepth > 0) decorations.add(TextDecoration.Underline)
+    if (underlineDepth > 0 || hasCustomLink) decorations.add(TextDecoration.Underline)
     if (strikeDepth > 0) decorations.add(TextDecoration.LineThrough)
     val decoration = when (decorations.size) {
         0 -> null
@@ -97,74 +124,95 @@ private fun buildRichSpanStyle(
         else -> TextDecoration.combine(decorations)
     }
     return SpanStyle(
-        // Use system SansSerif when bold so true Bold glyphs always render on every Android device
         fontFamily = if (boldDepth > 0) FontFamily.SansSerif else null,
         fontWeight = if (boldDepth > 0) FontWeight.Bold else null,
         fontStyle = if (italicDepth > 0) FontStyle.Italic else null,
         textDecoration = decoration,
-        color = colorStack.lastOrNull() ?: Color.Unspecified
+        color = when {
+            colorStack.isNotEmpty() -> colorStack.last()
+            hasCustomLink -> OfficialVerifiedBlue
+            else -> Color.Unspecified
+        }
     )
 }
 
 /**
- * Safely parses UChat privileged rich-text tags ([b], [i], [u], [s], [color=#RRGGBB])
- * into a native Jetpack Compose [AnnotatedString].
- * Supports nested styles (e.g. bold + italic + underline + strikethrough + custom color).
+ * Safely parses UChat privileged rich-text tags ([b], [i], [u], [s], [color=#RRGGBB], [link=URL])
+ * AND auto-detects raw website URLs and email addresses into a clickable [AnnotatedString].
  */
 fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
-    if (raw.isEmpty() || !raw.contains('[')) return AnnotatedString(raw)
+    if (raw.isEmpty()) return AnnotatedString("")
 
     var boldDepth = 0
     var italicDepth = 0
     var underlineDepth = 0
     var strikeDepth = 0
     val colorStack = ArrayDeque<Color>()
+    val linkStack = ArrayDeque<String>()
 
-    return buildAnnotatedString {
-        var cursor = 0
-        for (match in RICH_TAG_TOKEN_REGEX.findAll(raw)) {
-            val start = match.range.first
-            val end = match.range.last + 1
-            if (start > cursor) {
-                val segment = raw.substring(cursor, start)
-                val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
-                if (style != SpanStyle()) {
-                    pushStyle(style)
-                    append(segment)
+    fun AnnotatedString.Builder.appendSegmentWithLinks(segment: String) {
+        val activeCustomLink = linkStack.lastOrNull()
+        val baseStyle = buildRichSpanStyle(
+            boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+            hasCustomLink = activeCustomLink != null
+        )
+        if (activeCustomLink != null) {
+            val isEmail = activeCustomLink.startsWith("mailto:", ignoreCase = true) ||
+                UChatBrowserController.isBareEmail(activeCustomLink)
+            val tag = if (isEmail) ANNOTATION_EMAIL_TAG else ANNOTATION_LINK_TAG
+            pushStringAnnotation(tag = tag, annotation = activeCustomLink)
+            pushStyle(baseStyle)
+            append(segment)
+            pop()
+            pop()
+            return
+        }
+
+        // Auto-detect raw URLs & email addresses inside non-custom-link segments
+        var localCursor = 0
+        for (m in AUTO_LINK_REGEX.findAll(segment)) {
+            val s = m.range.first
+            val e = m.range.last + 1
+            if (s > localCursor) {
+                val plain = segment.substring(localCursor, s)
+                if (baseStyle != SpanStyle()) {
+                    pushStyle(baseStyle)
+                    append(plain)
                     pop()
                 } else {
-                    append(segment)
+                    append(plain)
                 }
             }
-
-            val isClosing = match.groupValues[1] == "/"
-            val tag = match.groupValues[2].lowercase()
-            val colorArg = match.groupValues[3]
-
-            when (tag) {
-                "b" -> if (isClosing) boldDepth = (boldDepth - 1).coerceAtLeast(0) else boldDepth++
-                "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
-                "u" -> if (isClosing) underlineDepth = (underlineDepth - 1).coerceAtLeast(0) else underlineDepth++
-                "s" -> if (isClosing) strikeDepth = (strikeDepth - 1).coerceAtLeast(0) else strikeDepth++
-                "color" -> {
-                    if (isClosing) {
-                        if (colorStack.isNotEmpty()) colorStack.removeLast()
-                    } else if (HEX_COLOR_REGEX.matches(colorArg)) {
-                        runCatching {
-                            Color(android.graphics.Color.parseColor(colorArg))
-                        }.getOrNull()?.let { parsed ->
-                            colorStack.addLast(parsed)
-                        }
-                    }
+            val token = m.value.trimEnd('.', ',', ';', ')', '!')
+            val trailingLen = m.value.length - token.length
+            val isMailto = m.groupValues[1].isNotEmpty()
+            val isEmail = m.groupValues[2].isNotEmpty()
+            val annTag = if (isMailto || isEmail) ANNOTATION_EMAIL_TAG else ANNOTATION_LINK_TAG
+            val linkStyle = baseStyle.copy(
+                color = if (colorStack.isNotEmpty()) colorStack.last() else OfficialVerifiedBlue,
+                textDecoration = TextDecoration.Underline
+            )
+            pushStringAnnotation(tag = annTag, annotation = token)
+            pushStyle(linkStyle)
+            append(token)
+            pop()
+            pop()
+            if (trailingLen > 0) {
+                val trail = m.value.takeLast(trailingLen)
+                if (baseStyle != SpanStyle()) {
+                    pushStyle(baseStyle)
+                    append(trail)
+                    pop()
+                } else {
+                    append(trail)
                 }
             }
-            cursor = end
+            localCursor = e
         }
-        if (cursor < raw.length) {
-            val tail = raw.substring(cursor)
-            val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
-            if (style != SpanStyle()) {
-                pushStyle(style)
+        if (localCursor < segment.length) {
+            val tail = segment.substring(localCursor)
+            if (baseStyle != SpanStyle()) {
+                pushStyle(baseStyle)
                 append(tail)
                 pop()
             } else {
@@ -172,11 +220,132 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
             }
         }
     }
+
+    return buildAnnotatedString {
+        var cursor = 0
+        if (raw.contains('[')) {
+            for (match in RICH_TAG_TOKEN_REGEX.findAll(raw)) {
+                val start = match.range.first
+                val end = match.range.last + 1
+                if (start > cursor) {
+                    appendSegmentWithLinks(raw.substring(cursor, start))
+                }
+                val isClosing = match.groupValues[1] == "/"
+                val tag = match.groupValues[2].lowercase()
+                val arg = match.groupValues[3]
+
+                when (tag) {
+                    "b" -> if (isClosing) boldDepth = (boldDepth - 1).coerceAtLeast(0) else boldDepth++
+                    "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
+                    "u" -> if (isClosing) underlineDepth = (underlineDepth - 1).coerceAtLeast(0) else underlineDepth++
+                    "s" -> if (isClosing) strikeDepth = (strikeDepth - 1).coerceAtLeast(0) else strikeDepth++
+                    "color" -> {
+                        if (isClosing) {
+                            if (colorStack.isNotEmpty()) colorStack.removeLast()
+                        } else if (HEX_COLOR_REGEX.matches(arg)) {
+                            runCatching { Color(android.graphics.Color.parseColor(arg)) }
+                                .getOrNull()?.let { colorStack.addLast(it) }
+                        }
+                    }
+                    "link" -> {
+                        if (isClosing) {
+                            if (linkStack.isNotEmpty()) linkStack.removeLast()
+                        } else if (isSafeCustomLinkTarget(arg)) {
+                            linkStack.addLast(arg)
+                        }
+                    }
+                }
+                cursor = end
+            }
+        }
+        if (cursor < raw.length) {
+            appendSegmentWithLinks(raw.substring(cursor))
+        }
+    }
+}
+
+/**
+ * Reusable link-clickable + expandable ("Read more" / "Show less") text for chat bubbles,
+ * channel captions, and long captions. Web links open inside UChat's in-app browser;
+ * email addresses open the external email app (Gmail/Mail).
+ */
+@Composable
+fun ExpandableLinkableText(
+    rawText: String,
+    style: TextStyle,
+    color: Color,
+    collapsedMaxLines: Int = 6,
+    collapseCharThreshold: Int = 260,
+    textAlign: TextAlign = TextAlign.Start,
+    onOpenUrl: ((String) -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    readMoreColor: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val annotated = remember(rawText) { parseRichMessageAnnotatedString(rawText) }
+    val plainLen = annotated.text.length
+    var expanded by remember(rawText) { mutableStateOf(false) }
+    var overflowDetected by remember(rawText) { mutableStateOf(false) }
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    val canCollapse = overflowDetected || plainLen > collapseCharThreshold || annotated.text.count { it == '\n' } >= collapsedMaxLines
+
+    Column(modifier = modifier) {
+        Text(
+            text = annotated,
+            style = style.copy(textAlign = textAlign),
+            color = color,
+            maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { res ->
+                layoutResult = res
+                if (!expanded && res.hasVisualOverflow) {
+                    overflowDetected = true
+                }
+            },
+            modifier = Modifier.pointerInput(annotated, onOpenUrl, onLongPress) {
+                detectTapGestures(
+                    onLongPress = { onLongPress?.invoke() },
+                    onTap = { tapOffset ->
+                        val layout = layoutResult ?: return@detectTapGestures
+                        val charIdx = layout.getOffsetForPosition(tapOffset)
+                        val emailAnn = annotated.getStringAnnotations(ANNOTATION_EMAIL_TAG, charIdx, charIdx).firstOrNull()
+                        if (emailAnn != null) {
+                            UChatBrowserController.openEmailApp(context, emailAnn.item)
+                            return@detectTapGestures
+                        }
+                        val linkAnn = annotated.getStringAnnotations(ANNOTATION_LINK_TAG, charIdx, charIdx).firstOrNull()
+                        if (linkAnn != null) {
+                            val target = linkAnn.item
+                            if (onOpenUrl != null && !target.startsWith("mailto:", ignoreCase = true) && !UChatBrowserController.isBareEmail(target)) {
+                                onOpenUrl(target)
+                            } else {
+                                UChatBrowserController.openSmartLink(context, target)
+                            }
+                        }
+                    }
+                )
+            }
+        )
+        if (canCollapse) {
+            Text(
+                text = if (expanded) "Show less" else "Read more",
+                style = MaterialTheme.typography.labelLarge,
+                color = readMoreColor,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clickable { expanded = !expanded }
+                    .testTag("caption_read_more_toggle")
+            )
+        }
+    }
 }
 
 /**
  * Live WYSIWYG [VisualTransformation] that hides raw formatting codes ([b], [/b], [i], [u], [s],
- * [color=#RRGGBB], [/color]) and renders all styles directly inside the input box.
+ * [color=#RRGGBB], [/color], [link=URL], [/link]) and renders styles directly inside the input box.
  */
 object RichTextVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
@@ -198,6 +367,7 @@ object RichTextVisualTransformation : VisualTransformation {
         var underlineDepth = 0
         var strikeDepth = 0
         val colorStack = ArrayDeque<Color>()
+        var linkDepth = 0
 
         var visLen = 0
         var rawCursor = 0
@@ -210,7 +380,10 @@ object RichTextVisualTransformation : VisualTransformation {
 
                 if (tagStart > rawCursor) {
                     val segment = raw.substring(rawCursor, tagStart)
-                    val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
+                    val style = buildRichSpanStyle(
+                        boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+                        hasCustomLink = linkDepth > 0
+                    )
                     for (i in rawCursor until tagStart) {
                         origToTrans[i] = visLen
                         transToOrigList.add(i)
@@ -225,14 +398,13 @@ object RichTextVisualTransformation : VisualTransformation {
                     }
                 }
 
-                // Tag characters themselves are invisible (collapsed to current visLen)
                 for (i in tagStart until tagEnd) {
                     origToTrans[i] = visLen
                 }
 
                 val isClosing = match.groupValues[1] == "/"
                 val tag = match.groupValues[2].lowercase()
-                val colorArg = match.groupValues[3]
+                val arg = match.groupValues[3]
                 when (tag) {
                     "b" -> if (isClosing) boldDepth = (boldDepth - 1).coerceAtLeast(0) else boldDepth++
                     "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
@@ -241,11 +413,14 @@ object RichTextVisualTransformation : VisualTransformation {
                     "color" -> {
                         if (isClosing) {
                             if (colorStack.isNotEmpty()) colorStack.removeLast()
-                        } else if (HEX_COLOR_REGEX.matches(colorArg)) {
-                            runCatching { Color(android.graphics.Color.parseColor(colorArg)) }
-                                .getOrNull()
-                                ?.let { colorStack.addLast(it) }
+                        } else if (HEX_COLOR_REGEX.matches(arg)) {
+                            runCatching { Color(android.graphics.Color.parseColor(arg)) }
+                                .getOrNull()?.let { colorStack.addLast(it) }
                         }
+                    }
+                    "link" -> {
+                        if (isClosing) linkDepth = (linkDepth - 1).coerceAtLeast(0)
+                        else if (isSafeCustomLinkTarget(arg)) linkDepth++
                     }
                 }
                 rawCursor = tagEnd
@@ -253,7 +428,10 @@ object RichTextVisualTransformation : VisualTransformation {
 
             if (rawCursor < raw.length) {
                 val tail = raw.substring(rawCursor)
-                val style = buildRichSpanStyle(boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack)
+                val style = buildRichSpanStyle(
+                    boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+                    hasCustomLink = linkDepth > 0
+                )
                 for (i in rawCursor until raw.length) {
                     origToTrans[i] = visLen
                     transToOrigList.add(i)
@@ -272,8 +450,6 @@ object RichTextVisualTransformation : VisualTransformation {
         origToTrans[raw.length] = visLen
         transToOrigList.add(raw.length)
 
-        // If an empty open+close tag pair (e.g. [b][/b]) sits at a visible position,
-        // map that transformed cursor offset directly inside the empty pair so typing is styled live!
         for (i in 0 until matches.lastIndex) {
             val openMatch = matches[i]
             val closeMatch = matches[i + 1]
@@ -290,23 +466,17 @@ object RichTextVisualTransformation : VisualTransformation {
 
         val transToOrig = transToOrigList.toIntArray()
         val mapping = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int {
-                return origToTrans[offset.coerceIn(0, raw.length)]
-            }
+            override fun originalToTransformed(offset: Int): Int =
+                origToTrans[offset.coerceIn(0, raw.length)]
 
-            override fun transformedToOriginal(offset: Int): Int {
-                return transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
-            }
+            override fun transformedToOriginal(offset: Int): Int =
+                transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
         }
 
         return TransformedText(transformed, mapping)
     }
 }
 
-/**
- * Cleans up orphaned empty formatting tag pairs (e.g. [b][/b]) left behind when a user
- * backspaces or deletes styled text, while preserving newly inserted toolbar tags.
- */
 fun cleanupEmptyRichTagsOnDelete(
     previous: TextFieldValue,
     next: TextFieldValue,
@@ -352,18 +522,11 @@ fun cleanupEmptyRichTagsOnDelete(
     )
 }
 
-/**
- * Strips rich formatting tags for clean single-line previews (chat list, reply quotes, notifications).
- */
 fun stripRichFormatting(raw: String): String {
     if (raw.isEmpty() || !raw.contains('[')) return raw
     return RICH_TAG_TOKEN_REGEX.replace(raw, "")
 }
 
-/**
- * Wraps the user's currently selected text inside [openTag]...[closeTag].
- * If no text is selected, inserts (or toggles off) the tag pair at the cursor so live typing is styled.
- */
 fun applyRichTagToSelection(
     value: TextFieldValue,
     openTag: String,
@@ -374,7 +537,6 @@ fun applyRichTagToSelection(
     val end = value.selection.max.coerceIn(start, text.length)
 
     if (start == end) {
-        // Toggle off if cursor is already sitting inside an empty matching tag pair
         val hasOpenBefore = start >= openTag.length && text.substring(start - openTag.length, start).equals(openTag, ignoreCase = true)
         val hasCloseAfter = start + closeTag.length <= text.length && text.substring(start, start + closeTag.length).equals(closeTag, ignoreCase = true)
         if (hasOpenBefore && hasCloseAfter) {
@@ -392,7 +554,6 @@ fun applyRichTagToSelection(
     }
 
     val selected = text.substring(start, end)
-    // Toggle off if selection itself is wrapped OR immediately surrounded by the matching tags
     if (selected.startsWith(openTag, ignoreCase = true) &&
         selected.endsWith(closeTag, ignoreCase = true) &&
         selected.length >= openTag.length + closeTag.length
@@ -428,8 +589,7 @@ fun applyRichTagToSelection(
 
 /**
  * Rich text formatting toolbar shown to UChat Admin, Affiliates, and Channel Owners.
- * Formatting renders live directly inside the input field without any separate preview bar
- * or visible formatting codes.
+ * Includes Bold, Italic, Underline, Strikethrough, Color, and Add Link (custom hyperlink text).
  */
 @Composable
 fun RichTextFormattingToolbar(
@@ -438,6 +598,11 @@ fun RichTextFormattingToolbar(
     modifier: Modifier = Modifier
 ) {
     var showColorPalette by remember { mutableStateOf(false) }
+    var showAddLinkDialog by remember { mutableStateOf(false) }
+    var linkDisplayText by remember { mutableStateOf("") }
+    var linkUrlInput by remember { mutableStateOf("") }
+    var linkError by remember { mutableStateOf<String?>(null) }
+
     val hasSelection = !value.selection.collapsed
 
     Column(
@@ -482,6 +647,20 @@ fun RichTextFormattingToolbar(
                 onClick = { onValueChange(applyRichTagToSelection(value, "[s]", "[/s]")) }
             )
             FormatActionChip(
+                icon = Icons.Filled.Link,
+                label = "Add link",
+                highlighted = hasSelection || showAddLinkDialog,
+                testTag = "format_add_link_btn",
+                onClick = {
+                    val start = value.selection.min.coerceIn(0, value.text.length)
+                    val end = value.selection.max.coerceIn(start, value.text.length)
+                    linkDisplayText = if (start < end) value.text.substring(start, end) else ""
+                    linkUrlInput = ""
+                    linkError = null
+                    showAddLinkDialog = true
+                }
+            )
+            FormatActionChip(
                 icon = Icons.Filled.Palette,
                 label = "Color",
                 highlighted = showColorPalette,
@@ -490,7 +669,7 @@ fun RichTextFormattingToolbar(
             )
         }
         Text(
-            text = if (hasSelection) "Tap a style above to apply" else "Select text or tap a style to format",
+            text = if (hasSelection) "Tap a style or Link icon to apply" else "Select text to format or add a link",
             style = MaterialTheme.typography.labelSmall,
             color = if (hasSelection) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, start = 2.dp)
@@ -528,6 +707,73 @@ fun RichTextFormattingToolbar(
             }
         }
     }
+
+    if (showAddLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddLinkDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = { Text("Add Link", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = linkDisplayText,
+                        onValueChange = { linkDisplayText = it.take(120) },
+                        label = { Text("Text to display") },
+                        placeholder = { Text("e.g. Visit now") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("add_link_label_input")
+                    )
+                    OutlinedTextField(
+                        value = linkUrlInput,
+                        onValueChange = {
+                            linkUrlInput = it.take(500)
+                            linkError = null
+                        },
+                        label = { Text("Website URL or Email") },
+                        placeholder = { Text("https://example.com") },
+                        singleLine = true,
+                        isError = linkError != null,
+                        supportingText = linkError?.let { msg -> { Text(msg) } },
+                        modifier = Modifier.fillMaxWidth().testTag("add_link_url_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val rawUrl = linkUrlInput.trim()
+                        val finalUrl = when {
+                            rawUrl.startsWith("mailto:", ignoreCase = true) -> rawUrl
+                            Patterns.EMAIL_ADDRESS.matcher(rawUrl).matches() -> "mailto:$rawUrl"
+                            else -> UChatBrowserController.normalizeWebUrl(rawUrl)
+                        }
+                        if (finalUrl == null) {
+                            linkError = "Enter a valid website URL or email address."
+                            return@Button
+                        }
+                        val label = linkDisplayText.trim().ifBlank { rawUrl }
+                        val openTag = "[link=$finalUrl]"
+                        val closeTag = "[/link]"
+                        val start = value.selection.min.coerceIn(0, value.text.length)
+                        val end = value.selection.max.coerceIn(start, value.text.length)
+                        val inserted = "$openTag$label$closeTag"
+                        val nextText = (value.text.substring(0, start) + inserted + value.text.substring(end)).take(4000)
+                        val nextCursor = (start + inserted.length).coerceAtMost(nextText.length)
+                        onValueChange(TextFieldValue(text = nextText, selection = TextRange(nextCursor)))
+                        showAddLinkDialog = false
+                    },
+                    modifier = Modifier.testTag("add_link_confirm_btn")
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddLinkDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -546,6 +792,7 @@ private fun FormatActionChip(
         },
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .height(34.dp)
             .border(
                 1.dp,

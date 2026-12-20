@@ -366,6 +366,7 @@ fun MediaEditorOverlay(
     initialUris: List<Uri>,
     recipientLabel: String,
     onAddMoreClick: (() -> Unit)? = null,
+    onRemoveUri: ((Uri) -> Unit)? = null,
     onSaveMessage: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSend: (List<EditedMediaOutput>) -> Unit
@@ -381,6 +382,9 @@ fun MediaEditorOverlay(
     var activeColor by remember { mutableStateOf(EDITOR_PALETTE[1]) } // UChat green default
     var brushWidthFrac by remember { mutableFloatStateOf(0.014f) }
     var isExporting by remember { mutableStateOf(false) }
+
+    // Snapshot of the active draft when entering crop/rotate mode so Cancel restores cleanly
+    var cropEntrySnapshot by remember { mutableStateOf<EditableMediaDraft?>(null) }
 
     // Text editor modal state
     var showTextDialog by remember { mutableStateOf(false) }
@@ -401,8 +405,15 @@ fun MediaEditorOverlay(
         previewOffset = Offset.Zero
     }
 
-    // Sync newly picked URIs (capped at 5)
+    // Sync additions and removals with caller's URI list (capped at 5)
     LaunchedEffect(initialUris) {
+        val incomingSet = initialUris.toSet()
+        // Remove any drafts that were removed from caller's list (keeps delete + add-more consistent)
+        val removed = drafts.filter { it.uri !in incomingSet }
+        if (removed.isNotEmpty()) {
+            removed.forEach { bitmapCache.remove(it.id) }
+            drafts.removeAll(removed)
+        }
         val existingUris = drafts.map { it.uri }.toSet()
         initialUris.forEach { uri ->
             if (uri !in existingUris && drafts.size < 5) {
@@ -499,9 +510,17 @@ fun MediaEditorOverlay(
             listOfNotNull(dialogWindow, activityWindow).forEach { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)
                 @Suppress("DEPRECATION")
+                w.clearFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                        android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                )
+                @Suppress("DEPRECATION")
                 w.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+                }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     w.isStatusBarContrastEnforced = false
                     w.isNavigationBarContrastEnforced = false
@@ -527,8 +546,9 @@ fun MediaEditorOverlay(
                     .fillMaxSize()
                     .padding(top = safeTop, bottom = safeBottom)
             ) {
-                // Top Action Bar (WhatsApp-style: Close, Save, Crop/Rotate, Text Aa, Draw Pencil)
+                // Top Action Bar (hidden during Crop mode for full WhatsApp-style unobstructed canvas)
                 // HD, Sticker, and AI buttons intentionally omitted
+                AnimatedVisibility(visible = activeTool != EditorTool.CROP_ROTATE) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -586,7 +606,8 @@ fun MediaEditorOverlay(
                             contentDescription = "Crop and rotate",
                             active = activeTool == EditorTool.CROP_ROTATE,
                             onClick = {
-                                activeTool = if (activeTool == EditorTool.CROP_ROTATE) EditorTool.NONE else EditorTool.CROP_ROTATE
+                                cropEntrySnapshot = activeDraft
+                                activeTool = EditorTool.CROP_ROTATE
                                 selectedTextOverlayId = null
                             },
                             testTag = "media_editor_crop_btn"
@@ -618,6 +639,7 @@ fun MediaEditorOverlay(
                             testTag = "media_editor_draw_btn"
                         )
                     }
+                }
                 }
 
                 // Tool Sub-bar (Palette / Stroke / Crop Actions)
@@ -689,18 +711,14 @@ fun MediaEditorOverlay(
                 }
 
                 AnimatedVisibility(visible = activeTool == EditorTool.CROP_ROTATE && activeDraft != null) {
-                    val d = activeDraft ?: return@AnimatedVisibility
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        EditorChipButton("Rotate", Icons.Filled.RotateRight) {
-                            updateActiveDraft { it.copy(rotationDegrees = (it.rotationDegrees + 90) % 360) }
-                        }
                         EditorChipButton("Free") {
                             updateActiveDraft { it.copy(cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f) }
                         }
@@ -744,9 +762,6 @@ fun MediaEditorOverlay(
                                 val m = (1f - hFrac) / 2f
                                 updateActiveDraft { it.copy(cropTop = m, cropBottom = 1f - m, cropLeft = 0f, cropRight = 1f) }
                             }
-                        }
-                        EditorChipButton("Done", Icons.Filled.Check, highlight = true) {
-                            activeTool = EditorTool.NONE
                         }
                     }
                 }
@@ -798,12 +813,15 @@ fun MediaEditorOverlay(
                     }
                 }
 
-                // Main Editor Canvas (generous preview size + pinch-to-zoom & pan in preview and annotation modes)
+                // Main Editor Canvas (clean WhatsApp fit-to-screen with generous visible preview area)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(
+                            horizontal = if (activeTool == EditorTool.CROP_ROTATE) 16.dp else 8.dp,
+                            vertical = if (activeTool == EditorTool.CROP_ROTATE) 14.dp else 4.dp
+                        )
                         .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
@@ -958,7 +976,7 @@ fun MediaEditorOverlay(
                                     translationX = previewOffset.x
                                     translationY = previewOffset.y
                                 }
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(if (activeTool == EditorTool.CROP_ROTATE) 0.dp else 10.dp))
                         ) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -1119,13 +1137,86 @@ fun MediaEditorOverlay(
                     }
                 }
 
-                // Multi-Image Thumbnail Strip (for 2..5 photos or when adding more)
+                // WhatsApp-style Crop Bottom Bar: Cancel (left, green) | Rotate 90° (center, white) | Done (right, green)
+                if (activeTool == EditorTool.CROP_ROTATE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .testTag("media_editor_crop_bottom_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        TextButton(
+                            onClick = {
+                                cropEntrySnapshot?.let { snap ->
+                                    if (activeIndex in drafts.indices && drafts[activeIndex].id == snap.id) {
+                                        drafts[activeIndex] = snap
+                                    }
+                                }
+                                cropEntrySnapshot = null
+                                activeTool = EditorTool.NONE
+                            },
+                            modifier = Modifier.testTag("media_editor_crop_cancel_btn")
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                color = Color(0xFF25D366),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                updateActiveDraft { cur ->
+                                    // Rotate crop rectangle 90° clockwise along with the image
+                                    val newL = (1f - cur.cropBottom).coerceIn(0f, 0.9f)
+                                    val newT = cur.cropLeft.coerceIn(0f, 0.9f)
+                                    val newR = (1f - cur.cropTop).coerceIn(newL + 0.08f, 1f)
+                                    val newB = cur.cropRight.coerceIn(newT + 0.08f, 1f)
+                                    cur.copy(
+                                        rotationDegrees = (cur.rotationDegrees + 90) % 360,
+                                        cropLeft = newL,
+                                        cropTop = newT,
+                                        cropRight = newR,
+                                        cropBottom = newB
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("media_editor_crop_rotate_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RotateRight,
+                                contentDescription = "Rotate 90 degrees",
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        TextButton(
+                            onClick = {
+                                cropEntrySnapshot = null
+                                activeTool = EditorTool.NONE
+                            },
+                            modifier = Modifier.testTag("media_editor_crop_done_btn")
+                        ) {
+                            Text(
+                                text = "Done",
+                                color = Color(0xFF25D366),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                // Multi-Image Thumbnail Strip (for 1..5 photos with reliable Delete & Add More)
                 if (drafts.size > 1 || (onAddMoreClick != null && drafts.size < 5)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1134,8 +1225,8 @@ fun MediaEditorOverlay(
                             val thumbBmp = bitmapCache[item.id]
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .border(
                                         width = if (isSelected) 2.dp else 1.dp,
                                         color = if (isSelected) Color(0xFF25D366) else Color.White.copy(alpha = 0.25f),
@@ -1156,29 +1247,32 @@ fun MediaEditorOverlay(
                                 } else {
                                     Box(Modifier.fillMaxSize().background(Color(0xFF1F272B)))
                                 }
-                                if (drafts.size > 1) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(2.dp)
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.72f))
-                                            .clickable {
-                                                drafts.removeAt(idx)
-                                                if (activeIndex >= drafts.size) {
-                                                    activeIndex = (drafts.size - 1).coerceAtLeast(0)
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = "Remove photo",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.78f))
+                                        .clickable {
+                                            val removedDraft = drafts.removeAt(idx)
+                                            bitmapCache.remove(removedDraft.id)
+                                            onRemoveUri?.invoke(removedDraft.uri)
+                                            if (drafts.isEmpty()) {
+                                                onDismiss()
+                                            } else if (activeIndex >= drafts.size) {
+                                                activeIndex = (drafts.size - 1).coerceAtLeast(0)
+                                            }
+                                        }
+                                        .testTag("media_editor_remove_photo_$idx"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Remove photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
                                 }
                             }
                         }
@@ -1311,6 +1405,7 @@ fun MediaEditorOverlay(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -1412,109 +1507,139 @@ private fun CropOverlayHandles(
     heightPx: Float,
     onUpdate: (Float, Float, Float, Float) -> Unit
 ) {
-    val handleSize = 26f
+    val latestLeft by rememberUpdatedState(cropLeft)
+    val latestTop by rememberUpdatedState(cropTop)
+    val latestRight by rememberUpdatedState(cropRight)
+    val latestBottom by rememberUpdatedState(cropBottom)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
     Canvas(modifier = Modifier.fillMaxSize()) {
         val l = cropLeft * size.width
         val t = cropTop * size.height
         val r = cropRight * size.width
         val b = cropBottom * size.height
-        val dim = Color.Black.copy(alpha = 0.56f)
+        val dim = Color.Black.copy(alpha = 0.62f)
         // Dim outer regions
         drawRect(dim, Offset.Zero, Size(size.width, t))
         drawRect(dim, Offset(0f, b), Size(size.width, size.height - b))
         drawRect(dim, Offset(0f, t), Size(l, b - t))
         drawRect(dim, Offset(r, t), Size(size.width - r, b - t))
-        // Border & Rule-of-thirds grid
-        drawRect(Color.White, Offset(l, t), Size(r - l, b - t), style = Stroke(width = 3f))
+
+        // Thin white crop frame border & rule-of-thirds grid (matching WhatsApp)
+        drawRect(Color.White.copy(alpha = 0.90f), Offset(l, t), Size(r - l, b - t), style = Stroke(width = 2.5f))
         val cw = (r - l) / 3f
         val ch = (b - t) / 3f
         for (i in 1..2) {
-            drawLine(Color.White.copy(alpha = 0.45f), Offset(l + cw * i, t), Offset(l + cw * i, b), strokeWidth = 1.5f)
-            drawLine(Color.White.copy(alpha = 0.45f), Offset(l, t + ch * i), Offset(r, t + ch * i), strokeWidth = 1.5f)
+            drawLine(Color.White.copy(alpha = 0.55f), Offset(l + cw * i, t), Offset(l + cw * i, b), strokeWidth = 1.8f)
+            drawLine(Color.White.copy(alpha = 0.55f), Offset(l, t + ch * i), Offset(r, t + ch * i), strokeWidth = 1.8f)
         }
-        // Corner L-brackets
-        val br = 26f
-        val strokeW = 7f
-        val c = Color(0xFF25D366)
-        drawLine(c, Offset(l, t), Offset(l + br, t), strokeW)
-        drawLine(c, Offset(l, t), Offset(l, t + br), strokeW)
-        drawLine(c, Offset(r, t), Offset(r - br, t), strokeW)
-        drawLine(c, Offset(r, t), Offset(r, t + br), strokeW)
-        drawLine(c, Offset(l, b), Offset(l + br, b), strokeW)
-        drawLine(c, Offset(l, b), Offset(l, b - br), strokeW)
-        drawLine(c, Offset(r, b), Offset(r - br, b), strokeW)
-        drawLine(c, Offset(r, b), Offset(r, b - br), strokeW)
+
+        // White corner L-brackets + white edge midpoint bar handles (exact WhatsApp style)
+        val br = min(26.dp.toPx(), min(r - l, b - t) * 0.35f)
+        val midLen = min(28.dp.toPx(), min(r - l, b - t) * 0.32f)
+        val strokeW = 3.5.dp.toPx()
+        val handleColor = Color.White
+
+        // Top-left L
+        drawLine(handleColor, Offset(l, t), Offset(l + br, t), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(l, t), Offset(l, t + br), strokeW, cap = StrokeCap.Square)
+        // Top-right L
+        drawLine(handleColor, Offset(r, t), Offset(r - br, t), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(r, t), Offset(r, t + br), strokeW, cap = StrokeCap.Square)
+        // Bottom-left L
+        drawLine(handleColor, Offset(l, b), Offset(l + br, b), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(l, b), Offset(l, b - br), strokeW, cap = StrokeCap.Square)
+        // Bottom-right L
+        drawLine(handleColor, Offset(r, b), Offset(r - br, b), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(r, b), Offset(r, b - br), strokeW, cap = StrokeCap.Square)
+
+        // Midpoint edge bars (top, bottom, left, right)
+        val midX = (l + r) * 0.5f
+        val midY = (t + b) * 0.5f
+        drawLine(handleColor, Offset(midX - midLen * 0.5f, t), Offset(midX + midLen * 0.5f, t), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(midX - midLen * 0.5f, b), Offset(midX + midLen * 0.5f, b), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(l, midY - midLen * 0.5f), Offset(l, midY + midLen * 0.5f), strokeW, cap = StrokeCap.Square)
+        drawLine(handleColor, Offset(r, midY - midLen * 0.5f), Offset(r, midY + midLen * 0.5f), strokeW, cap = StrokeCap.Square)
     }
 
-    // Invisible drag handler selecting nearest corner/edge or panning crop box
-    var dragMode by remember { mutableStateOf("none") }
+    // Touch handler keyed ONLY on container dimensions so dragging NEVER cancels mid-gesture
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(cropLeft, cropTop, cropRight, cropBottom, widthPx, heightPx) {
+            .pointerInput(widthPx, heightPx) {
+                var dragMode = "none"
+                val hitSlopPx = 38.dp.toPx()
                 detectDragGestures(
                     onDragStart = { p ->
-                        val nx = p.x / widthPx
-                        val ny = p.y / heightPx
-                        val nearL = kotlin.math.abs(nx - cropLeft) < 0.14f
-                        val nearR = kotlin.math.abs(nx - cropRight) < 0.14f
-                        val nearT = kotlin.math.abs(ny - cropTop) < 0.14f
-                        val nearB = kotlin.math.abs(ny - cropBottom) < 0.14f
+                        val l = latestLeft * widthPx
+                        val t = latestTop * heightPx
+                        val r = latestRight * widthPx
+                        val b = latestBottom * heightPx
+                        val nearL = kotlin.math.abs(p.x - l) <= hitSlopPx
+                        val nearR = kotlin.math.abs(p.x - r) <= hitSlopPx
+                        val nearT = kotlin.math.abs(p.y - t) <= hitSlopPx
+                        val nearB = kotlin.math.abs(p.y - b) <= hitSlopPx
                         dragMode = when {
                             nearL && nearT -> "lt"
                             nearR && nearT -> "rt"
                             nearL && nearB -> "lb"
                             nearR && nearB -> "rb"
-                            nearL -> "l"
-                            nearR -> "r"
-                            nearT -> "t"
-                            nearB -> "b"
-                            nx in cropLeft..cropRight && ny in cropTop..cropBottom -> "move"
+                            nearL && p.y in (t - hitSlopPx)..(b + hitSlopPx) -> "l"
+                            nearR && p.y in (t - hitSlopPx)..(b + hitSlopPx) -> "r"
+                            nearT && p.x in (l - hitSlopPx)..(r + hitSlopPx) -> "t"
+                            nearB && p.x in (l - hitSlopPx)..(r + hitSlopPx) -> "b"
+                            p.x in l..r && p.y in t..b -> "move"
                             else -> "none"
                         }
                     },
                     onDrag = { change, drag ->
+                        if (dragMode == "none") return@detectDragGestures
                         change.consume()
-                        val dx = drag.x / widthPx
-                        val dy = drag.y / heightPx
-                        val minSpan = 0.16f
+                        val dx = drag.x / widthPx.coerceAtLeast(1f)
+                        val dy = drag.y / heightPx.coerceAtLeast(1f)
+                        val minSpan = 0.14f
+                        val l = latestLeft
+                        val t = latestTop
+                        val r = latestRight
+                        val b = latestBottom
                         when (dragMode) {
-                            "lt" -> onUpdate(
-                                (cropLeft + dx).coerceIn(0f, cropRight - minSpan),
-                                (cropTop + dy).coerceIn(0f, cropBottom - minSpan),
-                                cropRight, cropBottom
+                            "lt" -> latestOnUpdate(
+                                (l + dx).coerceIn(0f, r - minSpan),
+                                (t + dy).coerceIn(0f, b - minSpan),
+                                r, b
                             )
-                            "rt" -> onUpdate(
-                                cropLeft,
-                                (cropTop + dy).coerceIn(0f, cropBottom - minSpan),
-                                (cropRight + dx).coerceIn(cropLeft + minSpan, 1f),
-                                cropBottom
+                            "rt" -> latestOnUpdate(
+                                l,
+                                (t + dy).coerceIn(0f, b - minSpan),
+                                (r + dx).coerceIn(l + minSpan, 1f),
+                                b
                             )
-                            "lb" -> onUpdate(
-                                (cropLeft + dx).coerceIn(0f, cropRight - minSpan),
-                                cropTop,
-                                cropRight,
-                                (cropBottom + dy).coerceIn(cropTop + minSpan, 1f)
+                            "lb" -> latestOnUpdate(
+                                (l + dx).coerceIn(0f, r - minSpan),
+                                t,
+                                r,
+                                (b + dy).coerceIn(t + minSpan, 1f)
                             )
-                            "rb" -> onUpdate(
-                                cropLeft, cropTop,
-                                (cropRight + dx).coerceIn(cropLeft + minSpan, 1f),
-                                (cropBottom + dy).coerceIn(cropTop + minSpan, 1f)
+                            "rb" -> latestOnUpdate(
+                                l, t,
+                                (r + dx).coerceIn(l + minSpan, 1f),
+                                (b + dy).coerceIn(t + minSpan, 1f)
                             )
-                            "l" -> onUpdate((cropLeft + dx).coerceIn(0f, cropRight - minSpan), cropTop, cropRight, cropBottom)
-                            "r" -> onUpdate(cropLeft, cropTop, (cropRight + dx).coerceIn(cropLeft + minSpan, 1f), cropBottom)
-                            "t" -> onUpdate(cropLeft, (cropTop + dy).coerceIn(0f, cropBottom - minSpan), cropRight, cropBottom)
-                            "b" -> onUpdate(cropLeft, cropTop, cropRight, (cropBottom + dy).coerceIn(cropTop + minSpan, 1f))
+                            "l" -> latestOnUpdate((l + dx).coerceIn(0f, r - minSpan), t, r, b)
+                            "r" -> latestOnUpdate(l, t, (r + dx).coerceIn(l + minSpan, 1f), b)
+                            "t" -> latestOnUpdate(l, (t + dy).coerceIn(0f, b - minSpan), r, b)
+                            "b" -> latestOnUpdate(l, t, r, (b + dy).coerceIn(t + minSpan, 1f))
                             "move" -> {
-                                val w = cropRight - cropLeft
-                                val h = cropBottom - cropTop
-                                val nl = (cropLeft + dx).coerceIn(0f, 1f - w)
-                                val nt = (cropTop + dy).coerceIn(0f, 1f - h)
-                                onUpdate(nl, nt, nl + w, nt + h)
+                                val w = r - l
+                                val h = b - t
+                                val nl = (l + dx).coerceIn(0f, 1f - w)
+                                val nt = (t + dy).coerceIn(0f, 1f - h)
+                                latestOnUpdate(nl, nt, nl + w, nt + h)
                             }
                         }
                     },
-                    onDragEnd = { dragMode = "none" }
+                    onDragEnd = { dragMode = "none" },
+                    onDragCancel = { dragMode = "none" }
                 )
             }
     )

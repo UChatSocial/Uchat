@@ -224,9 +224,17 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         @Suppress("DEPRECATION")
+        window.clearFlags(
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+        )
+        @Suppress("DEPRECATION")
         window.statusBarColor = AndroidColor.TRANSPARENT
         @Suppress("DEPRECATION")
         window.navigationBarColor = AndroidColor.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.navigationBarDividerColor = AndroidColor.TRANSPARENT
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
@@ -1703,6 +1711,15 @@ private fun AuthenticatedUChatApp(
             updateState = updateState,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        // Global UChat In-App Browser (opens all HTTP/HTTPS links inside UChat; emails go to mail apps)
+        val activeBrowserUrl by com.example.ui.components.UChatBrowserController.activeUrl.collectAsStateWithLifecycle()
+        activeBrowserUrl?.let { browserUrl ->
+            com.example.ui.components.UChatInAppBrowserDialog(
+                initialUrl = browserUrl,
+                onDismiss = { com.example.ui.components.UChatBrowserController.close() }
+            )
+        }
         }
     }
 }

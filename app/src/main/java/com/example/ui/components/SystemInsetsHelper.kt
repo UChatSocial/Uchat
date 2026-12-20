@@ -203,6 +203,11 @@ fun ConfigureEdgeToEdgeDialogWindow(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
             )
+            @Suppress("DEPRECATION")
+            dialogWindow.clearFlags(
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                    WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+            )
             if (dimAmount <= 0f) {
                 dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             }
@@ -225,6 +230,9 @@ fun ConfigureEdgeToEdgeDialogWindow(
             dialogWindow.statusBarColor = AndroidColor.TRANSPARENT
             @Suppress("DEPRECATION")
             dialogWindow.navigationBarColor = AndroidColor.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dialogWindow.navigationBarDividerColor = AndroidColor.TRANSPARENT
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 dialogWindow.isStatusBarContrastEnforced = false
                 dialogWindow.isNavigationBarContrastEnforced = false

@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -477,9 +479,17 @@ fun FullScreenImageViewer(
             listOfNotNull(dialogWindow, activityWindow).forEach { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)
                 @Suppress("DEPRECATION")
+                w.clearFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                        android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                )
+                @Suppress("DEPRECATION")
                 w.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
                 w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+                }
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     w.isStatusBarContrastEnforced = false
                     w.isNavigationBarContrastEnforced = false
@@ -498,12 +508,13 @@ fun FullScreenImageViewer(
         val safeTopDp = rememberSafeStatusBarTopDp()
         val safeBottomDp = rememberSafeNavigationBarBottomDp()
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
                 .testTag("fullscreen_image_viewer")
         ) {
+            val maxCaptionExpandedHeight = (maxHeight * 0.36f).coerceIn(140.dp, 320.dp)
             // Zoomable & pannable photo canvas spanning cleanly edge-to-edge on pure black
             Box(
                 contentAlignment = Alignment.Center,
@@ -727,36 +738,93 @@ fun FullScreenImageViewer(
                 }
             }
 
-            // Bottom Caption & Reaction Overlay (safely padded above 3-button & gesture navigation bars on all devices)
+            // Bottom Caption & Reaction Overlay (bounded scrollable area with Read more so caption never covers the photo)
             AnimatedVisibility(
                 visible = showChrome && (payload.caption.isNotBlank() || (payload.canReact && payload.onReact != null)),
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
+                var captionExpanded by remember(payload.caption) { mutableStateOf(false) }
+                var captionHasOverflow by remember(payload.caption) { mutableStateOf(false) }
+                val captionScrollState = rememberScrollState()
+                val viewerAnnotatedCaption = remember(payload.caption) {
+                    parseRichMessageAnnotatedString(payload.caption)
+                }
+                val canToggleCaption = captionHasOverflow ||
+                    viewerAnnotatedCaption.text.length > 140 ||
+                    viewerAnnotatedCaption.text.count { it == '\n' } >= 3
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f), Color.Black)
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.76f),
+                                    Color.Black.copy(alpha = 0.88f)
+                                )
                             )
                         )
+                        .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = safeBottomDp + 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = safeBottomDp + 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
                     if (payload.caption.isNotBlank()) {
-                        Text(
-                            text = payload.caption,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (captionExpanded) {
+                                            Modifier
+                                                .heightIn(max = maxCaptionExpandedHeight)
+                                                .verticalScroll(captionScrollState)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) {
+                                Text(
+                                    text = viewerAnnotatedCaption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Start,
+                                    maxLines = if (captionExpanded) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { res ->
+                                        if (!captionExpanded && res.hasVisualOverflow) {
+                                            captionHasOverflow = true
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(viewerAnnotatedCaption) {
+                                            detectTapGestures(
+                                                onTap = {
+                                                    // Keep chrome visible when tapping caption
+                                                }
+                                            )
+                                        }
+                                )
+                            }
+                            if (canToggleCaption) {
+                                Text(
+                                    text = if (captionExpanded) "Show less" else "Read more",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF4ADE80),
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .padding(top = 6.dp)
+                                        .clickable { captionExpanded = !captionExpanded }
+                                        .testTag("fullscreen_viewer_read_more_btn")
+                                )
+                            }
+                        }
                     }
 
                     if (showReactionBar && payload.canReact && payload.onReact != null) {
@@ -838,14 +906,6 @@ fun FullScreenImageViewer(
                             }
                         }
                     }
-                    }
-                    // Dedicated opaque black spacer reserving the entire 3-button / gesture navigation zone
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(safeBottomDp)
-                            .background(Color.Black)
-                    )
                 }
             }
         }

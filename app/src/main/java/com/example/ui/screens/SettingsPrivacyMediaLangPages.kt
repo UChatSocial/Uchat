@@ -1324,12 +1324,7 @@ fun HelpAndLegalSubpage(
     var activeLegalPage by remember { mutableStateOf<InAppLegalPage?>(null) }
 
     fun openExternalUrl(url: String) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }.onFailure {
-            viewModel.showStatus("Unable to open link")
-        }
+        com.example.ui.components.UChatBrowserController.openSmartLink(context, url)
     }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
