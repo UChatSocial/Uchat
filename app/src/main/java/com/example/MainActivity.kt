@@ -20,6 +20,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -51,11 +52,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Call
@@ -147,6 +152,7 @@ import com.example.data.security.AppLockManager
 import com.example.data.security.AppLockMode
 import com.example.data.supabase.UChatSession
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FullScreenViewerHost
 import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StatusBarUpdateLoadingBar
@@ -182,6 +188,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
     private val _pendingNotificationIntent = MutableStateFlow<Intent?>(null)
@@ -1014,6 +1021,10 @@ private fun AuthenticatedUChatApp(
     var ongoingCallConnected by remember(activeCall?.id) { mutableStateOf(false) }
     var ongoingCallIncomingRinging by remember(activeCall?.id) { mutableStateOf(false) }
     var ongoingCallConnectedAtMs by remember(activeCall?.id) { mutableLongStateOf(0L) }
+    var ongoingCallMuted by remember(activeCall?.id) { mutableStateOf(false) }
+    var ongoingCallSpeakerOn by remember(activeCall?.id) { mutableStateOf(activeCall?.callType.equals("video", ignoreCase = true)) }
+    var ongoingMuteToggleSignal by remember(activeCall?.id) { mutableLongStateOf(0L) }
+    var ongoingSpeakerToggleSignal by remember(activeCall?.id) { mutableLongStateOf(0L) }
 
     LaunchedEffect(reopenCallSignal) {
         if (reopenCallSignal > 0L) {
@@ -1198,7 +1209,11 @@ private fun AuthenticatedUChatApp(
                                         peerName = liveCallPeerName.ifBlank { runningCall.peerName(currentUserId) },
                                         isVideo = runningCall.callType.equals("video", ignoreCase = true),
                                         isConnected = ongoingCallConnected || runningCall.status == "connected",
+                                        isMuted = ongoingCallMuted,
+                                        isSpeakerOn = ongoingCallSpeakerOn,
                                         elapsedSecFlow = ongoingCallElapsedSecFlow,
+                                        onToggleMute = { ongoingMuteToggleSignal += 1L },
+                                        onToggleSpeaker = { ongoingSpeakerToggleSignal += 1L },
                                         onReturnToCall = { isCallMinimized = false },
                                         onEndCall = {
                                             NotificationHelper.cancelCallNotification(context, runningCall.id)
@@ -1359,8 +1374,8 @@ private fun AuthenticatedUChatApp(
                                 pageCount = { UChatTabs.size }
                             )
 
-                            LaunchedEffect(pagerState.currentPage) {
-                                val targetTab = UChatTabs.getOrNull(pagerState.currentPage)?.tab
+                            LaunchedEffect(pagerState.settledPage) {
+                                val targetTab = UChatTabs.getOrNull(pagerState.settledPage)?.tab
                                 if (targetTab != null && targetTab != selectedTab) {
                                     viewModel.selectTab(targetTab)
                                 }
@@ -1369,10 +1384,14 @@ private fun AuthenticatedUChatApp(
                             LaunchedEffect(selectedTab) {
                                 val targetIndex = selectedTab.ordinal
                                 if (!pagerState.isScrollInProgress && pagerState.currentPage != targetIndex) {
-                                    pagerState.animateScrollToPage(
-                                        page = targetIndex,
-                                        animationSpec = tween(durationMillis = 180)
-                                    )
+                                    if (abs(targetIndex - pagerState.currentPage) > 1) {
+                                        pagerState.scrollToPage(targetIndex)
+                                    } else {
+                                        pagerState.animateScrollToPage(
+                                            page = targetIndex,
+                                            animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                        )
+                                    }
                                 }
                             }
 
@@ -1387,17 +1406,25 @@ private fun AuthenticatedUChatApp(
                                         windowInsets = WindowInsets.navigationBars
                                     ) {
                                         UChatTabs.forEachIndexed { index, spec ->
-                                            val selected = pagerState.currentPage == index
+                                            val selected = selectedTab == spec.tab
                                             val tabLabel = localizedTabLabel(spec.tab)
                                             NavigationBarItem(
                                                 selected = selected,
                                                 onClick = {
+                                                    val current = pagerState.currentPage
                                                     viewModel.selectTab(spec.tab)
-                                                    scope.launch {
-                                                        pagerState.animateScrollToPage(
-                                                            page = index,
-                                                            animationSpec = tween(durationMillis = 180)
-                                                        )
+                                                    if (current != index) {
+                                                        scope.launch {
+                                                            if (abs(index - current) > 1) {
+                                                                // Instant jump prevents flashing intermediate tabs (e.g. Calls) when going Home -> Settings
+                                                                pagerState.scrollToPage(index)
+                                                            } else {
+                                                                pagerState.animateScrollToPage(
+                                                                    page = index,
+                                                                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 },
                                                 icon = {
@@ -1452,10 +1479,10 @@ private fun AuthenticatedUChatApp(
                                 ) {
                                     HorizontalPager(
                                         state = pagerState,
-                                        beyondViewportPageCount = 0,
+                                        beyondViewportPageCount = 1,
                                         flingBehavior = PagerDefaults.flingBehavior(
                                             state = pagerState,
-                                            snapPositionalThreshold = 0.20f
+                                            snapPositionalThreshold = 0.22f
                                         ),
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -1635,6 +1662,12 @@ private fun AuthenticatedUChatApp(
                 onDismissBusy = { busyOverlayCall = null },
                 minimized = !isDisplayedCallPeerBusy && isCallMinimized,
                 onMinimize = { isCallMinimized = true },
+                externalMuteToggleSignal = ongoingMuteToggleSignal,
+                externalSpeakerToggleSignal = ongoingSpeakerToggleSignal,
+                onAudioStateSnapshot = { muted, spkOn ->
+                    if (ongoingCallMuted != muted) ongoingCallMuted = muted
+                    if (ongoingCallSpeakerOn != spkOn) ongoingCallSpeakerOn = spkOn
+                },
                 onCallStatusSnapshot = { sec, connected, incomingRinging ->
                     ongoingCallElapsedSecFlow.value = sec
                     if (ongoingCallConnected != connected) ongoingCallConnected = connected
@@ -1720,6 +1753,10 @@ private fun AuthenticatedUChatApp(
                 onDismiss = { com.example.ui.components.UChatBrowserController.close() }
             )
         }
+
+        // Global Full-Screen Image / GIF / Profile Picture Viewer painted inside the Activity root window
+        // so pure black spans 100% edge-to-edge behind the permanent 3-button wire navigation bar
+        FullScreenViewerHost()
         }
     }
 }
@@ -1729,7 +1766,11 @@ private fun MinimizedCallGreenTopBar(
     peerName: String,
     isVideo: Boolean,
     isConnected: Boolean,
+    isMuted: Boolean,
+    isSpeakerOn: Boolean,
     elapsedSecFlow: StateFlow<Long>,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
     onReturnToCall: () -> Unit,
     onEndCall: () -> Unit
 ) {
@@ -1742,25 +1783,28 @@ private fun MinimizedCallGreenTopBar(
         "Connecting..."
     }
     Surface(
-        color = Color(0xFF1EA952),
+        color = Color(0xFF16A34A),
         contentColor = Color.White,
-        shadowElevation = 4.dp,
+        shadowElevation = 6.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onReturnToCall)
             .testTag("minimized_call_green_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            // Tapping caller identity / timer returns to the full-screen call
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onReturnToCall)
+                    .padding(vertical = 4.dp)
+                    .testTag("minimized_call_return_area")
             ) {
                 Icon(
                     imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
@@ -1771,43 +1815,89 @@ private fun MinimizedCallGreenTopBar(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Tap to return to call • $peerName",
+                        text = peerName.ifBlank { "Active Call" },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = "$timerText • Tap to return",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = timerText,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                contentAlignment = Alignment.Center,
+
+            IconButton(
+                onClick = onToggleMute,
                 modifier = Modifier
                     .size(48.dp)
-                    .clickable(onClick = onEndCall)
+                    .testTag("minimized_call_mute_button")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            color = if (isMuted) Color.White else Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                        contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
+                        tint = if (isMuted) Color(0xFF14532D) else Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onToggleSpeaker,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("minimized_call_speaker_button")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            color = if (isSpeakerOn) Color.White else Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
+                        contentDescription = if (isSpeakerOn) "Switch to earpiece" else "Switch to speaker",
+                        tint = if (isSpeakerOn) Color(0xFF14532D) else Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onEndCall,
+                modifier = Modifier
+                    .size(48.dp)
                     .testTag("minimized_call_end_button")
             ) {
-                Surface(
-                    color = Color(0xFFE53935),
-                    shape = CircleShape,
-                    modifier = Modifier.size(34.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(Color(0xFFEF4444), shape = CircleShape)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.CallEnd,
-                            contentDescription = "End call",
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.CallEnd,
+                        contentDescription = "End call",
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
             }
         }

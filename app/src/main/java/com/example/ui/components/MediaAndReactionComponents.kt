@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -423,19 +424,90 @@ fun CustomEmojiInputDialog(
 }
 
 /**
- * WhatsApp-style Full-Screen Image Viewer with pure black background, pinch-to-zoom,
- * top bar (title, timestamp, download/forward), caption overlay, and live reaction pill + custom emoji picker.
+ * Global Activity-root controller for Full-Screen Image / GIF / Profile Photo viewer.
+ * Rendering inside the host Activity root Box (instead of a Compose Dialog window)
+ * guarantees 100% pure black edge-to-edge coverage behind permanent 3-button wire
+ * navigation bars on ColorOS, Realme UI, OxygenOS, MIUI, FuntouchOS, OneUI, and Pixel.
+ */
+object FullScreenViewerController {
+    data class Entry(
+        val key: Any,
+        val payload: FullScreenImagePayload,
+        val onDismiss: () -> Unit
+    )
+
+    private val _current = androidx.compose.runtime.mutableStateOf<Entry?>(null)
+    val current: Entry? get() = _current.value
+
+    fun show(key: Any, payload: FullScreenImagePayload, onDismiss: () -> Unit) {
+        _current.value = Entry(key = key, payload = payload, onDismiss = onDismiss)
+    }
+
+    fun updatePayload(key: Any, payload: FullScreenImagePayload, onDismiss: () -> Unit) {
+        if (_current.value?.key == key) {
+            _current.value = Entry(key = key, payload = payload, onDismiss = onDismiss)
+        }
+    }
+
+    fun dismiss(key: Any? = null) {
+        val cur = _current.value ?: return
+        if (key == null || cur.key == key) {
+            _current.value = null
+        }
+    }
+}
+
+/**
+ * Call-site wrapper that mounts the full-screen viewer directly in [FullScreenViewerHost]
+ * at the root of MainActivity so chat doodles never peek behind the 3-button nav bar.
  */
 @Composable
 fun FullScreenImageViewer(
     payload: FullScreenImagePayload,
     onDismiss: () -> Unit
 ) {
-    var showChrome by remember { mutableStateOf(true) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var showReactionBar by remember { mutableStateOf(false) }
-    var showCustomEmojiDialog by remember { mutableStateOf(false) }
+    val ownerKey = remember { Any() }
+    val latestOnDismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    DisposableEffect(ownerKey) {
+        FullScreenViewerController.show(ownerKey, payload) { latestOnDismiss() }
+        onDispose {
+            FullScreenViewerController.dismiss(ownerKey)
+        }
+    }
+    LaunchedEffect(ownerKey, payload) {
+        FullScreenViewerController.updatePayload(ownerKey, payload) { latestOnDismiss() }
+    }
+}
+
+/**
+ * Mounted once at the very top layer of MainActivity's edge-to-edge root Box.
+ */
+@Composable
+fun FullScreenViewerHost() {
+    val entry = FullScreenViewerController.current ?: return
+    val payload = entry.payload
+    val onDismiss = {
+        val cb = entry.onDismiss
+        FullScreenViewerController.dismiss(entry.key)
+        cb()
+    }
+    FullScreenImageViewerContent(payload = payload, onDismiss = onDismiss)
+}
+
+/**
+ * WhatsApp-style Full-Screen Image Viewer with pure black edge-to-edge background, pinch-to-zoom,
+ * top bar (title, timestamp, download/forward), bounded scrollable caption + Read more, and live reaction pill.
+ */
+@Composable
+private fun FullScreenImageViewerContent(
+    payload: FullScreenImagePayload,
+    onDismiss: () -> Unit
+) {
+    var showChrome by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(true) }
+    var scale by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableFloatStateOf(1f) }
+    var offset by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(Offset.Zero) }
+    var showReactionBar by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(false) }
+    var showCustomEmojiDialog by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(false) }
 
     val viewerCtx = androidx.compose.ui.platform.LocalContext.current
     val validLocalFile = remember(payload.localFile?.absolutePath) {
@@ -460,54 +532,59 @@ fun FullScreenImageViewer(
         mutableStateOf(validLocalFile != null || isUriOrUrl)
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
-        val view = LocalView.current
-        DisposableEffect(view) {
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            val activityWindow = view.context.findActivityWindow()
-            val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
-            val prevLightStatus = actController?.isAppearanceLightStatusBars
-            val prevLightNav = actController?.isAppearanceLightNavigationBars
+    BackHandler(enabled = true) {
+        if (showCustomEmojiDialog) {
+            showCustomEmojiDialog = false
+        } else {
+            onDismiss()
+        }
+    }
 
-            listOfNotNull(dialogWindow, activityWindow).forEach { w ->
-                WindowCompat.setDecorFitsSystemWindows(w, false)
-                @Suppress("DEPRECATION")
-                w.clearFlags(
-                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
-                        android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
-                )
-                @Suppress("DEPRECATION")
-                w.statusBarColor = android.graphics.Color.TRANSPARENT
-                @Suppress("DEPRECATION")
-                w.navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                    w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
-                }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    w.isStatusBarContrastEnforced = false
-                    w.isNavigationBarContrastEnforced = false
-                }
-                val ctrl = WindowCompat.getInsetsController(w, w.decorView)
-                ctrl.isAppearanceLightStatusBars = false
-                ctrl.isAppearanceLightNavigationBars = false
-            }
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val activityWindow = view.context.findActivityWindow()
+        val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val prevLightStatus = actController?.isAppearanceLightStatusBars
+        val prevLightNav = actController?.isAppearanceLightNavigationBars
 
-            onDispose {
-                if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
-                if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
+        activityWindow?.let { w ->
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+            @Suppress("DEPRECATION")
+            w.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+            )
+            @Suppress("DEPRECATION")
+            w.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            w.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
             }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                w.isStatusBarContrastEnforced = false
+                w.isNavigationBarContrastEnforced = false
+            }
+            val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+            ctrl.isAppearanceLightStatusBars = false
+            ctrl.isAppearanceLightNavigationBars = false
         }
 
-        val safeTopDp = rememberSafeStatusBarTopDp()
-        val safeBottomDp = rememberSafeNavigationBarBottomDp()
+        onDispose {
+            if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
+            if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
+        }
+    }
 
+    val safeTopDp = rememberSafeStatusBarTopDp()
+    val safeBottomDp = rememberSafeNavigationBarBottomDp()
+
+    // Pure black Box covering 100% of the Activity root window (all the way behind the 3-button wire nav bar)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()

@@ -79,7 +79,7 @@ private const val ANNOTATION_LINK_TAG = "UCHAT_LINK"
 private const val ANNOTATION_EMAIL_TAG = "UCHAT_EMAIL"
 
 private val AUTO_LINK_REGEX = Regex(
-    """(?i)(mailto:[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|(https?://[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|(www\.[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)"""
+    """(?i)(mailto:[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,24})|(https?://[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|(www\.[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|((?<![@\w/.\-])(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:dev|app|com|org|net|io|co|in|ai|me|xyz|info|biz|site|online|store|shop|blog|tech|pro|cloud|page|pages|live|tv|gg|ly|to|cc|uk|us|ca|au|de|fr|jp|edu|gov|mil|int|club|space|fun|top|vip|link|click|world|studio|design|digital|media|network|news|social|chat|web)(?:/[\w\-._~:/?#\[\]@!$&'()*+,;=%]*)?\b)"""
 )
 
 data class RichTextColorSwatch(

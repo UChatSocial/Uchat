@@ -654,9 +654,18 @@ fun WebRtcVideoRenderer(
     }
 }
 
-private val URL_REGEX = Regex("(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)")
+private val URL_REGEX = Regex(
+    """(?i)(https?://[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|(www\.[\w\-._~:/?#\[\]@!$&'()*+,;=%]+)|((?<![@\w/.\-])(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:dev|app|com|org|net|io|co|in|ai|me|xyz|info|biz|site|online|store|shop|blog|tech|pro|cloud|page|pages|live|tv|gg|ly|to|cc|uk|us|ca|au|de|fr|jp|edu|gov|mil|int|club|space|fun|top|vip|link|click|world|studio|design|digital|media|network|news|social|chat|web)(?:/[\w\-._~:/?#\[\]@!$&'()*+,;=%]*)?\b)"""
+)
 
-fun extractFirstUrl(text: String): String? = URL_REGEX.find(text)?.value
+fun extractFirstUrl(text: String): String? {
+    val raw = URL_REGEX.find(text)?.value?.trimEnd('.', ',', ';', ')', '!') ?: return null
+    return if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+        raw
+    } else {
+        "https://$raw"
+    }
+}
 
 fun formatTimestampShort(timestamp: AppTimestamp?): String {
     val date = timestamp?.toDate() ?: return ""

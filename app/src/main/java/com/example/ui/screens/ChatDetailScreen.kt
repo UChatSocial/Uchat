@@ -116,12 +116,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -810,12 +813,12 @@ fun ChatDetailScreen(
                     wallpaperStyle = settings.wallpaperStyle,
                     modifier = Modifier.fillMaxSize()
                 )
-                Column(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
+                val densityLocal = LocalDensity.current
+                val navBottomSafeDp = com.example.ui.components.rememberSafeNavigationBarBottomDp()
+                var composerOverlayHeightDp by remember { mutableStateOf(84.dp) }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize()) {
                 when (messagesState) {
                     is UiState.Loading -> {
                         CircularProgressIndicator(
@@ -884,7 +887,12 @@ fun ChatDetailScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 12.dp,
+                                    bottom = composerOverlayHeightDp + 14.dp
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (showE2eeTopBanner) {
@@ -1032,10 +1040,36 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Floating Telegram-style Reply Banner + Single Floating Message Pill over Doodle Wallpaper
+            // Smooth disappearing fade / frosted veil underneath the floating composer pill & wire nav bar
+            val bottomFadeBase = if (LocalUChatColors.current.isDarkTheme) Color(0xFF0A0D12) else Color(0xFFF3F6F9)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(composerOverlayHeightDp.coerceAtLeast(navBottomSafeDp + 80.dp) + 18.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Transparent,
+                                0.35f to bottomFadeBase.copy(alpha = 0.28f),
+                                0.68f to bottomFadeBase.copy(alpha = 0.66f),
+                                1.00f to bottomFadeBase.copy(alpha = 0.90f)
+                            )
+                        )
+                    )
+            )
+
+            // Floating Telegram-style Reply Banner + Single Floating Message Pill over Doodle Wallpaper & Messages
             Column(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val hDp = with(densityLocal) { coords.size.height.toDp() }
+                        if (hDp > 0.dp && kotlin.math.abs((hDp - composerOverlayHeightDp).value) > 2f) {
+                            composerOverlayHeightDp = hDp
+                        }
+                    }
                     .safeNavAndImePadding()
             ) {
             replyTarget?.let { target ->
@@ -3095,30 +3129,6 @@ private fun MessageBubbleItem(
                                     onOpenUrl = onOpenUrl,
                                     onLongPress = onLongPress
                                 )
-                                val firstUrl = remember(message.text) { extractFirstUrl(stripRichFormatting(message.text)) }
-                                if (firstUrl != null) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Surface(
-                                        color = bubbleSubtleSurface,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenUrl(firstUrl) }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(8.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = firstUrl,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }

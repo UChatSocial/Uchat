@@ -12,7 +12,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -64,6 +68,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -99,8 +104,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -108,6 +115,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -603,6 +612,9 @@ fun ActiveCallOverlay(
     onDismissBusy: () -> Unit = {},
     minimized: Boolean = false,
     onMinimize: () -> Unit = {},
+    externalMuteToggleSignal: Long = 0L,
+    externalSpeakerToggleSignal: Long = 0L,
+    onAudioStateSnapshot: (micMuted: Boolean, speakerOn: Boolean) -> Unit = { _, _ -> },
     onCallStatusSnapshot: (elapsedSec: Long, isConnected: Boolean, isIncomingRinging: Boolean) -> Unit = { _, _, _ -> },
     onPublishOffer: (String) -> Unit,
     onAcceptWithAnswer: (String) -> Unit,
@@ -630,9 +642,32 @@ fun ActiveCallOverlay(
     var micMuted by remember(call.id) { mutableStateOf(false) }
     var speakerOn by remember(call.id) { mutableStateOf(isVideo) }
     val latestSpeakerOn by rememberUpdatedState(speakerOn)
+    val latestOnAudioStateSnapshot by rememberUpdatedState(onAudioStateSnapshot)
     var cameraOn by remember(call.id) { mutableStateOf(isVideo) }
     var controlsVisible by remember(call.id) { mutableStateOf(true) }
     var showEncryptionDialog by remember(call.id) { mutableStateOf(false) }
+    var lastHandledMuteSignal by remember(call.id) { mutableLongStateOf(externalMuteToggleSignal) }
+    var lastHandledSpeakerSignal by remember(call.id) { mutableLongStateOf(externalSpeakerToggleSignal) }
+
+    LaunchedEffect(call.id, micMuted, speakerOn) {
+        latestOnAudioStateSnapshot(micMuted, speakerOn)
+    }
+
+    LaunchedEffect(call.id, externalMuteToggleSignal) {
+        if (externalMuteToggleSignal != lastHandledMuteSignal) {
+            lastHandledMuteSignal = externalMuteToggleSignal
+            val next = !micMuted
+            micMuted = next
+            CallAudioController.setMicrophoneMute(context, next)
+        }
+    }
+
+    LaunchedEffect(call.id, externalSpeakerToggleSignal) {
+        if (externalSpeakerToggleSignal != lastHandledSpeakerSignal) {
+            lastHandledSpeakerSignal = externalSpeakerToggleSignal
+            speakerOn = !speakerOn
+        }
+    }
     val elapsedSecFlow = remember(call.id) { MutableStateFlow(0L) }
     var calleeAccepted by remember(call.id) {
         mutableStateOf(isOutgoing || call.status != "ringing" || autoAcceptIncoming)
@@ -979,11 +1014,14 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Consume system Back while full-screen call UI is active (no accidental minimize / background leak)
+    // Pressing Back on a picked-up or outgoing call minimizes it into the green top bar so the user can keep using UChat
     BackHandler(enabled = !minimized) {
-        if (isPeerBusy) {
-            CallAudioController.resetAudioRouting(context)
-            onDismissBusy()
+        when {
+            isPeerBusy -> {
+                CallAudioController.resetAudioRouting(context)
+                onDismissBusy()
+            }
+            !isIncomingRinging -> onMinimize()
         }
     }
 
@@ -1177,80 +1215,270 @@ fun ActiveCallOverlay(
             }
         }
 
-        // 4. Caller / Peer header identity & live glass status pill
-        val headerTopPadding by animateDpAsState(
-            targetValue = when {
-                showRemoteFullScreen -> 18.dp
-                else -> 58.dp
-            },
-            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-            label = "call_header_top_padding"
-        )
-        AnimatedVisibility(
-            visible = !showRemoteFullScreen || controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(
-                    top = headerTopPadding,
-                    start = if (showRemoteFullScreen) 24.dp else 20.dp,
-                    end = if (showLocalPiP) 136.dp else 20.dp
-                )
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val routePrefix = if (isLiveConnected) {
-                    if (speakerOn) "Speaker • " else "Earpiece • "
-                } else ""
-                val transportSuffix = when {
-                    isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
-                    isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
-                    else -> ""
+        // 4. Clean, modern, zero-overlap Call Chrome (responsive Column for voice/preview, fading overlay for live remote video)
+        val canMinimizeCall = !isPeerBusy && !isIncomingRinging
+        val routePrefix = if (isLiveConnected) {
+            if (speakerOn) "Speaker • " else "Earpiece • "
+        } else ""
+        val transportSuffix = when {
+            isLiveConnected && rtcState.transportMode.isNotBlank() -> " • ${rtcState.transportMode}"
+            isLiveConnected && rtcState.usingCloudflareRealtime -> " • HD"
+            else -> ""
+        }
+        val eyebrowText = when {
+            isPeerBusy -> "LINE BUSY"
+            isIncomingRinging -> if (isVideo) "INCOMING VIDEO" else "INCOMING CALL"
+            call.status == "ringing" && isOutgoing -> if (isVideo) "VIDEO CALLING" else "CALLING"
+            isLiveConnected -> if (isVideo) "VIDEO CALL" else "VOICE CALL"
+            else -> "CONNECTING"
+        }
+        val e2eeLabel = if (callVerification.isVerifiedReady) {
+            callVerification.emojiStrip
+        } else {
+            "End-to-end encrypted"
+        }
+        val statusDotColor = when {
+            isPeerBusy -> Color(0xFFEF4444)
+            isLiveConnected -> Color(0xFF22C55E)
+            else -> Color(0xFF60A5FA)
+        }
+        val shouldPulseAvatar = !isPeerBusy && (isIncomingRinging || (call.status == "ringing" && isOutgoing))
+
+        if (showRemoteFullScreen) {
+            // Live Remote Video Call Overlay (fading top bar + bottom frosted dock)
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(
+                        top = 12.dp,
+                        start = 12.dp,
+                        end = if (showLocalPiP) 138.dp else 16.dp
+                    )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (canMinimizeCall) {
+                        CallTopIconCircleButton(
+                            icon = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Minimize call",
+                            onClick = onMinimize,
+                            testTag = "call_minimize_button"
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = peerDisplayName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                            )
+                            CallStatusPillText(
+                                isLiveConnected = isLiveConnected,
+                                elapsedSecFlow = elapsedSecFlow,
+                                staticStatusLabel = staticStatusLabel,
+                                routePrefix = routePrefix,
+                                transportSuffix = transportSuffix
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 3 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CallE2eePill(
+                        label = e2eeLabel,
+                        verified = callVerification.isVerifiedReady,
+                        onClick = { showEncryptionDialog = true }
+                    )
+                    ModernCallControlDock(
+                        isVideo = true,
+                        isRingingOutgoing = false,
+                        micMuted = micMuted,
+                        speakerOn = speakerOn,
+                        cameraOn = cameraOn,
+                        onToggleMute = {
+                            val next = !micMuted
+                            micMuted = next
+                            rtcEngine?.setMicMuted(next)
+                            CallAudioController.setMicrophoneMute(context, next)
+                        },
+                        onToggleSpeaker = { speakerOn = !speakerOn },
+                        onToggleCamera = {
+                            if (!hasCameraPermission) {
+                                requestMissingCallPermissions()
+                            } else {
+                                cameraOn = !cameraOn
+                                rtcEngine?.setCameraEnabled(cameraOn)
+                            }
+                        },
+                        onFlipCamera = {
+                            if (hasCameraPermission && cameraOn) {
+                                rtcEngine?.switchCamera()
+                            }
+                        },
+                        onEnd = {
+                            rtcEngine?.release()
+                            CallAudioController.resetAudioRouting(context)
+                            onEnd(elapsedSecFlow.value)
+                        }
+                    )
+                }
+            }
+        } else {
+            // Non-overlapping responsive Column for ALL voice calls, busy state, and pre-connect video previews
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .safeNavigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Top Bar: Minimize button + centered clean E2EE lock pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.CenterStart) {
+                        if (canMinimizeCall) {
+                            CallTopIconCircleButton(
+                                icon = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Minimize call",
+                                onClick = onMinimize,
+                                testTag = "call_minimize_button"
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CallE2eePill(
+                            label = e2eeLabel,
+                            verified = callVerification.isVerifiedReady,
+                            onClick = { showEncryptionDialog = true }
+                        )
+                    }
+                    Spacer(modifier = Modifier.size(48.dp))
                 }
 
-                if (!isVideo || isPeerBusy) {
-                    val voiceEyebrow = when {
-                        isPeerBusy -> "LINE BUSY"
-                        isIncomingVoiceCall -> "INCOMING CALL"
-                        call.status == "ringing" && isOutgoing -> "CALLING..."
-                        isLiveConnected -> "VOICE CALL"
-                        else -> "CONNECTING..."
-                    }
-                    val voiceEyebrowColor = if (isPeerBusy) {
-                        Color(0xFFFFB4AB)
-                    } else {
-                        Color.White.copy(alpha = 0.90f)
-                    }
-                    val showVoicePulses = !isPeerBusy && (isIncomingVoiceCall || (call.status == "ringing" && isOutgoing))
+                // Flexible Center Identity Region (mathematically guaranteed never to collide with top or bottom controls)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = if (showLocalFullScreenPreview) Alignment.TopCenter else Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (showLocalFullScreenPreview) 20.dp else 0.dp, bottom = 12.dp)
+                    ) {
+                        if (!showLocalFullScreenPreview) {
+                            ModernCallAvatar(
+                                displayName = peerDisplayName,
+                                avatarBase64 = peerAvatarBase64,
+                                pulsing = shouldPulseAvatar,
+                                size = 112.dp
+                            )
+                            Spacer(Modifier.height(22.dp))
+                        }
 
-                    IncomingVoiceCallerHeader(
-                        peerDisplayName = peerDisplayName,
-                        peerUsername = call.peerUsername(myUid),
-                        peerAvatarBase64 = peerAvatarBase64,
-                        callVerification = callVerification,
-                        onShowEncryptionDialog = { showEncryptionDialog = true },
-                        eyebrowText = voiceEyebrow,
-                        eyebrowColor = voiceEyebrowColor,
-                        showPulseRings = showVoicePulses,
-                        statusContent = if (isIncomingVoiceCall) {
-                            null
-                        } else {
-                            {
-                                LiquidGlassStatusPill(
-                                    dotColor = when {
-                                        isPeerBusy -> Color(0xFFFF5252)
-                                        isLiveConnected -> Color(0xFF25D366)
-                                        else -> Color(0xFF60A5FA)
-                                    },
-                                    isAlert = isPeerBusy,
-                                    modifier = Modifier.testTag(if (isPeerBusy) "call_peer_busy_pill" else "call_status_pill")
+                        Text(
+                            text = eyebrowText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.6.sp,
+                            color = if (isPeerBusy) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.68f),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = peerDisplayName,
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        val handle = call.peerUsername(myUid).trim()
+                        if (handle.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "@$handle",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.68f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!isIncomingVoiceCall) {
+                            Spacer(Modifier.height(14.dp))
+                            Surface(
+                                color = if (isPeerBusy) Color(0x40EF4444) else Color.Black.copy(alpha = 0.30f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (isPeerBusy) Color(0x80F87171) else Color.White.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(50)
+                                    )
+                                    .testTag(if (isPeerBusy) "call_peer_busy_pill" else "call_status_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
                                     if (isPeerBusy) {
                                         Text(
-                                            text = "$busyPeerLabel Busy in Another Call",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = "$busyPeerLabel busy on another call",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = Color.White,
                                             textAlign = TextAlign.Center,
                                             maxLines = 2
@@ -1267,311 +1495,177 @@ fun ActiveCallOverlay(
                                 }
                             }
                         }
-                    )
-                } else {
-                    // Video call header (compact when remote video is full-screen)
-                    if (!showRemoteFullScreen) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(118.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.18f))
-                                .border(1.5.dp, Color.White.copy(alpha = 0.62f), CircleShape)
-                        ) {
-                            UserAvatar(
-                                name = peerDisplayName,
-                                avatarBase64 = peerAvatarBase64,
-                                size = 104.dp
-                            )
-                        }
-                        Spacer(Modifier.height(16.dp))
-                    }
-                    Text(
-                        text = peerDisplayName,
-                        style = if (showRemoteFullScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
-                    if (!showRemoteFullScreen) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "@${call.peerUsername(myUid)}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color.White.copy(alpha = 0.88f)
-                        )
-                    }
-                    Spacer(Modifier.height(if (showRemoteFullScreen) 6.dp else 14.dp))
-                    LiquidGlassStatusPill(
-                        dotColor = if (isLiveConnected) Color(0xFF25D366) else Color(0xFF60A5FA),
-                        isAlert = false,
-                        modifier = Modifier.testTag("call_status_pill")
-                    ) {
-                        CallStatusPillText(
-                            isLiveConnected = isLiveConnected,
-                            elapsedSecFlow = elapsedSecFlow,
-                            staticStatusLabel = staticStatusLabel,
-                            routePrefix = routePrefix,
-                            transportSuffix = transportSuffix
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.42f),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .border(
-                                1.dp,
-                                Color.White.copy(alpha = if (callVerification.isVerifiedReady) 0.48f else 0.30f),
-                                RoundedCornerShape(50)
-                            )
-                            .clickable { showEncryptionDialog = true }
-                            .testTag("call_e2ee_badge")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "End-to-end encrypted call",
-                                tint = Color(0xFF25D366),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (callVerification.isVerifiedReady) {
-                                    callVerification.emojiStrip
-                                } else {
-                                    "End-to-End Encrypted"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.94f),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-                if (!isPeerBusy && !hasAudioPermission && permissionsChecked) {
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { requestMissingCallPermissions() },
-                        modifier = Modifier.testTag("call_allow_mic_button")
-                    ) {
-                        Text("Allow Microphone")
-                    }
-                } else if (!isPeerBusy && isVideo && !hasCameraPermission && permissionsChecked) {
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { requestMissingCallPermissions() },
-                        modifier = Modifier.testTag("call_allow_camera_button")
-                    ) {
-                        Text("Allow Camera")
-                    }
-                }
-                if (!isPeerBusy && isVideo && rtcState.cameraError != null && hasCameraPermission) {
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(
-                        onClick = { rtcEngine?.retryCamera() },
-                        modifier = Modifier.testTag("call_retry_camera_button")
-                    ) {
-                        Text(
-                            text = rtcState.cameraError ?: "Retry Camera",
-                            color = Color(0xFFFFD60A),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-                if (!isPeerBusy && rtcState.errorMessage != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = rtcState.errorMessage ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        }
 
-        // 5. Bottom Floating Call Controls Dock (incoming swipe pill -> glassmorphism liquid-glass controls dock)
-        AnimatedVisibility(
-            visible = isIncomingVoiceCall,
-            enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 3 },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(220)) { it / 2 },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .safeNavigationBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 36.dp)
-                .fillMaxWidth()
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                IncomingVoiceSwipeGlassDock(
-                    onSwipeAmbientBiasChanged = { bias -> incomingSwipeBias = bias },
-                    onCommitTransitionStarted = {
-                        CallAudioController.stopAllTones()
-                    },
-                    onAccept = {
-                        CallAudioController.stopAllTones()
-                        requestMissingCallPermissions()
-                        calleeAccepted = true
-                    },
-                    onReject = {
-                        CallAudioController.stopAllTones()
-                        onReject()
-                    }
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = !isIncomingVoiceCall && (!showRemoteFullScreen || controlsVisible || isIncomingRinging || isPeerBusy),
-            enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 3 },
-            exit = fadeOut(tween(180)),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .safeNavigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 22.dp)
-                .fillMaxWidth()
-        ) {
-            GlassmorphismCallControlContainer(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (isPeerBusy) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp, horizontal = 24.dp)
-                    ) {
-                        LiquidGlassCallOptionButton(
-                            icon = Icons.Filled.CallEnd,
-                            label = "Close",
-                            destructive = true,
-                            buttonSizeDp = 64,
-                            onClick = {
-                                CallAudioController.resetAudioRouting(context)
-                                onDismissBusy()
-                            },
-                            testTag = "call_busy_close_button"
-                        )
-                    }
-                } else if (isIncomingRinging) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 22.dp, horizontal = 40.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LiquidGlassCallOptionButton(
-                            icon = Icons.Filled.CallEnd,
-                            label = "Decline",
-                            destructive = true,
-                            buttonSizeDp = 64,
-                            onClick = {
-                                CallAudioController.stopAllTones()
-                                onReject()
-                            },
-                            testTag = "call_reject_button"
-                        )
-                        LiquidGlassCallOptionButton(
-                            icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                            label = "Accept",
-                            active = true,
-                            activeAccent = Color(0xFF22C55E),
-                            buttonSizeDp = 64,
-                            onClick = {
-                                CallAudioController.stopAllTones()
-                                requestMissingCallPermissions()
-                                calleeAccepted = true
-                            },
-                            testTag = "call_accept_button"
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp, horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            LiquidGlassCallOptionButton(
-                                icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                label = if (micMuted) "Unmute" else "Mute",
-                                active = micMuted,
-                                buttonSizeDp = if (isVideo) 56 else 62,
-                                onClick = {
-                                    micMuted = !micMuted
-                                    rtcEngine?.setMicMuted(micMuted)
-                                    CallAudioController.setMicrophoneMute(context, micMuted)
-                                },
-                                testTag = "call_mute_button"
-                            )
-                            if (isVideo) {
-                                LiquidGlassCallOptionButton(
-                                    icon = if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                                    label = if (cameraOn) "Video" else "Cam Off",
-                                    active = !cameraOn,
-                                    buttonSizeDp = 56,
-                                    onClick = {
-                                        if (!hasCameraPermission) {
-                                            requestMissingCallPermissions()
-                                        } else {
-                                            cameraOn = !cameraOn
-                                            rtcEngine?.setCameraEnabled(cameraOn)
-                                        }
-                                    },
-                                    testTag = "call_camera_toggle_button"
-                                )
-                                LiquidGlassCallOptionButton(
-                                    icon = Icons.Filled.Cameraswitch,
-                                    label = "Flip",
-                                    active = false,
-                                    buttonSizeDp = 56,
-                                    onClick = {
-                                        if (hasCameraPermission && cameraOn) {
-                                            rtcEngine?.switchCamera()
-                                        }
-                                    },
-                                    testTag = "call_flip_camera_button"
+                        if (!isPeerBusy && !hasAudioPermission && permissionsChecked) {
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = { requestMissingCallPermissions() },
+                                modifier = Modifier.testTag("call_allow_mic_button")
+                            ) {
+                                Text("Allow Microphone")
+                            }
+                        } else if (!isPeerBusy && isVideo && !hasCameraPermission && permissionsChecked) {
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = { requestMissingCallPermissions() },
+                                modifier = Modifier.testTag("call_allow_camera_button")
+                            ) {
+                                Text("Allow Camera")
+                            }
+                        }
+                        if (!isPeerBusy && isVideo && rtcState.cameraError != null && hasCameraPermission) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { rtcEngine?.retryCamera() },
+                                modifier = Modifier.testTag("call_retry_camera_button")
+                            ) {
+                                Text(
+                                    text = rtcState.cameraError ?: "Retry Camera",
+                                    color = Color(0xFFFDE047),
+                                    style = MaterialTheme.typography.labelMedium
                                 )
                             }
-                            LiquidGlassCallOptionButton(
-                                icon = if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
-                                label = if (speakerOn) "Speaker" else "Earpiece",
-                                active = speakerOn,
-                                activeAccent = Color(0xFF22C55E),
-                                buttonSizeDp = if (isVideo) 56 else 62,
-                                onClick = {
-                                    speakerOn = !speakerOn
-                                },
-                                testTag = "call_speaker_button"
+                        }
+                        if (!isPeerBusy && rtcState.errorMessage != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = rtcState.errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFCA5A5),
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Spacer(Modifier.height(18.dp))
-                        LiquidGlassCallOptionButton(
-                            icon = Icons.Filled.CallEnd,
-                            label = if (call.status == "ringing" && isOutgoing) "Cancel" else "End Call",
-                            destructive = true,
-                            buttonSizeDp = 64,
-                            onClick = {
-                                rtcEngine?.release()
-                                CallAudioController.resetAudioRouting(context)
-                                onEnd(elapsedSecFlow.value)
-                            },
-                            testTag = "call_end_button"
-                        )
+                    }
+                }
+
+                // Bottom Controls Slot (fixed inside Column so overlap is impossible)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp, top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isIncomingVoiceCall -> {
+                            IncomingVoiceSwipeGlassDock(
+                                onSwipeAmbientBiasChanged = { bias -> incomingSwipeBias = bias },
+                                onCommitTransitionStarted = {
+                                    CallAudioController.stopAllTones()
+                                },
+                                onAccept = {
+                                    CallAudioController.stopAllTones()
+                                    requestMissingCallPermissions()
+                                    calleeAccepted = true
+                                },
+                                onReject = {
+                                    CallAudioController.stopAllTones()
+                                    onReject()
+                                }
+                            )
+                        }
+                        isPeerBusy -> {
+                            Surface(
+                                color = Color(0xCC161A22),
+                                shape = RoundedCornerShape(34.dp),
+                                modifier = Modifier
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(34.dp))
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 40.dp, vertical = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    FlatCallActionButton(
+                                        icon = Icons.Filled.CallEnd,
+                                        label = "Close",
+                                        containerColor = Color(0xFFEF4444),
+                                        contentColor = Color.White,
+                                        circleSize = 60.dp,
+                                        onClick = {
+                                            CallAudioController.resetAudioRouting(context)
+                                            onDismissBusy()
+                                        },
+                                        testTag = "call_busy_close_button"
+                                    )
+                                }
+                            }
+                        }
+                        isIncomingRinging -> {
+                            Surface(
+                                color = Color(0xCC161A22),
+                                shape = RoundedCornerShape(34.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(34.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 36.dp, vertical = 20.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FlatCallActionButton(
+                                        icon = Icons.Filled.CallEnd,
+                                        label = "Decline",
+                                        containerColor = Color(0xFFEF4444),
+                                        contentColor = Color.White,
+                                        circleSize = 62.dp,
+                                        onClick = {
+                                            CallAudioController.stopAllTones()
+                                            onReject()
+                                        },
+                                        testTag = "call_reject_button"
+                                    )
+                                    FlatCallActionButton(
+                                        icon = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                                        label = "Accept",
+                                        containerColor = Color(0xFF22C55E),
+                                        contentColor = Color.White,
+                                        circleSize = 62.dp,
+                                        onClick = {
+                                            CallAudioController.stopAllTones()
+                                            requestMissingCallPermissions()
+                                            calleeAccepted = true
+                                        },
+                                        testTag = "call_accept_button"
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            ModernCallControlDock(
+                                isVideo = isVideo,
+                                isRingingOutgoing = call.status == "ringing" && isOutgoing,
+                                micMuted = micMuted,
+                                speakerOn = speakerOn,
+                                cameraOn = cameraOn,
+                                onToggleMute = {
+                                    val next = !micMuted
+                                    micMuted = next
+                                    rtcEngine?.setMicMuted(next)
+                                    CallAudioController.setMicrophoneMute(context, next)
+                                },
+                                onToggleSpeaker = { speakerOn = !speakerOn },
+                                onToggleCamera = {
+                                    if (!hasCameraPermission) {
+                                        requestMissingCallPermissions()
+                                    } else {
+                                        cameraOn = !cameraOn
+                                        rtcEngine?.setCameraEnabled(cameraOn)
+                                    }
+                                },
+                                onFlipCamera = {
+                                    if (hasCameraPermission && cameraOn) {
+                                        rtcEngine?.switchCamera()
+                                    }
+                                },
+                                onEnd = {
+                                    rtcEngine?.release()
+                                    CallAudioController.resetAudioRouting(context)
+                                    onEnd(elapsedSecFlow.value)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1711,7 +1805,304 @@ private fun CallStatusPillText(
     Text(
         text = "$routePrefix$label$transportSuffix",
         style = MaterialTheme.typography.labelLarge,
-        color = Color.White
+        fontWeight = FontWeight.Medium,
+        color = Color.White,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
     )
+}
+
+@Composable
+private fun CallTopIconCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(48.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallE2eePill(
+    label: String,
+    verified: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.28f),
+        shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .border(
+                width = 0.8.dp,
+                color = Color.White.copy(alpha = if (verified) 0.30f else 0.14f),
+                shape = RoundedCornerShape(50)
+            )
+            .clickable(onClick = onClick)
+            .testTag("call_e2ee_badge")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "End-to-end encrypted",
+                tint = Color(0xFF4ADE80),
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModernCallAvatar(
+    displayName: String,
+    avatarBase64: String?,
+    pulsing: Boolean,
+    size: Dp
+) {
+    val pulseScale: Float
+    val pulseAlpha: Float
+    if (pulsing) {
+        val transition = rememberInfiniteTransition(label = "call_avatar_pulse")
+        val progress by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "call_avatar_pulse_progress"
+        )
+        pulseScale = 1f + (progress * 0.42f)
+        pulseAlpha = (1f - progress) * 0.28f
+    } else {
+        pulseScale = 1f
+        pulseAlpha = 0f
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(size * 1.44f)
+    ) {
+        if (pulsing) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .scale(pulseScale)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = pulseAlpha))
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(size + 8.dp)
+                .clip(CircleShape)
+                .border(1.5.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+        ) {
+            UserAvatar(
+                name = displayName,
+                avatarBase64 = avatarBase64,
+                size = size
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModernCallControlDock(
+    isVideo: Boolean,
+    isRingingOutgoing: Boolean,
+    micMuted: Boolean,
+    speakerOn: Boolean,
+    cameraOn: Boolean,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onToggleCamera: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onEnd: () -> Unit
+) {
+    Surface(
+        color = Color(0xCC161A22),
+        shape = RoundedCornerShape(34.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(34.dp))
+    ) {
+        if (!isVideo) {
+            // Sleek single-row voice call dock: Mute • Speaker/Earpiece • End/Cancel
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Top
+            ) {
+                FlatCallActionButton(
+                    icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    label = if (micMuted) "Unmute" else "Mute",
+                    containerColor = if (micMuted) Color.White else Color.White.copy(alpha = 0.14f),
+                    contentColor = if (micMuted) Color(0xFF11141B) else Color.White,
+                    circleSize = 58.dp,
+                    onClick = onToggleMute,
+                    testTag = "call_mute_button"
+                )
+                FlatCallActionButton(
+                    icon = if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
+                    label = if (speakerOn) "Speaker" else "Earpiece",
+                    containerColor = if (speakerOn) Color(0xFF22C55E) else Color.White.copy(alpha = 0.14f),
+                    contentColor = Color.White,
+                    circleSize = 58.dp,
+                    onClick = onToggleSpeaker,
+                    testTag = "call_speaker_button"
+                )
+                FlatCallActionButton(
+                    icon = Icons.Filled.CallEnd,
+                    label = if (isRingingOutgoing) "Cancel" else "End",
+                    containerColor = Color(0xFFEF4444),
+                    contentColor = Color.White,
+                    circleSize = 58.dp,
+                    onClick = onEnd,
+                    testTag = "call_end_button"
+                )
+            }
+        } else {
+            // Balanced video call dock: 4 controls row + crisp End button row
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    FlatCallActionButton(
+                        icon = if (micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                        label = if (micMuted) "Unmute" else "Mute",
+                        containerColor = if (micMuted) Color.White else Color.White.copy(alpha = 0.14f),
+                        contentColor = if (micMuted) Color(0xFF11141B) else Color.White,
+                        circleSize = 52.dp,
+                        onClick = onToggleMute,
+                        testTag = "call_mute_button"
+                    )
+                    FlatCallActionButton(
+                        icon = if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                        label = if (cameraOn) "Video" else "Cam off",
+                        containerColor = if (!cameraOn) Color.White else Color.White.copy(alpha = 0.14f),
+                        contentColor = if (!cameraOn) Color(0xFF11141B) else Color.White,
+                        circleSize = 52.dp,
+                        onClick = onToggleCamera,
+                        testTag = "call_camera_toggle_button"
+                    )
+                    FlatCallActionButton(
+                        icon = Icons.Filled.Cameraswitch,
+                        label = "Flip",
+                        containerColor = Color.White.copy(alpha = 0.14f),
+                        contentColor = Color.White,
+                        circleSize = 52.dp,
+                        onClick = onFlipCamera,
+                        testTag = "call_flip_camera_button"
+                    )
+                    FlatCallActionButton(
+                        icon = if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Hearing,
+                        label = if (speakerOn) "Speaker" else "Earpiece",
+                        containerColor = if (speakerOn) Color(0xFF22C55E) else Color.White.copy(alpha = 0.14f),
+                        contentColor = Color.White,
+                        circleSize = 52.dp,
+                        onClick = onToggleSpeaker,
+                        testTag = "call_speaker_button"
+                    )
+                }
+                FlatCallActionButton(
+                    icon = Icons.Filled.CallEnd,
+                    label = if (isRingingOutgoing) "Cancel" else "End Call",
+                    containerColor = Color(0xFFEF4444),
+                    contentColor = Color.White,
+                    circleSize = 58.dp,
+                    onClick = onEnd,
+                    testTag = "call_end_button"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlatCallActionButton(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    circleSize: Dp,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(circleSize)
+                .clip(CircleShape)
+                .background(containerColor)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(25.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.90f),
+            maxLines = 1
+        )
+    }
 }
 
