@@ -153,6 +153,7 @@ import com.example.data.security.AppLockMode
 import com.example.data.supabase.UChatSession
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FullScreenViewerHost
+import com.example.ui.components.MediaEditorOverlayHost
 import com.example.ui.components.Ps5WelcomeOverlay
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StatusBarUpdateLoadingBar
@@ -230,6 +231,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         @Suppress("DEPRECATION")
         window.clearFlags(
             WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
@@ -1757,6 +1759,10 @@ private fun AuthenticatedUChatApp(
         // Global Full-Screen Image / GIF / Profile Picture Viewer painted inside the Activity root window
         // so pure black spans 100% edge-to-edge behind the permanent 3-button wire navigation bar
         FullScreenViewerHost()
+
+        // Global Full-Screen Multi-Image Preview & Editor painted inside the Activity root window
+        // so pure black spans 100% edge-to-edge behind the permanent 3-button wire navigation bar
+        MediaEditorOverlayHost()
         }
     }
 }

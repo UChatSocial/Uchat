@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -177,30 +178,22 @@ fun UChatInAppBrowserDialog(
     }
     val isHttps = remember(currentUrl) { currentUrl.startsWith("https://", ignoreCase = true) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f)
-
-        BackHandler {
-            val wv = webViewRef
-            if (wv != null && wv.canGoBack()) {
-                wv.goBack()
-            } else {
-                onDismiss()
-            }
+    BackHandler {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            onDismiss()
         }
+    }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .testTag("uchat_in_app_browser")
-        ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+            .testTag("uchat_in_app_browser")
+    ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 2.dp
@@ -454,14 +447,13 @@ fun UChatInAppBrowserDialog(
             }
         }
 
-        DisposableEffect(Unit) {
-            onDispose {
-                runCatching {
-                    webViewRef?.stopLoading()
-                    webViewRef?.destroy()
-                }
-                webViewRef = null
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
             }
+            webViewRef = null
         }
     }
 

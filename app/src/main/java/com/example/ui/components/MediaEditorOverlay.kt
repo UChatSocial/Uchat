@@ -78,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,9 +110,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -356,6 +354,59 @@ private fun bitmapToOptimizedJpegBase64(bitmap: Bitmap, quality: Int = 86, maxBy
 }
 
 /**
+ * Renders the WhatsApp-style media editor directly inside the Activity root window
+ * (avoiding a separate DialogWindow that older/short MIUI & ColorOS devices clip above
+ * the permanent 3-button navigation bar).
+ */
+object MediaEditorOverlayController {
+    class Entry(
+        val key: Any,
+        initialUris: List<Uri>,
+        recipientLabel: String,
+        onAddMoreClick: (() -> Unit)?,
+        onRemoveUri: ((Uri) -> Unit)?,
+        onSaveMessage: ((String) -> Unit)?,
+        onDismiss: () -> Unit,
+        onSend: (List<EditedMediaOutput>) -> Unit
+    ) {
+        var initialUris by mutableStateOf(initialUris)
+        var recipientLabel by mutableStateOf(recipientLabel)
+        var onAddMoreClick by mutableStateOf(onAddMoreClick)
+        var onRemoveUri by mutableStateOf(onRemoveUri)
+        var onSaveMessage by mutableStateOf(onSaveMessage)
+        var onDismiss by mutableStateOf(onDismiss)
+        var onSend by mutableStateOf(onSend)
+    }
+
+    var current by mutableStateOf<Entry?>(null)
+        private set
+
+    fun show(entry: Entry) {
+        current = entry
+    }
+
+    fun dismiss(key: Any) {
+        if (current?.key === key) {
+            current = null
+        }
+    }
+}
+
+@Composable
+fun MediaEditorOverlayHost() {
+    val entry = MediaEditorOverlayController.current ?: return
+    MediaEditorOverlayContent(
+        initialUris = entry.initialUris,
+        recipientLabel = entry.recipientLabel,
+        onAddMoreClick = entry.onAddMoreClick,
+        onRemoveUri = entry.onRemoveUri,
+        onSaveMessage = entry.onSaveMessage,
+        onDismiss = entry.onDismiss,
+        onSend = entry.onSend
+    )
+}
+
+/**
  * WhatsApp-style full-screen multi-image preview & editor (1 to 5 images).
  * Includes: Close (X), Save, Crop & Rotate, Text (Aa), Freehand Drawing (Annotation),
  * thumbnail switcher, Add/Remove images, Caption pill, recipient badge, and Send button.
@@ -371,12 +422,55 @@ fun MediaEditorOverlay(
     onDismiss: () -> Unit,
     onSend: (List<EditedMediaOutput>) -> Unit
 ) {
+    val hostKey = remember { Any() }
+    val entry = remember(hostKey) {
+        MediaEditorOverlayController.Entry(
+            key = hostKey,
+            initialUris = initialUris,
+            recipientLabel = recipientLabel,
+            onAddMoreClick = onAddMoreClick,
+            onRemoveUri = onRemoveUri,
+            onSaveMessage = onSaveMessage,
+            onDismiss = onDismiss,
+            onSend = onSend
+        )
+    }
+    LaunchedEffect(initialUris, recipientLabel, onAddMoreClick, onRemoveUri, onSaveMessage, onDismiss, onSend) {
+        entry.initialUris = initialUris
+        entry.recipientLabel = recipientLabel
+        entry.onAddMoreClick = onAddMoreClick
+        entry.onRemoveUri = onRemoveUri
+        entry.onSaveMessage = onSaveMessage
+        entry.onDismiss = onDismiss
+        entry.onSend = onSend
+        if (MediaEditorOverlayController.current?.key !== hostKey) {
+            MediaEditorOverlayController.show(entry)
+        }
+    }
+    DisposableEffect(hostKey) {
+        MediaEditorOverlayController.show(entry)
+        onDispose {
+            MediaEditorOverlayController.dismiss(hostKey)
+        }
+    }
+}
+
+@Composable
+private fun MediaEditorOverlayContent(
+    initialUris: List<Uri>,
+    recipientLabel: String,
+    onAddMoreClick: (() -> Unit)? = null,
+    onRemoveUri: ((Uri) -> Unit)? = null,
+    onSaveMessage: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onSend: (List<EditedMediaOutput>) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     val drafts = remember { mutableStateListOf<EditableMediaDraft>() }
-    val bitmapCache = remember { mutableMapOf<String, Bitmap>() }
+    val bitmapCache = remember { mutableStateMapOf<String, Bitmap>() }
     var activeIndex by remember { mutableIntStateOf(0) }
     var activeTool by remember { mutableStateOf(EditorTool.NONE) }
     var activeColor by remember { mutableStateOf(EDITOR_PALETTE[1]) } // UChat green default
@@ -421,6 +515,20 @@ fun MediaEditorOverlay(
             }
         }
         if (activeIndex >= drafts.size) activeIndex = (drafts.size - 1).coerceAtLeast(0)
+    }
+
+    // Pre-decode all selected draft thumbnails into reactive bitmapCache so no thumbnail stays blank
+    val draftIdsSnapshot = drafts.map { it.id }
+    LaunchedEffect(draftIdsSnapshot) {
+        drafts.toList().forEach { item ->
+            val cached = bitmapCache[item.id]
+            if (cached == null || cached.isRecycled) {
+                val decoded = withContext(Dispatchers.IO) { decodeUriToEditorBitmap(context, item.uri) }
+                if (decoded != null) {
+                    bitmapCache[item.id] = decoded
+                }
+            }
+        }
     }
 
     val activeDraft = drafts.getOrNull(activeIndex)
@@ -477,75 +585,98 @@ fun MediaEditorOverlay(
         }
     }
 
-    Dialog(
-        onDismissRequest = { if (!isExporting) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        BackHandler(enabled = !isExporting) {
-            if (activeTool != EditorTool.NONE) {
-                activeTool = EditorTool.NONE
-            } else {
-                onDismiss()
-            }
+    BackHandler(enabled = !isExporting) {
+        if (activeTool != EditorTool.NONE) {
+            activeTool = EditorTool.NONE
+        } else {
+            onDismiss()
         }
-        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
-        val view = LocalView.current
-        DisposableEffect(view) {
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            val activityWindow = run {
-                var c: Context? = view.context
-                var found: android.view.Window? = null
-                while (c is android.content.ContextWrapper) {
-                    if (c is android.app.Activity) {
-                        found = c.window
-                        break
-                    }
-                    c = c.baseContext
+    }
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val activityWindow = run {
+            var c: Context? = view.context
+            var found: android.view.Window? = null
+            while (c is android.content.ContextWrapper) {
+                if (c is android.app.Activity) {
+                    found = c.window
+                    break
                 }
-                found
+                c = c.baseContext
             }
-            listOfNotNull(dialogWindow, activityWindow).forEach { w ->
-                WindowCompat.setDecorFitsSystemWindows(w, false)
+            found
+        }
+        val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val prevLightStatus = actController?.isAppearanceLightStatusBars
+        val prevLightNav = actController?.isAppearanceLightNavigationBars
+        @Suppress("DEPRECATION")
+        val prevNavColor = activityWindow?.navigationBarColor
+        @Suppress("DEPRECATION")
+        val prevStatusColor = activityWindow?.statusBarColor
+
+        activityWindow?.let { w ->
+            WindowCompat.setDecorFitsSystemWindows(w, false)
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            @Suppress("DEPRECATION")
+            w.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+            )
+            // Pure black bar color guarantees 100% black even on legacy Android 7–10 / MIUI ROMs
+            @Suppress("DEPRECATION")
+            w.statusBarColor = android.graphics.Color.BLACK
+            @Suppress("DEPRECATION")
+            w.navigationBarColor = android.graphics.Color.BLACK
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                w.navigationBarDividerColor = android.graphics.Color.BLACK
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                w.isStatusBarContrastEnforced = false
+                w.isNavigationBarContrastEnforced = false
+            }
+            val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+            ctrl.isAppearanceLightStatusBars = false
+            ctrl.isAppearanceLightNavigationBars = false
+        }
+        onDispose {
+            activityWindow?.let { w ->
                 @Suppress("DEPRECATION")
-                w.clearFlags(
-                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
-                        android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
-                )
+                if (prevStatusColor != null) w.statusBarColor = prevStatusColor
                 @Suppress("DEPRECATION")
-                w.statusBarColor = android.graphics.Color.TRANSPARENT
-                @Suppress("DEPRECATION")
-                w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (prevNavColor != null) w.navigationBarColor = prevNavColor
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                     w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
                 }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    w.isStatusBarContrastEnforced = false
-                    w.isNavigationBarContrastEnforced = false
-                }
-                val ctrl = WindowCompat.getInsetsController(w, w.decorView)
-                ctrl.isAppearanceLightStatusBars = false
-                ctrl.isAppearanceLightNavigationBars = false
             }
-            onDispose {}
+            if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
+            if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
         }
+    }
 
-        val safeTop = rememberSafeStatusBarTopDp()
-        val safeBottom = rememberSafeNavAndImeBottomDp()
+    val safeTop = rememberSafeStatusBarTopDp()
+    val safeBottom = rememberSafeNavAndImeBottomDp()
 
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false).consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) break
+                    }
+                }
+            }
+            .testTag("media_editor_overlay")
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
-                .testTag("media_editor_overlay")
+                .padding(top = safeTop, bottom = safeBottom)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = safeTop, bottom = safeBottom)
-            ) {
                 // Top Action Bar (hidden during Crop mode for full WhatsApp-style unobstructed canvas)
                 // HD, Sticker, and AI buttons intentionally omitted
                 AnimatedVisibility(visible = activeTool != EditorTool.CROP_ROTATE) {
@@ -1404,7 +1535,6 @@ fun MediaEditorOverlay(
                             }
                         }
                     }
-                }
                 }
             }
         }

@@ -546,20 +546,26 @@ private fun FullScreenImageViewerContent(
         val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val prevLightStatus = actController?.isAppearanceLightStatusBars
         val prevLightNav = actController?.isAppearanceLightNavigationBars
+        @Suppress("DEPRECATION")
+        val prevStatusColor = activityWindow?.statusBarColor
+        @Suppress("DEPRECATION")
+        val prevNavColor = activityWindow?.navigationBarColor
 
         activityWindow?.let { w ->
             WindowCompat.setDecorFitsSystemWindows(w, false)
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             @Suppress("DEPRECATION")
             w.clearFlags(
                 android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
                     android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
             )
+            // Pure black bars guarantee zero chat bleed on old/short Android 7–10 / MIUI / ColorOS ROMs
             @Suppress("DEPRECATION")
-            w.statusBarColor = android.graphics.Color.TRANSPARENT
+            w.statusBarColor = android.graphics.Color.BLACK
             @Suppress("DEPRECATION")
-            w.navigationBarColor = android.graphics.Color.TRANSPARENT
+            w.navigationBarColor = android.graphics.Color.BLACK
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+                w.navigationBarDividerColor = android.graphics.Color.BLACK
             }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 w.isStatusBarContrastEnforced = false
@@ -571,6 +577,15 @@ private fun FullScreenImageViewerContent(
         }
 
         onDispose {
+            activityWindow?.let { w ->
+                @Suppress("DEPRECATION")
+                if (prevStatusColor != null) w.statusBarColor = prevStatusColor
+                @Suppress("DEPRECATION")
+                if (prevNavColor != null) w.navigationBarColor = prevNavColor
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    w.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+                }
+            }
             if (prevLightStatus != null) actController.isAppearanceLightStatusBars = prevLightStatus
             if (prevLightNav != null) actController.isAppearanceLightNavigationBars = prevLightNav
         }
