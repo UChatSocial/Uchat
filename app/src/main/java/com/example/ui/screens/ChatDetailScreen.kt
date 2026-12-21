@@ -1715,7 +1715,12 @@ fun ChatDetailScreen(
                     }
                     AttachmentTile(Icons.Filled.Videocam, "Video", Color(0xFF0EA5E9)) {
                         showAttachmentSheet = false
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        val quota = com.example.data.video.VideoTransferManager.checkVideoSendQuota(context, myUid)
+                        if (!quota.allowed) {
+                            viewModel.showStatus(quota.errorMessage ?: "Video sending limit reached.")
+                        } else {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        }
                     }
                     AttachmentTile(Icons.Filled.Description, "Document", Color(0xFF7C4DFF)) {
                         showAttachmentSheet = false
@@ -2796,21 +2801,23 @@ private fun MessageBubbleItem(
             }
             val isWhatsAppImageBubble = message.messageType == "image" && !message.deleted &&
                 (localImageFile != null || availableImageMedia != null)
-            val isCaptionlessImage = isWhatsAppImageBubble && message.text.isBlank()
+            val isWhatsAppVideoBubble = message.messageType == "video" && !message.deleted
+            val isWhatsAppMediaBubble = isWhatsAppImageBubble || isWhatsAppVideoBubble
+            val isCaptionlessImage = isWhatsAppMediaBubble && message.text.isBlank()
 
             Surface(
                 color = bubbleColor,
                 shape = bubbleShape,
                 shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
                 modifier = Modifier
-                    .widthIn(min = if (isWhatsAppImageBubble) 180.dp else 96.dp, max = if (isWhatsAppImageBubble) 316.dp else 304.dp)
+                    .widthIn(min = if (isWhatsAppMediaBubble) 180.dp else 96.dp, max = if (isWhatsAppMediaBubble) 316.dp else 304.dp)
                     .border(1.dp, bubbleBorderColor, bubbleShape)
                     .clip(bubbleShape)
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .testTag("message_bubble_${message.id}")
             ) {
                 Column(
-                    modifier = if (isWhatsAppImageBubble) {
+                    modifier = if (isWhatsAppMediaBubble) {
                         Modifier.padding(4.dp)
                     } else {
                         Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
@@ -2819,7 +2826,7 @@ private fun MessageBubbleItem(
                     if (isGroup && !isMine) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = if (isWhatsAppImageBubble) Modifier.padding(horizontal = 8.dp, vertical = 3.dp) else Modifier
+                            modifier = if (isWhatsAppMediaBubble) Modifier.padding(horizontal = 8.dp, vertical = 3.dp) else Modifier
                         ) {
                             Text(
                                 text = message.senderName,
@@ -2832,7 +2839,7 @@ private fun MessageBubbleItem(
                                 VerifiedBlueBadge(size = 13.dp)
                             }
                         }
-                        if (!isWhatsAppImageBubble) Spacer(Modifier.height(2.dp))
+                        if (!isWhatsAppMediaBubble) Spacer(Modifier.height(2.dp))
                     }
 
                     if (message.forwarded && !message.deleted) {
@@ -2841,9 +2848,9 @@ private fun MessageBubbleItem(
                             style = MaterialTheme.typography.labelSmall,
                             fontStyle = FontStyle.Italic,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = if (isWhatsAppImageBubble) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier
+                            modifier = if (isWhatsAppMediaBubble) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier
                         )
-                        if (!isWhatsAppImageBubble) Spacer(Modifier.height(3.dp))
+                        if (!isWhatsAppMediaBubble) Spacer(Modifier.height(3.dp))
                     }
 
                     // Reply quote box
@@ -2854,8 +2861,8 @@ private fun MessageBubbleItem(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    start = if (isWhatsAppImageBubble) 4.dp else 0.dp,
-                                    end = if (isWhatsAppImageBubble) 4.dp else 0.dp,
+                                    start = if (isWhatsAppMediaBubble) 4.dp else 0.dp,
+                                    end = if (isWhatsAppMediaBubble) 4.dp else 0.dp,
                                     bottom = 6.dp
                                 )
                         ) {
@@ -2988,6 +2995,54 @@ private fun MessageBubbleItem(
                                 VideoMessageBubble(
                                     message = message,
                                     isMine = isMine,
+                                    cornerRadius = 14.dp,
+                                    overlayFooter = if (isCaptionlessImage) {
+                                        {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (message.starredBy.isNotEmpty()) {
+                                                    Icon(
+                                                        Icons.Filled.Star,
+                                                        contentDescription = "Starred",
+                                                        tint = Color(0xFFFFB300),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = formatTime12Hour(message.createdAt),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White
+                                                )
+                                                if (isMine) {
+                                                    if (message.syncStatus == "failed") {
+                                                        Icon(
+                                                            Icons.Filled.Refresh,
+                                                            contentDescription = "Retry video upload",
+                                                            tint = Color(0xFFFF6B6B),
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clickable(onClick = onRetryVideoUpload)
+                                                        )
+                                                    } else {
+                                                        MessageStatusTicks(
+                                                            deliveredCount = message.deliveredTo.size,
+                                                            readCount = message.readBy.size,
+                                                            showBlueRead = showReadReceipts,
+                                                            isSelfChat = isSelfChat,
+                                                            syncStatus = message.syncStatus
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onPlayVideo = onPlayVideo,
                                     onDownloadVideo = onDownloadVideo,
                                     onCancelTransfer = onCancelVideoTransfer,
@@ -2996,13 +3051,13 @@ private fun MessageBubbleItem(
                                     onLongPress = onLongPress
                                 )
                                 if (message.text.isNotBlank()) {
-                                    Spacer(Modifier.height(6.dp))
                                     ExpandableLinkableText(
                                         rawText = message.text,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = bubbleTextColor,
                                         onOpenUrl = onOpenUrl,
-                                        onLongPress = onLongPress
+                                        onLongPress = onLongPress,
+                                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 2.dp)
                                     )
                                 }
                             }
@@ -3223,7 +3278,7 @@ private fun MessageBubbleItem(
                             modifier = Modifier
                                 .align(Alignment.End)
                                 .then(
-                                    if (isWhatsAppImageBubble) {
+                                    if (isWhatsAppMediaBubble) {
                                         Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
                                     } else {
                                         Modifier

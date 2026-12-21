@@ -28,9 +28,26 @@ private const val PREFS_NAME = "uchat_video_transfers_v1"
 private const val KEY_PENDING_DELETIONS = "pending_server_deletions"
 private const val KEY_REMOTE_SIZES = "remote_video_sizes"
 private const val KEY_GALLERY_SAVED = "gallery_saved_msg_ids"
+private const val KEY_SEND_LOG_PREFIX = "video_send_log_v1_"
+private const val KEY_PLAYER_AMBIENT = "player_ambient_mode"
+private const val KEY_PLAYER_LOOP = "player_loop_video"
+private const val KEY_PLAYER_STABLE_AUDIO = "player_stable_audio"
+
 const val VIDEO_SERVER_RETENTION_MS = 60L * 60L * 1000L // Exact 1 hour after download
+const val MAX_VIDEOS_PER_3_HOURS = 3
+const val MAX_VIDEOS_PER_24_HOURS = 8
+const val WINDOW_3_HOURS_MS = 3L * 60L * 60L * 1000L
+const val WINDOW_24_HOURS_MS = 24L * 60L * 60L * 1000L
 
 enum class TransferDirection { UPLOAD, DOWNLOAD }
+
+data class VideoQuotaStatus(
+    val allowed: Boolean,
+    val remainingIn3Hours: Int,
+    val remainingToday: Int,
+    val retryAfterMs: Long = 0L,
+    val errorMessage: String? = null
+)
 
 data class VideoTransferState(
     val messageId: String,
@@ -56,7 +73,8 @@ data class PendingVideoDeletion(
 
 /**
  * Coordinates live streaming video upload/download progress, cancellation, cached remote video sizes,
- * Gallery save tracking, and exact 1-hour post-download server deletion scheduling.
+ * Gallery save tracking, rolling video send quotas (3 per 3h / 8 per 24h), player preferences,
+ * and exact 1-hour post-download server deletion scheduling.
  */
 object VideoTransferManager {
     private val _transfers = MutableStateFlow<Map<String, VideoTransferState>>(emptyMap())
@@ -68,8 +86,20 @@ object VideoTransferManager {
     private val _serverExpiryMap = MutableStateFlow<Map<String, Long>>(emptyMap())
     val serverExpiryMap: StateFlow<Map<String, Long>> = _serverExpiryMap.asStateFlow()
 
+    private val _ambientModeEnabled = MutableStateFlow(true)
+    val ambientModeEnabled: StateFlow<Boolean> = _ambientModeEnabled.asStateFlow()
+
+    private val _loopVideoEnabled = MutableStateFlow(false)
+    val loopVideoEnabled: StateFlow<Boolean> = _loopVideoEnabled.asStateFlow()
+
+    private val _stableAudioEnabled = MutableStateFlow(true)
+    val stableAudioEnabled: StateFlow<Boolean> = _stableAudioEnabled.asStateFlow()
+
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val sizeFetchInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val sweepLock = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingLock = Any()
+    private val quotaLock = Any()
 
     @Volatile
     private var initialized = false
@@ -95,8 +125,150 @@ object VideoTransferManager {
                 val pending = loadPendingDeletions(context.applicationContext)
                 _serverExpiryMap.value = pending.associate { it.messageId to it.deleteAtMs }
             }
+            _ambientModeEnabled.value = prefs.getBoolean(KEY_PLAYER_AMBIENT, true)
+            _loopVideoEnabled.value = prefs.getBoolean(KEY_PLAYER_LOOP, false)
+            _stableAudioEnabled.value = prefs.getBoolean(KEY_PLAYER_STABLE_AUDIO, true)
             initialized = true
         }
+    }
+
+    fun setAmbientModeEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _ambientModeEnabled.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PLAYER_AMBIENT, enabled).apply()
+    }
+
+    fun setLoopVideoEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _loopVideoEnabled.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PLAYER_LOOP, enabled).apply()
+    }
+
+    fun setStableAudioEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _stableAudioEnabled.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PLAYER_STABLE_AUDIO, enabled).apply()
+    }
+
+    fun checkVideoSendQuota(context: Context, userId: String, nowMs: Long = System.currentTimeMillis()): VideoQuotaStatus {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        val entries = synchronized(quotaLock) {
+            pruneAndLoadSendLog(appCtx, userId, nowMs)
+        }
+        val last24h = entries.sortedBy { it.second }
+        val last3h = last24h.filter { nowMs - it.second < WINDOW_3_HOURS_MS }
+        val rem3h = (MAX_VIDEOS_PER_3_HOURS - last3h.size).coerceAtLeast(0)
+        val rem24h = (MAX_VIDEOS_PER_24_HOURS - last24h.size).coerceAtLeast(0)
+
+        if (last24h.size >= MAX_VIDEOS_PER_24_HOURS) {
+            val oldest = last24h.first().second
+            val retryAfter = (WINDOW_24_HOURS_MS - (nowMs - oldest)).coerceAtLeast(60_000L)
+            return VideoQuotaStatus(
+                allowed = false,
+                remainingIn3Hours = rem3h,
+                remainingToday = 0,
+                retryAfterMs = retryAfter,
+                errorMessage = "Daily video limit reached (8 per 24 hours). Try again in ${formatWaitDuration(retryAfter)}."
+            )
+        }
+        if (last3h.size >= MAX_VIDEOS_PER_3_HOURS) {
+            val oldest3h = last3h.first().second
+            val retryAfter = (WINDOW_3_HOURS_MS - (nowMs - oldest3h)).coerceAtLeast(60_000L)
+            return VideoQuotaStatus(
+                allowed = false,
+                remainingIn3Hours = 0,
+                remainingToday = rem24h,
+                retryAfterMs = retryAfter,
+                errorMessage = "Video limit reached (3 per 3 hours). Try again in ${formatWaitDuration(retryAfter)}."
+            )
+        }
+        return VideoQuotaStatus(
+            allowed = true,
+            remainingIn3Hours = rem3h,
+            remainingToday = rem24h
+        )
+    }
+
+    fun recordVideoSendAttempt(
+        context: Context,
+        userId: String,
+        messageId: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        if (userId.isBlank() || messageId.isBlank()) return
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        synchronized(quotaLock) {
+            val entries = pruneAndLoadSendLog(appCtx, userId, timestampMs).toMutableList()
+            if (entries.none { it.first == messageId }) {
+                entries.add(messageId to timestampMs)
+                saveSendLog(appCtx, userId, entries)
+            }
+        }
+    }
+
+    fun rollbackVideoSendAttempt(context: Context, userId: String, messageId: String) {
+        if (userId.isBlank() || messageId.isBlank()) return
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        synchronized(quotaLock) {
+            val entries = pruneAndLoadSendLog(appCtx, userId, System.currentTimeMillis())
+            val filtered = entries.filterNot { it.first == messageId }
+            if (filtered.size != entries.size) {
+                saveSendLog(appCtx, userId, filtered)
+            }
+        }
+    }
+
+    fun formatWaitDuration(durationMs: Long): String {
+        val totalMinutes = ((durationMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return when {
+            hours > 0L && mins > 0L -> "${hours}h ${mins}m"
+            hours > 0L -> "${hours}h"
+            else -> "${mins}m"
+        }
+    }
+
+    private fun quotaPrefsKey(userId: String): String {
+        val safe = userId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80).ifBlank { "default" }
+        return "$KEY_SEND_LOG_PREFIX$safe"
+    }
+
+    private fun pruneAndLoadSendLog(context: Context, userId: String, nowMs: Long): List<Pair<String, Long>> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = quotaPrefsKey(userId)
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        val parsed = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val ts = obj.optLong("ts", 0L)
+                    if (id.isNotBlank() && ts > 0L && nowMs - ts < WINDOW_24_HOURS_MS) {
+                        add(id to ts)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return parsed
+    }
+
+    private fun saveSendLog(context: Context, userId: String, entries: List<Pair<String, Long>>) {
+        val arr = JSONArray()
+        entries.forEach { (id, ts) ->
+            arr.put(JSONObject().put("id", id).put("ts", ts))
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(quotaPrefsKey(userId), arr.toString())
+            .apply()
     }
 
     fun registerJob(messageId: String, job: Job) {
@@ -182,18 +354,20 @@ object VideoTransferManager {
         ensureInitialized(appCtx)
         val deleteAtMs = downloadedAtMs + VIDEO_SERVER_RETENTION_MS
 
-        val pending = loadPendingDeletions(appCtx).toMutableList()
-        if (pending.none { it.messageId == messageId }) {
-            pending.add(
-                PendingVideoDeletion(
-                    messageId = messageId,
-                    conversationId = conversationId,
-                    remoteUrl = remoteUrl,
-                    deleteAtMs = deleteAtMs
+        synchronized(pendingLock) {
+            val pending = loadPendingDeletions(appCtx).toMutableList()
+            if (pending.none { it.messageId == messageId }) {
+                pending.add(
+                    PendingVideoDeletion(
+                        messageId = messageId,
+                        conversationId = conversationId,
+                        remoteUrl = remoteUrl,
+                        deleteAtMs = deleteAtMs
+                    )
                 )
-            )
-            savePendingDeletions(appCtx, pending)
-            _serverExpiryMap.update { it + (messageId to deleteAtMs) }
+                savePendingDeletions(appCtx, pending)
+                _serverExpiryMap.update { it + (messageId to deleteAtMs) }
+            }
         }
 
         val delayMs = (deleteAtMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
@@ -228,27 +402,62 @@ object VideoTransferManager {
      * Sweeps any downloaded videos whose exact 1-hour server retention window has elapsed
      * (backup in case OEM battery optimization delayed WorkManager).
      */
-    suspend fun sweepDueServerDeletions(context: Context, supabase: SupabaseClient) {
+    suspend fun sweepDueServerDeletions(context: Context, supabase: SupabaseClient): List<String> {
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
-        val nowMs = System.currentTimeMillis()
-        val pending = loadPendingDeletions(appCtx)
-        if (pending.isEmpty()) return
+        if (!sweepLock.compareAndSet(false, true)) return emptyList()
+        try {
+            val nowMs = System.currentTimeMillis()
+            val pending = synchronized(pendingLock) { loadPendingDeletions(appCtx) }
+            if (pending.isEmpty()) return emptyList()
 
-        val remaining = mutableListOf<PendingVideoDeletion>()
-        for (item in pending) {
-            if (nowMs >= item.deleteAtMs) {
-                val ok = executeServerVideoDeletion(supabase, item.messageId, item.conversationId, item.remoteUrl)
-                if (!ok) {
-                    remaining.add(item)
+            val deletedIds = mutableListOf<String>()
+            for (item in pending) {
+                if (nowMs >= item.deleteAtMs) {
+                    val ok = executeServerVideoDeletion(supabase, item.messageId, item.conversationId, item.remoteUrl)
+                    if (ok) {
+                        deletedIds.add(item.messageId)
+                        runCatching {
+                            WorkManager.getInstance(appCtx).cancelUniqueWork("uchat_video_cleanup_${item.messageId}")
+                        }
+                    }
+                } else {
+                    // Ensure WorkManager job stays queued for future expirations
+                    val delayMs = (item.deleteAtMs - nowMs).coerceAtLeast(1_000L)
+                    runCatching {
+                        val workRequest = OneTimeWorkRequestBuilder<VideoServerCleanupWorker>()
+                            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                            .setConstraints(
+                                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                            )
+                            .setInputData(
+                                workDataOf(
+                                    VideoServerCleanupWorker.KEY_MESSAGE_ID to item.messageId,
+                                    VideoServerCleanupWorker.KEY_CONVERSATION_ID to item.conversationId,
+                                    VideoServerCleanupWorker.KEY_REMOTE_URL to item.remoteUrl
+                                )
+                            )
+                            .build()
+                        WorkManager.getInstance(appCtx).enqueueUniqueWork(
+                            "uchat_video_cleanup_${item.messageId}",
+                            ExistingWorkPolicy.KEEP,
+                            workRequest
+                        )
+                    }
                 }
-            } else {
-                remaining.add(item)
             }
-        }
-        if (remaining.size != pending.size) {
-            savePendingDeletions(appCtx, remaining)
-            _serverExpiryMap.value = remaining.associate { it.messageId to it.deleteAtMs }
+            if (deletedIds.isNotEmpty()) {
+                val deletedSet = deletedIds.toSet()
+                synchronized(pendingLock) {
+                    val latest = loadPendingDeletions(appCtx)
+                    val remaining = latest.filterNot { it.messageId in deletedSet }
+                    savePendingDeletions(appCtx, remaining)
+                    _serverExpiryMap.value = remaining.associate { it.messageId to it.deleteAtMs }
+                }
+            }
+            return deletedIds
+        } finally {
+            sweepLock.set(false)
         }
     }
 
@@ -293,9 +502,11 @@ object VideoTransferManager {
 
     internal fun removePendingDeletion(context: Context, messageId: String) {
         val appCtx = context.applicationContext
-        val updated = loadPendingDeletions(appCtx).filterNot { it.messageId == messageId }
-        savePendingDeletions(appCtx, updated)
-        _serverExpiryMap.update { it - messageId }
+        synchronized(pendingLock) {
+            val updated = loadPendingDeletions(appCtx).filterNot { it.messageId == messageId }
+            savePendingDeletions(appCtx, updated)
+            _serverExpiryMap.update { it - messageId }
+        }
     }
 
     private fun loadPendingDeletions(context: Context): List<PendingVideoDeletion> {

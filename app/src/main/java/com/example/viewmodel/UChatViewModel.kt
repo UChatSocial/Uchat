@@ -154,7 +154,10 @@ class UChatViewModel(
             runCatching { callRepo.getRealtimeIceBundle() }
         }
         viewModelScope.launch {
-            runCatching { chatRepo.sweepDueVideoDeletions() }
+            while (true) {
+                runCatching { chatRepo.sweepDueVideoDeletions() }
+                kotlinx.coroutines.delay(60_000L)
+            }
         }
         viewModelScope.launch {
             refreshSeasonalUi()
@@ -1591,6 +1594,12 @@ class UChatViewModel(
     fun fetchVideoRemoteSizeIfMissing(url: String) {
         viewModelScope.launch {
             chatRepo.fetchVideoRemoteSizeIfMissing(url)
+        }
+    }
+
+    fun sweepDueVideoDeletionsNow() {
+        viewModelScope.launch {
+            runCatching { chatRepo.sweepDueVideoDeletions() }
         }
     }
 

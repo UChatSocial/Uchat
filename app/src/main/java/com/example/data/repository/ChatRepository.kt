@@ -1387,6 +1387,11 @@ class ChatRepository(
             return Result.failure(IllegalAccessException("You cannot send messages to this account."))
         }
 
+        val quota = VideoTransferManager.checkVideoSendQuota(ctx, uid)
+        if (!quota.allowed) {
+            return Result.failure(IllegalStateException(quota.errorMessage ?: "Video sending limit reached."))
+        }
+
         val meta = VideoMediaHelper.inspectVideo(ctx, videoUri)
             ?: return Result.failure(IllegalArgumentException("Could not read video file."))
         if (meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
@@ -1469,11 +1474,13 @@ class ChatRepository(
         }
         conversationDao.updateLastMessage(uid, conversation.id, preview, "video", uid, nowMs)
         onCreatedMessageId(messageId)
+        VideoTransferManager.recordVideoSendAttempt(ctx, uid, messageId, nowMs)
 
         return uploadAndPublishVideo(uid, localEntity, localFile, meta.mimeType, ext).map { messageId }
     }
 
     suspend fun retryVideoUpload(userId: String, messageId: String): Result<Unit> {
+        val ctx = appContext
         val entity = messageDao.getById(userId, messageId)
             ?: return Result.failure(IllegalStateException("Video message not found locally."))
         val localPath = entity.localMediaPath
@@ -1481,6 +1488,13 @@ class ChatRepository(
         val file = File(localPath)
         if (!file.exists() || file.length() <= 0L) {
             return Result.failure(IllegalStateException("Local video file is missing."))
+        }
+        if (ctx != null && entity.remoteMediaUrl.isNullOrBlank()) {
+            val quota = VideoTransferManager.checkVideoSendQuota(ctx, userId)
+            if (!quota.allowed) {
+                return Result.failure(IllegalStateException(quota.errorMessage ?: "Video sending limit reached."))
+            }
+            VideoTransferManager.recordVideoSendAttempt(ctx, userId, messageId)
         }
         val ext = AttachmentPolicy.extractExtension(entity.mediaName ?: file.name).ifBlank { "mp4" }
         val mime = entity.mediaMimeType?.takeIf { it.startsWith("video/") }
@@ -1610,10 +1624,16 @@ class ChatRepository(
             Result.success(Unit)
         } catch (ce: CancellationException) {
             VideoTransferManager.clearTransfer(entity.id)
+            if (ctx != null && entity.remoteMediaUrl.isNullOrBlank()) {
+                VideoTransferManager.rollbackVideoSendAttempt(ctx, uid, entity.id)
+            }
             messageDao.updateSyncState(uid, entity.id, "failed", entity.remoteMediaUrl, System.currentTimeMillis())
             throw ce
         } catch (e: Exception) {
             VideoTransferManager.clearTransfer(entity.id)
+            if (ctx != null && entity.remoteMediaUrl.isNullOrBlank()) {
+                VideoTransferManager.rollbackVideoSendAttempt(ctx, uid, entity.id)
+            }
             messageDao.updateSyncState(uid, entity.id, "failed", entity.remoteMediaUrl, System.currentTimeMillis())
             Result.failure(e)
         }
@@ -1728,7 +1748,13 @@ class ChatRepository(
 
     suspend fun sweepDueVideoDeletions() {
         val ctx = appContext ?: return
-        VideoTransferManager.sweepDueServerDeletions(ctx, supabase)
+        val deletedIds = VideoTransferManager.sweepDueServerDeletions(ctx, supabase)
+        val uid = runCatching { requireUserId() }.getOrNull()
+        if (!uid.isNullOrBlank() && deletedIds.isNotEmpty()) {
+            deletedIds.forEach { msgId ->
+                runCatching { messageDao.markServerPruned(uid, msgId) }
+            }
+        }
     }
 
     private suspend fun syncMessageEntityToSupabase(

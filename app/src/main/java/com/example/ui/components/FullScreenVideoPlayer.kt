@@ -1,11 +1,19 @@
 package com.example.ui.components
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
+import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -13,54 +21,92 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.video.VideoTransferManager
 import com.example.media.VideoMediaHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+
+private val PLAYBACK_SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f, 0.75f)
+private const val DOUBLE_TAP_SEEK_MS = 10_000
 
 data class FullScreenVideoPayload(
     val title: String,
@@ -80,12 +126,19 @@ object FullScreenVideoPlayerController {
     private val _current = mutableStateOf<FullScreenVideoPayload?>(null)
     val current: FullScreenVideoPayload? get() = _current.value
 
+    private val _isInPipMode = MutableStateFlow(false)
+    val isInPipMode: StateFlow<Boolean> = _isInPipMode.asStateFlow()
+
     fun show(payload: FullScreenVideoPayload) {
         _current.value = payload
     }
 
     fun dismiss() {
         _current.value = null
+    }
+
+    fun onPipModeChanged(inPip: Boolean) {
+        _isInPipMode.value = inPip
     }
 }
 
@@ -103,23 +156,86 @@ private fun FullScreenVideoPlayerContent(
     payload: FullScreenVideoPayload,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { VideoTransferManager.ensureInitialized(context) }
+
+    val ambientModeEnabled by VideoTransferManager.ambientModeEnabled.collectAsStateWithLifecycle()
+    val loopVideoEnabled by VideoTransferManager.loopVideoEnabled.collectAsStateWithLifecycle()
+    val stableAudioEnabled by VideoTransferManager.stableAudioEnabled.collectAsStateWithLifecycle()
+    val isInPipMode by FullScreenVideoPlayerController.isInPipMode.collectAsStateWithLifecycle()
+
     var showChrome by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
     var isPrepared by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var positionMs by remember { mutableIntStateOf(0) }
     var durationMs by remember { mutableIntStateOf(0) }
     var playbackError by remember { mutableStateOf<String?>(null) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
 
-    BackHandler(enabled = true) { onDismiss() }
+    var speedIndex by remember { mutableIntStateOf(0) }
+    val playbackSpeed = PLAYBACK_SPEEDS[speedIndex]
+
+    var isLandscapeFullscreen by remember { mutableStateOf(false) }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
+
+    // Double-tap ±10s visual feedback
+    var seekFeedbackSide by remember { mutableIntStateOf(0) } // -1 left, +1 right, 0 none
+    var seekFeedbackAmountSec by remember { mutableIntStateOf(10) }
+    var seekFeedbackTick by remember { mutableIntStateOf(0) }
+
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var loudnessEnhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+
+    // Ambient aura colors extracted asynchronously from the video's thumbnail
+    var ambientColors by remember(payload.localFile.absolutePath) {
+        mutableStateOf<Pair<Color, Color>?>(null)
+    }
+    LaunchedEffect(payload.localFile.absolutePath) {
+        ambientColors = extractAmbientColors(payload.localFile)
+        val thumb = VideoMediaHelper.thumbnailFileForVideo(payload.localFile)
+        if (videoWidth == 0 && thumb.exists()) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(thumb.absolutePath, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    videoWidth = opts.outWidth
+                    videoHeight = opts.outHeight
+                }
+            }
+        }
+    }
+
+    val naturalAspectRatio = if (videoWidth > 0 && videoHeight > 0) {
+        (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.45f, 2.35f)
+    } else {
+        16f / 9f
+    }
+    val isLandscapeVideo = naturalAspectRatio >= 1.22f
 
     val view = LocalView.current
-    DisposableEffect(view) {
-        val activityWindow = view.context.findVideoActivityWindow()
+    val activity = remember(context) { context.findVideoActivity() }
+
+    // Back exits landscape fullscreen or settings first, then dismisses the player
+    BackHandler(enabled = true) {
+        when {
+            showSettingsSheet -> showSettingsSheet = false
+            isLandscapeFullscreen -> isLandscapeFullscreen = false
+            else -> onDismiss()
+        }
+    }
+
+    // Apply pure-black edge-to-edge system bars and restore cleanly on exit
+    DisposableEffect(view, activity) {
+        val activityWindow = activity?.window ?: view.context.findVideoActivityWindow()
         val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val prevLightStatus = actController?.isAppearanceLightStatusBars
         val prevLightNav = actController?.isAppearanceLightNavigationBars
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         @Suppress("DEPRECATION")
         val prevStatusColor = activityWindow?.statusBarColor
         @Suppress("DEPRECATION")
@@ -150,8 +266,14 @@ private fun FullScreenVideoPlayerContent(
         }
 
         onDispose {
+            runCatching { loudnessEnhancerRef?.release() }
+            loudnessEnhancerRef = null
             runCatching { videoViewRef?.stopPlayback() }
+            mediaPlayerRef = null
+            activity?.requestedOrientation = prevOrientation
             activityWindow?.let { w ->
+                val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+                ctrl.show(WindowInsetsCompat.Type.systemBars())
                 @Suppress("DEPRECATION")
                 if (prevStatusColor != null) w.statusBarColor = prevStatusColor
                 @Suppress("DEPRECATION")
@@ -165,49 +287,213 @@ private fun FullScreenVideoPlayerContent(
         }
     }
 
+    // Handle Landscape Fullscreen orientation & immersive system bars
+    LaunchedEffect(isLandscapeFullscreen, isInPipMode) {
+        val w = activity?.window ?: return@LaunchedEffect
+        val ctrl = WindowCompat.getInsetsController(w, w.decorView)
+        if (isLandscapeFullscreen && !isInPipMode) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            ctrl.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Live apply Loop toggle
+    LaunchedEffect(loopVideoEnabled, mediaPlayerRef) {
+        runCatching { mediaPlayerRef?.isLooping = loopVideoEnabled }
+    }
+
+    // Live apply Stable Audio (LoudnessEnhancer leveling)
+    LaunchedEffect(stableAudioEnabled, mediaPlayerRef) {
+        val mp = mediaPlayerRef ?: return@LaunchedEffect
+        runCatching {
+            if (loudnessEnhancerRef == null) {
+                loudnessEnhancerRef = LoudnessEnhancer(mp.audioSessionId)
+            }
+            loudnessEnhancerRef?.setTargetGain(if (stableAudioEnabled) 450 else 0)
+            loudnessEnhancerRef?.enabled = stableAudioEnabled
+        }
+    }
+
+    // Live apply Playback Speed
+    LaunchedEffect(playbackSpeed, isPrepared, mediaPlayerRef) {
+        if (!isPrepared) return@LaunchedEffect
+        val mp = mediaPlayerRef ?: return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val params = mp.playbackParams
+                params.speed = playbackSpeed
+                mp.playbackParams = params
+                if (!isPlaying) {
+                    mp.pause()
+                }
+            }
+        }
+    }
+
+    // Progress polling while playing
     LaunchedEffect(isPrepared, isPlaying, isScrubbing) {
         while (isPrepared && isPlaying && !isScrubbing) {
             videoViewRef?.let { vv ->
                 runCatching {
                     positionMs = vv.currentPosition.coerceAtLeast(0)
-                    if (!vv.isPlaying && durationMs > 0 && positionMs >= durationMs - 250) {
+                    if (!loopVideoEnabled && !vv.isPlaying && durationMs > 0 && positionMs >= durationMs - 250) {
                         isPlaying = false
                     }
                 }
             }
-            delay(200L)
+            delay(180L)
         }
     }
 
-    val safeTopDp = rememberSafeStatusBarTopDp()
-    val safeBottomDp = rememberSafeNavigationBarBottomDp()
+    // Auto-hide controls after 3.5s while playing
+    LaunchedEffect(showChrome, isPlaying, showSettingsSheet, isScrubbing, interactionTick) {
+        if (showChrome && isPlaying && !showSettingsSheet && !isScrubbing && !isInPipMode) {
+            delay(3_500L)
+            showChrome = false
+        }
+    }
+
+    // Clear double-tap ±10s ripple feedback after 750ms
+    LaunchedEffect(seekFeedbackTick) {
+        if (seekFeedbackSide != 0) {
+            delay(750L)
+            seekFeedbackSide = 0
+            seekFeedbackAmountSec = 10
+        }
+    }
+
+    fun triggerSeekBy(deltaMs: Int) {
+        val vv = videoViewRef ?: return
+        if (!isPrepared || durationMs <= 0) return
+        val nextPos = (vv.currentPosition + deltaMs).coerceIn(0, durationMs)
+        vv.seekTo(nextPos)
+        positionMs = nextPos
+        val side = if (deltaMs < 0) -1 else 1
+        seekFeedbackAmountSec = if (seekFeedbackSide == side) (seekFeedbackAmountSec + 10).coerceAtMost(60) else 10
+        seekFeedbackSide = side
+        seekFeedbackTick++
+    }
+
+    fun enterPip() {
+        val act = activity ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !act.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            Toast.makeText(context, "Picture-in-Picture is not supported on this device.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clampedRatio = naturalAspectRatio.coerceIn(0.45f, 2.35f)
+        val pipW = (clampedRatio * 1000f).toInt().coerceAtLeast(100)
+        val pipH = 1000
+        showSettingsSheet = false
+        showChrome = false
+        runCatching {
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(pipW, pipH))
+            act.enterPictureInPictureMode(builder.build())
+        }.onFailure {
+            Toast.makeText(context, "Could not start Picture-in-Picture.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val safeTopDp = if (isLandscapeFullscreen || isInPipMode) 0.dp else rememberSafeStatusBarTopDp()
+    val safeBottomDp = if (isLandscapeFullscreen || isInPipMode) 0.dp else rememberSafeNavigationBarBottomDp()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { showChrome = !showChrome }
+            .pointerInput(isPrepared, durationMs, isInPipMode) {
+                if (isInPipMode) return@pointerInput
+                detectTapGestures(
+                    onTap = {
+                        if (showSettingsSheet) {
+                            showSettingsSheet = false
+                        } else {
+                            showChrome = !showChrome
+                            if (showChrome) interactionTick++
+                        }
+                    },
+                    onDoubleTap = { offset ->
+                        if (showSettingsSheet) return@detectTapGestures
+                        if (offset.x < size.width / 2f) {
+                            triggerSeekBy(-DOUBLE_TAP_SEEK_MS)
+                        } else {
+                            triggerSeekBy(DOUBLE_TAP_SEEK_MS)
+                        }
+                    }
+                )
+            }
             .testTag("fullscreen_video_player")
     ) {
+        // Ambient Mode glowing soft aura extracted from the video frame
+        if (ambientModeEnabled && ambientColors != null && !isInPipMode) {
+            val (topAura, bottomAura) = ambientColors!!
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(topAura.copy(alpha = 0.42f), Color.Transparent),
+                            center = Offset(0.35f * 1000f, 0.28f * 1000f),
+                            radius = 950f
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(bottomAura.copy(alpha = 0.36f), Color.Transparent),
+                            center = Offset(0.65f * 1000f, 0.78f * 1000f),
+                            radius = 950f
+                        )
+                    )
+            )
+        }
+
+        // Video surface sized cleanly to its natural aspect ratio
         AndroidView(
             factory = { ctx ->
                 VideoView(ctx).apply {
                     videoViewRef = this
                     setVideoURI(Uri.fromFile(payload.localFile))
                     setOnPreparedListener { mp ->
-                        mp.isLooping = false
+                        mediaPlayerRef = mp
+                        mp.isLooping = loopVideoEnabled
+                        if (mp.videoWidth > 0 && mp.videoHeight > 0) {
+                            videoWidth = mp.videoWidth
+                            videoHeight = mp.videoHeight
+                        }
+                        mp.setOnVideoSizeChangedListener { _, w, h ->
+                            if (w > 0 && h > 0) {
+                                videoWidth = w
+                                videoHeight = h
+                            }
+                        }
+                        runCatching {
+                            loudnessEnhancerRef?.release()
+                            val enhancer = LoudnessEnhancer(mp.audioSessionId)
+                            enhancer.setTargetGain(if (stableAudioEnabled) 450 else 0)
+                            enhancer.enabled = stableAudioEnabled
+                            loudnessEnhancerRef = enhancer
+                        }
                         durationMs = mp.duration.coerceAtLeast(0)
                         isPrepared = true
                         start()
                         isPlaying = true
                     }
                     setOnCompletionListener {
-                        isPlaying = false
-                        positionMs = durationMs
-                        showChrome = true
+                        if (!loopVideoEnabled) {
+                            isPlaying = false
+                            positionMs = durationMs
+                            showChrome = true
+                        }
                     }
                     setOnErrorListener { _, _, _ ->
                         playbackError = "Unable to play this video format on your device."
@@ -217,9 +503,15 @@ private fun FullScreenVideoPlayerContent(
                     }
                 }
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.Center)
+            modifier = if (videoWidth > 0 && videoHeight > 0) {
+                Modifier
+                    .align(Alignment.Center)
+                    .aspectRatio(naturalAspectRatio)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+            }
         )
 
         if (!isPrepared && playbackError == null) {
@@ -243,9 +535,82 @@ private fun FullScreenVideoPlayerContent(
             )
         }
 
+        // Double-tap -10s / +10s ripple indicators
+        AnimatedVisibility(
+            visible = seekFeedbackSide == -1 && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight(0.65f)
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topEnd = 200.dp, bottomEnd = 200.dp))
+                    .background(Color.White.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FastRewind,
+                        contentDescription = "Rewind $seekFeedbackAmountSec seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "-${seekFeedbackAmountSec}s",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = seekFeedbackSide == 1 && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight(0.65f)
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topStart = 200.dp, bottomStart = 200.dp))
+                    .background(Color.White.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FastForward,
+                        contentDescription = "Forward $seekFeedbackAmountSec seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "+${seekFeedbackAmountSec}s",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+
         // Center Play/Pause overlay
         AnimatedVisibility(
-            visible = showChrome && isPrepared,
+            visible = showChrome && isPrepared && !isInPipMode && !showSettingsSheet,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
@@ -267,6 +632,7 @@ private fun FullScreenVideoPlayerContent(
                             }
                             vv.start()
                             isPlaying = true
+                            interactionTick++
                         }
                     }
                     .testTag("video_player_play_pause_button")
@@ -284,18 +650,20 @@ private fun FullScreenVideoPlayerContent(
 
         // Top Bar
         AnimatedVisibility(
-            visible = showChrome,
+            visible = showChrome && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(safeTopDp)
-                        .background(Color.Black)
-                )
+                if (safeTopDp > 0.dp) {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(safeTopDp)
+                            .background(Color.Black.copy(alpha = 0.85f))
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -308,7 +676,9 @@ private fun FullScreenVideoPlayerContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            if (isLandscapeFullscreen) isLandscapeFullscreen = false else onDismiss()
+                        },
                         modifier = Modifier.testTag("video_player_back_button")
                     ) {
                         Icon(
@@ -339,6 +709,19 @@ private fun FullScreenVideoPlayerContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = {
+                            showSettingsSheet = !showSettingsSheet
+                            interactionTick++
+                        },
+                        modifier = Modifier.testTag("video_player_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Video playback settings",
+                            tint = Color.White
+                        )
                     }
                     if (payload.onSaveToGallery != null) {
                         IconButton(
@@ -371,9 +754,9 @@ private fun FullScreenVideoPlayerContent(
             }
         }
 
-        // Bottom Controls + Caption
+        // Bottom Controls Bar (WhatsApp Screenshot 3 layout: time — slider — duration — speed — fullscreen)
         AnimatedVisibility(
-            visible = showChrome,
+            visible = showChrome && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -383,30 +766,32 @@ private fun FullScreenVideoPlayerContent(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f), Color.Black)
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f), Color.Black.copy(alpha = 0.96f))
                         )
                     )
-                    .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = safeBottomDp + 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(start = 14.dp, end = 10.dp, top = 18.dp, bottom = safeBottomDp + 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (payload.caption.isNotBlank()) {
+                if (payload.caption.isNotBlank() && !isLandscapeFullscreen) {
                     Text(
                         text = payload.caption,
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
                 if (isPrepared && durationMs > 0) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = VideoMediaHelper.formatVideoDuration((positionMs / 1000L)),
-                            style = MaterialTheme.typography.labelSmall,
+                            text = formatPlayerTime(positionMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
                             color = Color.White
                         )
                         Slider(
@@ -418,27 +803,298 @@ private fun FullScreenVideoPlayerContent(
                             onValueChangeFinished = {
                                 videoViewRef?.seekTo(positionMs)
                                 isScrubbing = false
+                                interactionTick++
                             },
                             valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
                             colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                                thumbColor = Color(0xFF25D366),
+                                activeTrackColor = Color(0xFF25D366),
+                                inactiveTrackColor = Color.White.copy(alpha = 0.34f)
                             ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("video_player_seek_slider")
                         )
                         Text(
-                            text = VideoMediaHelper.formatVideoDuration((durationMs / 1000L)),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f)
+                            text = formatPlayerTime(durationMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.90f)
                         )
+                        // Speed selector chip (cycles 1.0x -> 1.25x -> 1.5x -> 2.0x -> 0.5x -> 0.75x)
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .widthIn(min = 48.dp)
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    speedIndex = (speedIndex + 1) % PLAYBACK_SPEEDS.size
+                                    interactionTick++
+                                }
+                                .testTag("video_player_speed_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = formatSpeedLabel(playbackSpeed),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (playbackSpeed != 1.0f) Color(0xFF25D366) else Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                        // Landscape Fullscreen button for 16:9 / landscape videos
+                        if (isLandscapeVideo || isLandscapeFullscreen) {
+                            IconButton(
+                                onClick = {
+                                    isLandscapeFullscreen = !isLandscapeFullscreen
+                                    interactionTick++
+                                },
+                                modifier = Modifier.testTag("video_player_landscape_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isLandscapeFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    contentDescription = if (isLandscapeFullscreen) "Exit landscape fullscreen" else "Open landscape fullscreen",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Translucent dark playback Settings sheet/overlay (Ambient, Loop, Stable Audio, PiP)
+        AnimatedVisibility(
+            visible = showSettingsSheet && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showSettingsSheet = false },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Surface(
+                    color = Color(0xFF161C22),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .testTag("video_player_settings_sheet")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = safeBottomDp + 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Playback settings",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        PlayerSettingToggleRow(
+                            icon = Icons.Filled.AutoAwesome,
+                            title = "Ambient mode",
+                            subtitle = "Soft glowing backdrop matched to video colors",
+                            checked = ambientModeEnabled,
+                            testTag = "video_setting_ambient",
+                            onCheckedChange = { VideoTransferManager.setAmbientModeEnabled(context, it) }
+                        )
+                        PlayerSettingToggleRow(
+                            icon = Icons.Filled.Repeat,
+                            title = "Loop video",
+                            subtitle = "Replay automatically when finished",
+                            checked = loopVideoEnabled,
+                            testTag = "video_setting_loop",
+                            onCheckedChange = { VideoTransferManager.setLoopVideoEnabled(context, it) }
+                        )
+                        PlayerSettingToggleRow(
+                            icon = Icons.Filled.GraphicEq,
+                            title = "Stable audio",
+                            subtitle = "Balance quieter and louder sounds smoothly",
+                            checked = stableAudioEnabled,
+                            testTag = "video_setting_stable_audio",
+                            onCheckedChange = { VideoTransferManager.setStableAudioEnabled(context, it) }
+                        )
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { enterPip() }
+                                .padding(vertical = 12.dp, horizontal = 4.dp)
+                                .testTag("video_setting_pip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureInPictureAlt,
+                                contentDescription = null,
+                                tint = Color(0xFF25D366),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Picture-in-picture",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Keep watching in a floating mini player",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.68f)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PlayerSettingToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked) Color(0xFF25D366) else Color.White.copy(alpha = 0.72f),
+            modifier = Modifier.size(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.68f)
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF25D366),
+                uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.22f)
+            )
+        )
+    }
+}
+
+private fun formatPlayerTime(timeMs: Int): String {
+    val totalSec = (timeMs / 1000).coerceAtLeast(0)
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    return when {
+        speed == 1.0f -> "1.0x"
+        speed == 2.0f -> "2.0x"
+        speed == 0.5f -> "0.5x"
+        speed == 1.5f -> "1.5x"
+        else -> String.format(Locale.US, "%.2fx", speed)
+    }
+}
+
+private suspend fun extractAmbientColors(videoFile: File): Pair<Color, Color>? = withContext(Dispatchers.IO) {
+    val thumbFile = VideoMediaHelper.thumbnailFileForVideo(videoFile)
+    if (!thumbFile.exists() || thumbFile.length() <= 0L) return@withContext null
+    runCatching {
+        val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
+        val bmp = BitmapFactory.decodeFile(thumbFile.absolutePath, opts) ?: return@withContext null
+        try {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return@withContext null
+            val topSample = averageRegionColor(bmp, 0, 0, w, (h / 2).coerceAtLeast(1))
+            val bottomSample = averageRegionColor(bmp, 0, (h / 2).coerceAtMost(h - 1), w, h)
+            topSample to bottomSample
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
+}
+
+private fun averageRegionColor(
+    bmp: android.graphics.Bitmap,
+    xStart: Int,
+    yStart: Int,
+    xEnd: Int,
+    yEnd: Int
+): Color {
+    var r = 0L
+    var g = 0L
+    var b = 0L
+    var count = 0L
+    val stepX = ((xEnd - xStart) / 6).coerceAtLeast(1)
+    val stepY = ((yEnd - yStart) / 6).coerceAtLeast(1)
+    var y = yStart
+    while (y < yEnd) {
+        var x = xStart
+        while (x < xEnd) {
+            val px = bmp.getPixel(x, y)
+            r += android.graphics.Color.red(px)
+            g += android.graphics.Color.green(px)
+            b += android.graphics.Color.blue(px)
+            count++
+            x += stepX
+        }
+        y += stepY
+    }
+    if (count == 0L) return Color(0xFF1A2632)
+    return Color(
+        red = (r / count).toInt().coerceIn(0, 255),
+        green = (g / count).toInt().coerceIn(0, 255),
+        blue = (b / count).toInt().coerceIn(0, 255)
+    )
+}
+
+private tailrec fun Context.findVideoActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findVideoActivity()
+    else -> null
 }
 
 private tailrec fun Context.findVideoActivityWindow(): android.view.Window? = when (this) {

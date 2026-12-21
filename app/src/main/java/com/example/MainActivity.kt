@@ -337,6 +337,14 @@ class MainActivity : ComponentActivity() {
             _pendingNotificationIntent.value = Intent(intent)
         }
     }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.example.ui.components.FullScreenVideoPlayerController.onPipModeChanged(isInPictureInPictureMode)
+    }
 }
 
 @Composable
@@ -891,6 +899,7 @@ private fun AuthenticatedUChatApp(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.resumePendingInstallIfPermitted()
+                    viewModel.sweepDueVideoDeletionsNow()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     UChatAppVisibility.isForeground = false
