@@ -17,15 +17,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -110,6 +116,16 @@ class SupabaseClient(
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
+    /** Long-timeout OkHttp client dedicated to streaming large video uploads & downloads (up to 100 MB). */
+    val mediaTransferHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.MINUTES)
+        .writeTimeout(5, TimeUnit.MINUTES)
+        .callTimeout(10, TimeUnit.MINUTES)
         .build()
 
     private val _tableChanges = MutableSharedFlow<String>(extraBufferCapacity = 64)
@@ -765,6 +781,198 @@ class SupabaseClient(
             Log.w(SB_TAG, "Media download failed: ${e.message}")
             null
         }
+    }
+
+    /**
+     * Streams a large file (up to 100 MB video) straight to Cloudflare R2 without buffering in RAM,
+     * reporting live bytesWritten, totalBytes, and smoothed transfer speed in bytes/sec.
+     */
+    suspend fun uploadFileToR2WithProgress(
+        ownerUid: String,
+        folder: String,
+        file: File,
+        extension: String,
+        contentType: String,
+        onProgress: (bytesWritten: Long, totalBytes: Long, speedBytesPerSec: Double) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() <= 0L) {
+            return@withContext Result.failure(IllegalStateException("Video file not found on device."))
+        }
+        val token = auth.currentSessionToken()
+            ?: return@withContext Result.failure(IllegalStateException("Please sign in to upload videos."))
+        val safeOwner = ownerUid.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "user" }
+        val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "videos" }
+        val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "mp4" }
+        val objectPath = "$safeOwner/$safeFolder/${UUID.randomUUID()}.$safeExt"
+        val uploadUrl = "${SupabaseConfig.r2MediaApiUrl}/upload/$objectPath"
+        val totalBytes = file.length()
+        val mediaType = contentType.toMediaType()
+
+        val streamingBody = object : RequestBody() {
+            override fun contentType(): MediaType = mediaType
+            override fun contentLength(): Long = totalBytes
+            override fun writeTo(sink: BufferedSink) {
+                val buf = ByteArray(64 * 1024)
+                var written = 0L
+                val startNs = System.nanoTime()
+                var lastEmitMs = 0L
+                var windowBytes = 0L
+                var windowStartNs = startNs
+                var smoothedSpeed = 0.0
+
+                onProgress(0L, totalBytes, 0.0)
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        if (!isActive) throw IOException("Upload cancelled")
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        sink.write(buf, 0, read)
+                        written += read
+                        windowBytes += read
+                        val nowNs = System.nanoTime()
+                        val nowMs = nowNs / 1_000_000L
+                        val dtSec = (nowNs - windowStartNs) / 1_000_000_000.0
+                        if (dtSec >= 0.2 || written == totalBytes || nowMs - lastEmitMs >= 200L) {
+                            val instantSpeed = if (dtSec > 0.02) windowBytes / dtSec else smoothedSpeed
+                            smoothedSpeed = if (smoothedSpeed <= 0.0) instantSpeed else (smoothedSpeed * 0.65 + instantSpeed * 0.35)
+                            windowBytes = 0L
+                            windowStartNs = nowNs
+                            lastEmitMs = nowMs
+                            onProgress(written, totalBytes, smoothedSpeed)
+                        }
+                    }
+                }
+                onProgress(totalBytes, totalBytes, smoothedSpeed)
+            }
+        }
+
+        val req = Request.Builder()
+            .url(uploadUrl)
+            .addHeader("x-uchat-token", token)
+            .addHeader("Content-Type", contentType)
+            .put(streamingBody)
+            .build()
+        val call = mediaTransferHttpClient.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val parsedUrl = runCatching {
+                        JSONObject(bodyStr).optString("url", "").trim()
+                    }.getOrDefault("")
+                    val finalUrl = parsedUrl.ifBlank { "${SupabaseConfig.r2PublicBaseUrl}/$objectPath" }
+                    Result.success(finalUrl)
+                } else {
+                    val msg = when (resp.code) {
+                        413 -> "Video exceeds server upload size limit."
+                        401, 403 -> "Upload unauthorized — please sign in again."
+                        else -> "Video upload failed (HTTP ${resp.code})."
+                    }
+                    Log.w(SB_TAG, "Cloudflare R2 streaming upload failed (HTTP ${resp.code})")
+                    Result.failure(IllegalStateException(msg))
+                }
+            }
+        } catch (ce: CancellationException) {
+            runCatching { call.cancel() }
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Streams a remote media URL directly to [destFile] with live progress and smoothed download speed.
+     */
+    suspend fun downloadUrlToFileWithProgress(
+        url: String,
+        destFile: File,
+        expectedBytes: Long = 0L,
+        onProgress: (bytesRead: Long, totalBytes: Long, speedBytesPerSec: Double) -> Unit
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid video URL."))
+        }
+        destFile.parentFile?.mkdirs()
+        val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
+        val req = Request.Builder().url(url).get().build()
+        val call = mediaTransferHttpClient.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val msg = if (resp.code == 404) {
+                        "This video has expired and was removed from the server."
+                    } else {
+                        "Download failed (HTTP ${resp.code})."
+                    }
+                    return@withContext Result.failure(IllegalStateException(msg))
+                }
+                val body = resp.body
+                    ?: return@withContext Result.failure(IllegalStateException("Empty server response."))
+                val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedBytes.coerceAtLeast(0L)
+                var downloaded = 0L
+                val startNs = System.nanoTime()
+                var lastEmitMs = 0L
+                var windowBytes = 0L
+                var windowStartNs = startNs
+                var smoothedSpeed = 0.0
+
+                onProgress(0L, contentLength, 0.0)
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (!isActive) throw IOException("Download cancelled")
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            windowBytes += n
+                            val nowNs = System.nanoTime()
+                            val nowMs = nowNs / 1_000_000L
+                            val dtSec = (nowNs - windowStartNs) / 1_000_000_000.0
+                            if (dtSec >= 0.2 || nowMs - lastEmitMs >= 200L) {
+                                val instantSpeed = if (dtSec > 0.02) windowBytes / dtSec else smoothedSpeed
+                                smoothedSpeed = if (smoothedSpeed <= 0.0) instantSpeed else (smoothedSpeed * 0.65 + instantSpeed * 0.35)
+                                windowBytes = 0L
+                                windowStartNs = nowNs
+                                lastEmitMs = nowMs
+                                onProgress(downloaded, contentLength, smoothedSpeed)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (downloaded <= 0L) {
+                    runCatching { tmp.delete() }
+                    return@withContext Result.failure(IllegalStateException("Downloaded file was empty."))
+                }
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(downloaded, downloaded, smoothedSpeed)
+                Result.success(downloaded)
+            }
+        } catch (ce: CancellationException) {
+            runCatching { call.cancel() }
+            runCatching { tmp.delete() }
+            throw ce
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            Result.failure(e)
+        }
+    }
+
+    /** Lightweight HEAD request to determine exact remote video file size without downloading it. */
+    suspend fun fetchRemoteContentLength(url: String): Long? = withContext(Dispatchers.IO) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return@withContext null
+        runCatching {
+            val req = Request.Builder().url(url).head().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+            }
+        }.getOrNull()
     }
 
     suspend fun uploadBytesToStorage(

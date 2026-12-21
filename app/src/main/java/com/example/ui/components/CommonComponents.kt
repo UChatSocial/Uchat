@@ -288,10 +288,10 @@ fun MessageStatusTicks(
     modifier: Modifier = Modifier
 ) {
     val extended = LocalUChatColors.current
-    if (syncStatus == "pending") {
+    if (syncStatus == "pending" || syncStatus == "uploading") {
         Icon(
             imageVector = Icons.Filled.Schedule,
-            contentDescription = "Queued for sending",
+            contentDescription = if (syncStatus == "uploading") "Uploading media" else "Queued for sending",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier.size(14.dp)
         )

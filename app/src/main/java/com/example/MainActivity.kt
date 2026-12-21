@@ -1763,6 +1763,10 @@ private fun AuthenticatedUChatApp(
         // Global Full-Screen Multi-Image Preview & Editor painted inside the Activity root window
         // so pure black spans 100% edge-to-edge behind the permanent 3-button wire navigation bar
         MediaEditorOverlayHost()
+
+        // Global Full-Screen Video Player painted inside the Activity root window
+        // so pure black spans 100% edge-to-edge behind the permanent 3-button wire navigation bar
+        com.example.ui.components.FullScreenVideoPlayerHost()
         }
     }
 }

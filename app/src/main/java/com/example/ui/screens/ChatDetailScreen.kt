@@ -149,6 +149,7 @@ import com.example.data.model.UserProfile
 import com.example.media.AttachmentPolicy
 import com.example.media.MediaUtils
 import com.example.media.StorageAccessManager
+import com.example.media.VideoMediaHelper
 import com.example.media.VoicePlaybackManager
 import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
@@ -161,8 +162,11 @@ import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.EmojiReactionBar
 import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
+import com.example.ui.components.FullScreenVideoPayload
+import com.example.ui.components.FullScreenVideoPlayerController
 import com.example.ui.components.KlipyAnimatedImage
 import com.example.ui.components.MediaEditorOverlay
+import com.example.ui.components.VideoMessageBubble
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.ProfilePhotoPopupDialog
 import com.example.ui.components.RichTextFormattingToolbar
@@ -423,17 +427,36 @@ fun ChatDetailScreen(
         ActivityResultContracts.PickMultipleVisualMedia(5)
     ) { uris ->
         if (uris.isNotEmpty()) {
+            pendingEditorUris = (pendingEditorUris + uris).distinct().take(5)
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
             scope.launch {
-                val allowed = uris.filter { uri ->
-                    val mime = AttachmentPolicy.resolveUriMimeType(context, uri, null)
-                    !AttachmentPolicy.isBlockedVideoType(mimeType = mime)
+                val meta = VideoMediaHelper.inspectVideo(context, uri)
+                if (meta == null) {
+                    viewModel.showStatus("Could not read selected video.")
+                    return@launch
                 }
-                if (allowed.size < uris.size) {
-                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                if (meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
+                    viewModel.showStatus("Video is too large (${VideoMediaHelper.formatCompactSizeMb(meta.sizeBytes)}). Maximum allowed is 100 MB.")
+                    return@launch
                 }
-                if (allowed.isNotEmpty()) {
-                    pendingEditorUris = (pendingEditorUris + allowed).distinct().take(5)
+                if (meta.durationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS) {
+                    viewModel.showStatus("Video is too long (${VideoMediaHelper.formatVideoDuration(meta.durationSec.toLong())}). Maximum duration is 3 minutes.")
+                    return@launch
                 }
+                val targetReply = replyTarget
+                replyTarget = null
+                viewModel.sendVideoMessage(
+                    conversation = conversation,
+                    videoUri = uri,
+                    caption = "",
+                    replyTo = targetReply
+                )
             }
         }
     }
@@ -481,20 +504,34 @@ fun ChatDetailScreen(
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val (rawName, bytes) = viewModel.readUriBytesForAttachment(uri)
-                val resolvedMime = AttachmentPolicy.resolveUriMimeType(context, uri, rawName)
-                if (AttachmentPolicy.isBlockedVideoType(mimeType = resolvedMime, fileName = rawName, headerBytes = bytes)) {
-                    viewModel.showStatus(AttachmentPolicy.BLOCKED_VIDEO_MESSAGE)
+                val quickName = MediaUtils.queryDisplayName(context, uri)
+                val quickMime = AttachmentPolicy.resolveUriMimeType(context, uri, quickName)
+                if (AttachmentPolicy.isVideoFormat(mimeType = quickMime, fileName = quickName)) {
+                    val meta = VideoMediaHelper.inspectVideo(context, uri)
+                    when {
+                        meta == null -> viewModel.showStatus("Could not read selected video.")
+                        meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES ->
+                            viewModel.showStatus("Video is too large (${VideoMediaHelper.formatCompactSizeMb(meta.sizeBytes)}). Maximum allowed is 100 MB.")
+                        meta.durationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS ->
+                            viewModel.showStatus("Video is too long (${VideoMediaHelper.formatVideoDuration(meta.durationSec.toLong())}). Maximum duration is 3 minutes.")
+                        else -> {
+                            val targetReply = replyTarget
+                            replyTarget = null
+                            viewModel.sendVideoMessage(conversation, uri, caption = "", replyTo = targetReply)
+                        }
+                    }
                     return@launch
                 }
+                val (rawName, bytes) = viewModel.readUriBytesForAttachment(uri)
+                val resolvedMime = AttachmentPolicy.resolveUriMimeType(context, uri, rawName)
                 if (bytes == null) {
-                    viewModel.showStatus("File could not be sent. Video/MP4 files are blocked and max size is 8 MB.")
+                    viewModel.showStatus("File could not be sent. Documents & audio max size is 8 MB (use Video picker for up to 100 MB).")
                     return@launch
                 }
                 val finalName = AttachmentPolicy.ensureFileExtension(rawName, resolvedMime)
                 val classified = AttachmentPolicy.classifyAllowedMessageType(resolvedMime, finalName, bytes)
                 if (classified == null) {
-                    viewModel.showStatus("Unsupported file format. Supported: PDF, DOC, PPT, ZIP, MP3, FLAC, WAV, and images.")
+                    viewModel.showStatus("Unsupported file format. Supported: Photos, Videos (max 100 MB / 3 min), PDF, DOC, PPT, ZIP, MP3, FLAC, WAV.")
                     return@launch
                 }
                 if (classified == "image") {
@@ -1031,6 +1068,35 @@ fun ChatDetailScreen(
                                             }
                                         },
                                         onOpenImage = { fullScreenImageMessageId = msg.id },
+                                        onPlayVideo = { videoFile ->
+                                            FullScreenVideoPlayerController.show(
+                                                FullScreenVideoPayload(
+                                                    title = if (msg.senderId == myUid) "You" else liveSenderName,
+                                                    subtitle = formatFullViewerTimestamp(msg.createdAt),
+                                                    caption = msg.text,
+                                                    localFile = videoFile,
+                                                    displayName = msg.mediaName,
+                                                    onSaveToGallery = {
+                                                        scope.launch {
+                                                            VideoMediaHelper.saveVideoToGallery(
+                                                                context = context,
+                                                                sourceFile = videoFile,
+                                                                displayName = msg.mediaName
+                                                            ).onSuccess {
+                                                                viewModel.showStatus("Saved to Gallery (Movies/UChat)")
+                                                            }.onFailure { err ->
+                                                                viewModel.showStatus(err.message ?: "Could not save video to Gallery")
+                                                            }
+                                                        }
+                                                    },
+                                                    onForward = { forwardMessage = msg }
+                                                )
+                                            )
+                                        },
+                                        onDownloadVideo = { viewModel.downloadVideoMessage(msg.id) },
+                                        onCancelVideoTransfer = { viewModel.cancelVideoTransfer(msg.id) },
+                                        onRetryVideoUpload = { viewModel.retryVideoUpload(msg.id) },
+                                        onFetchVideoSize = { url -> viewModel.fetchVideoRemoteSizeIfMissing(url) },
                                         onLongPress = { selectedMessage = msg }
                                     )
                                 }
@@ -1634,7 +1700,7 @@ fun ChatDetailScreen(
                 Text("Share in Chat", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "PDF, DOC, PPT, ZIP, MP3, FLAC, WAV & photos (video/MP4 disabled)",
+                    text = "Photos, Videos (max 100 MB / 3 min), PDF, DOC, PPT, ZIP & Audio",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1647,13 +1713,13 @@ fun ChatDetailScreen(
                         showAttachmentSheet = false
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
+                    AttachmentTile(Icons.Filled.Videocam, "Video", Color(0xFF0EA5E9)) {
+                        showAttachmentSheet = false
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }
                     AttachmentTile(Icons.Filled.Description, "Document", Color(0xFF7C4DFF)) {
                         showAttachmentSheet = false
                         docPicker.launch(AttachmentPolicy.SUPPORTED_DOCUMENT_MIME_TYPES)
-                    }
-                    AttachmentTile(Icons.Filled.AudioFile, "Audio", Color(0xFFFFB300)) {
-                        showAttachmentSheet = false
-                        audioFilePicker.launch(AttachmentPolicy.SUPPORTED_AUDIO_MIME_TYPES)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1661,6 +1727,10 @@ fun ChatDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
+                    AttachmentTile(Icons.Filled.AudioFile, "Audio", Color(0xFFFFB300)) {
+                        showAttachmentSheet = false
+                        audioFilePicker.launch(AttachmentPolicy.SUPPORTED_AUDIO_MIME_TYPES)
+                    }
                     AttachmentTile(Icons.Filled.LocationOn, "Location", Color(0xFF00BFA5)) {
                         showAttachmentSheet = false
                         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -1672,12 +1742,20 @@ fun ChatDetailScreen(
                         showAttachmentSheet = false
                         showContactPicker = true
                     }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
                     AttachmentTile(Icons.Filled.CameraAlt, "Camera", Color(0xFFFF5252)) {
                         showAttachmentSheet = false
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                         if (granted) cameraPreviewLauncher.launch(null)
                         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     }
+                    Spacer(Modifier.width(72.dp))
+                    Spacer(Modifier.width(72.dp))
                 }
             }
         }
@@ -1804,10 +1882,27 @@ fun ChatDetailScreen(
                     ?.let { File(it) }
                     ?.takeIf { it.exists() && it.length() > 0L }
                 if (!msg.deleted && savableLocalFile != null &&
-                    msg.messageType in setOf("image", "document", "audio", "voice")
+                    msg.messageType in setOf("image", "video", "document", "audio", "voice")
                 ) {
-                    MessageActionOption(Icons.Filled.Download, "Save to device") {
+                    MessageActionOption(
+                        Icons.Filled.Download,
+                        if (msg.messageType == "video") "Save to Gallery" else "Save to device"
+                    ) {
                         selectedMessage = null
+                        if (msg.messageType == "video") {
+                            scope.launch {
+                                VideoMediaHelper.saveVideoToGallery(
+                                    context = context,
+                                    sourceFile = savableLocalFile,
+                                    displayName = msg.mediaName
+                                ).onSuccess {
+                                    viewModel.showStatus("Saved video to Gallery (Movies/UChat)")
+                                }.onFailure { err ->
+                                    viewModel.showStatus(err.message ?: "Failed to save video to Gallery.")
+                                }
+                            }
+                            return@MessageActionOption
+                        }
                         val category = when (msg.messageType) {
                             "image" -> "images"
                             "audio" -> "audio"
@@ -2403,6 +2498,11 @@ private fun MessageBubbleItem(
     onOpenUrl: (String) -> Unit,
     onOpenDocument: (File, String) -> Unit,
     onOpenImage: () -> Unit,
+    onPlayVideo: (File) -> Unit,
+    onDownloadVideo: () -> Unit,
+    onCancelVideoTransfer: () -> Unit,
+    onRetryVideoUpload: () -> Unit,
+    onFetchVideoSize: (String) -> Unit,
     onLongPress: () -> Unit
 ) {
     val extended = LocalUChatColors.current
@@ -2885,41 +2985,25 @@ private fun MessageBubbleItem(
                                 }
                             }
                             "video" -> {
-                                val localFile = remember(message.localMediaPath) {
-                                    message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                                }
-                                val canRedownload = message.mediaBase64?.startsWith("http") == true
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable {
-                                        if (localFile == null && canRedownload) onRedownloadMedia()
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Videocam,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp)
+                                VideoMessageBubble(
+                                    message = message,
+                                    isMine = isMine,
+                                    onPlayVideo = onPlayVideo,
+                                    onDownloadVideo = onDownloadVideo,
+                                    onCancelTransfer = onCancelVideoTransfer,
+                                    onRetryUpload = onRetryVideoUpload,
+                                    onFetchRemoteSize = onFetchVideoSize,
+                                    onLongPress = onLongPress
+                                )
+                                if (message.text.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    ExpandableLinkableText(
+                                        rawText = message.text,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = bubbleTextColor,
+                                        onOpenUrl = onOpenUrl,
+                                        onLongPress = onLongPress
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = message.mediaName ?: message.text.ifBlank { "Video" },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = bubbleTextColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = when {
-                                                localFile != null -> "Saved locally • ${MediaUtils.formatBytes(localFile.length())}"
-                                                canRedownload -> "Cleared from device • Tap to download"
-                                                else -> "Video removed from device"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
                                 }
                             }
                             "voice" -> {

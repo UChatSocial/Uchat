@@ -97,6 +97,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.request.repeatCount
 import com.example.data.model.AppTimestamp
 import com.example.media.MediaUtils
 import kotlinx.coroutines.delay
@@ -656,17 +659,28 @@ private fun FullScreenImageViewerContent(
                         translationX = offset.x,
                         translationY = offset.y
                     )
+                val gifLoader = remember(viewerCtx) { UChatGifImageLoader.get(viewerCtx) }
                 when {
                     validLocalFile != null -> {
-                        val req = remember(viewerCtx, validLocalFile.absolutePath) {
-                            coil.request.ImageRequest.Builder(viewerCtx)
+                        val isLikelyAnimated = remember(validLocalFile.absolutePath, payload.fileName) {
+                            val name = (payload.fileName ?: validLocalFile.name).lowercase(Locale.US)
+                            name.endsWith(".gif") || name.endsWith(".webp") || name.contains("gif")
+                        }
+                        val req = remember(viewerCtx, validLocalFile.absolutePath, isLikelyAnimated) {
+                            ImageRequest.Builder(viewerCtx)
                                 .data(validLocalFile)
-                                .allowHardware(false)
+                                .repeatCount(-1)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .apply {
+                                    if (!isLikelyAnimated) allowHardware(false)
+                                }
                                 .crossfade(false)
                                 .build()
                         }
                         AsyncImage(
                             model = req,
+                            imageLoader = gifLoader,
                             contentDescription = payload.caption.ifBlank { "Full screen photo" },
                             contentScale = ContentScale.Fit,
                             onLoading = { imageLoading = true; imageLoadFailed = false },
@@ -676,37 +690,37 @@ private fun FullScreenImageViewerContent(
                         )
                     }
                     isUriOrUrl -> {
-                        val isGif = rawMedia.contains(".gif", ignoreCase = true)
-                        val gifLoader = remember(viewerCtx) { UChatGifImageLoader.get(viewerCtx) }
-                        val req = remember(viewerCtx, rawMedia) {
-                            coil.request.ImageRequest.Builder(viewerCtx)
+                        val isLikelyAnimated = remember(rawMedia, payload.fileName) {
+                            val lowerUrl = rawMedia.lowercase(Locale.US)
+                            val lowerName = payload.fileName?.lowercase(Locale.US).orEmpty()
+                            lowerUrl.contains(".gif") ||
+                                lowerUrl.contains(".webp") ||
+                                lowerUrl.contains("klipy") ||
+                                lowerName.endsWith(".gif") ||
+                                lowerName.endsWith(".webp")
+                        }
+                        val req = remember(viewerCtx, rawMedia, isLikelyAnimated) {
+                            ImageRequest.Builder(viewerCtx)
                                 .data(rawMedia)
-                                .allowHardware(false)
+                                .repeatCount(-1)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .apply {
+                                    if (!isLikelyAnimated) allowHardware(false)
+                                }
                                 .crossfade(false)
                                 .build()
                         }
-                        if (isGif) {
-                            AsyncImage(
-                                model = req,
-                                imageLoader = gifLoader,
-                                contentDescription = payload.caption.ifBlank { "Full screen media" },
-                                contentScale = ContentScale.Fit,
-                                onLoading = { imageLoading = true; imageLoadFailed = false },
-                                onSuccess = { imageLoading = false; imageLoadFailed = false },
-                                onError = { imageLoading = false; imageLoadFailed = true },
-                                modifier = imgModifier
-                            )
-                        } else {
-                            AsyncImage(
-                                model = req,
-                                contentDescription = payload.caption.ifBlank { "Full screen media" },
-                                contentScale = ContentScale.Fit,
-                                onLoading = { imageLoading = true; imageLoadFailed = false },
-                                onSuccess = { imageLoading = false; imageLoadFailed = false },
-                                onError = { imageLoading = false; imageLoadFailed = true },
-                                modifier = imgModifier
-                            )
-                        }
+                        AsyncImage(
+                            model = req,
+                            imageLoader = gifLoader,
+                            contentDescription = payload.caption.ifBlank { "Full screen media" },
+                            contentScale = ContentScale.Fit,
+                            onLoading = { imageLoading = true; imageLoadFailed = false },
+                            onSuccess = { imageLoading = false; imageLoadFailed = false },
+                            onError = { imageLoading = false; imageLoadFailed = true },
+                            modifier = imgModifier
+                        )
                     }
                     decodedBitmap != null -> {
                         Image(

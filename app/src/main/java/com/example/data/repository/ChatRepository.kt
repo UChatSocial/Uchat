@@ -24,7 +24,12 @@ import com.example.data.supabase.SupabaseClient.Companion.jsonObjectToStringMap
 import com.example.data.supabase.SupabaseClient.Companion.listToJsonArray
 import com.example.data.supabase.SupabaseClient.Companion.mapToJsonObject
 import com.example.data.supabase.SupabaseClient.Companion.optNullableString
+import com.example.data.video.TransferDirection
+import com.example.data.video.VIDEO_SERVER_RETENTION_MS
+import com.example.data.video.VideoTransferManager
+import com.example.data.video.VideoTransferState
 import com.example.media.AttachmentPolicy
+import com.example.media.VideoMediaHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -53,6 +58,7 @@ private const val SEEN_TIMERS_PREFS = "uchat_seen_timers_v1"
 //   - Text, voice messages, and other payloads: 12 hours after seen
 // Local Room database and local full-quality media files are NEVER deleted by server cleanup.
 private const val SERVER_IMAGE_AFTER_SEEN_MS = 3L * 60L * 60L * 1000L
+private const val SERVER_VIDEO_AFTER_DOWNLOAD_MS = VIDEO_SERVER_RETENTION_MS // 1 hour
 private const val SERVER_TEXT_VOICE_AFTER_SEEN_MS = 12L * 60L * 60L * 1000L
 private const val PRUNE_COOLDOWN_MS = 2L * 60L * 1000L
 
@@ -842,8 +848,10 @@ class ChatRepository(
                         }
 
                         // Cache incoming full-quality media locally & decrypt E2EE media transparently
+                        // Videos require explicit manual download so recipients see size/speed and control data usage.
                         toUpsert.forEach { entity ->
                             if (LocalMediaStore.isMediaMessageType(entity.messageType) &&
+                                !entity.messageType.equals("video", ignoreCase = true) &&
                                 !entity.deleted &&
                                 !entity.mediaClearedLocally &&
                                 !mediaStore.isLocalFileValid(entity.localMediaPath, entity.messageType == "image") &&
@@ -920,10 +928,10 @@ class ChatRepository(
             .getOrDefault(emptyList())
             .toSet()
         if (!members.all { it in delivered && it in readBy }) return false
-        val requiredAfterSeenMs = if (local.messageType.equals("image", ignoreCase = true)) {
-            SERVER_IMAGE_AFTER_SEEN_MS
-        } else {
-            SERVER_TEXT_VOICE_AFTER_SEEN_MS
+        val requiredAfterSeenMs = when {
+            local.messageType.equals("video", ignoreCase = true) -> SERVER_VIDEO_AFTER_DOWNLOAD_MS
+            local.messageType.equals("image", ignoreCase = true) -> SERVER_IMAGE_AFTER_SEEN_MS
+            else -> SERVER_TEXT_VOICE_AFTER_SEEN_MS
         }
         val seenBasisMs = local.updatedAtMs.coerceAtLeast(local.createdAtMs)
         return seenBasisMs > 0L && (nowMs - seenBasisMs) >= requiredAfterSeenMs
@@ -995,10 +1003,11 @@ class ChatRepository(
             )
             val elapsedSinceSeenMs = nowMs - seenAtMs
             val isImage = entity.messageType.equals("image", ignoreCase = true)
-            val requiredAfterSeenMs = if (isImage) {
-                SERVER_IMAGE_AFTER_SEEN_MS
-            } else {
-                SERVER_TEXT_VOICE_AFTER_SEEN_MS
+            val isVideo = entity.messageType.equals("video", ignoreCase = true)
+            val requiredAfterSeenMs = when {
+                isVideo -> SERVER_VIDEO_AFTER_DOWNLOAD_MS
+                isImage -> SERVER_IMAGE_AFTER_SEEN_MS
+                else -> SERVER_TEXT_VOICE_AFTER_SEEN_MS
             }
             if (elapsedSinceSeenMs < requiredAfterSeenMs) continue
 
@@ -1341,6 +1350,9 @@ class ChatRepository(
     suspend fun retryMessage(userId: String, messageId: String): Result<Unit> {
         val entity = messageDao.getById(userId, messageId)
             ?: return Result.failure(IllegalStateException("Message not found locally."))
+        if (entity.messageType.equals("video", ignoreCase = true)) {
+            return retryVideoUpload(userId, messageId)
+        }
         messageDao.updateSyncState(userId, messageId, "pending", entity.remoteMediaUrl, System.currentTimeMillis())
         return syncMessageEntityToSupabase(userId, entity.copy(syncStatus = "pending"), inlineMediaBase64 = null)
     }
@@ -1348,10 +1360,375 @@ class ChatRepository(
     suspend fun flushPendingMessages(userId: String) {
         val pending = withContext(Dispatchers.IO) { messageDao.getPendingOrFailedMessages(userId) }
         for (entity in pending.take(10)) {
+            // Never auto-flush videos through generic byte-array path; videos stream separately.
+            if (entity.messageType.equals("video", ignoreCase = true)) continue
             if (entity.syncStatus == "pending" || (System.currentTimeMillis() - entity.updatedAtMs) > 8_000L) {
                 syncMessageEntityToSupabase(userId, entity, inlineMediaBase64 = null)
             }
         }
+    }
+
+    /**
+     * Stages a video (max 100 MB, max 3 min) locally FIRST so it appears instantly ONLY to the sender
+     * with live upload progress & speed. Only after Cloudflare R2 upload succeeds is the message row
+     * published to Supabase for the recipient to see & download.
+     */
+    suspend fun sendVideoFromUri(
+        conversation: Conversation,
+        senderName: String,
+        videoUri: android.net.Uri,
+        caption: String = "",
+        replyTo: ChatMessage? = null,
+        onCreatedMessageId: (String) -> Unit = {}
+    ): Result<String> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("App context unavailable."))
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (conversation.isReadOnlyProtectedPeer(uid)) {
+            return Result.failure(IllegalAccessException("You cannot send messages to this account."))
+        }
+
+        val meta = VideoMediaHelper.inspectVideo(ctx, videoUri)
+            ?: return Result.failure(IllegalArgumentException("Could not read video file."))
+        if (meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
+            return Result.failure(IllegalArgumentException("Video must be 100 MB or smaller."))
+        }
+        if (meta.durationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS) {
+            return Result.failure(IllegalArgumentException("Video must be 3 minutes or shorter."))
+        }
+
+        val messageId = UUID.randomUUID().toString()
+        val ext = AttachmentPolicy.extractExtension(meta.displayName).ifBlank { "mp4" }
+        val safeUid = uid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80).ifBlank { "user" }
+        val videosDir = File(File(File(ctx.filesDir, "uchat_media"), safeUid), LocalMediaStore.CATEGORY_VIDEOS)
+            .apply { mkdirs() }
+        val localFile = File(videosDir, "vid_${messageId.take(16)}.$ext")
+
+        val copiedBytes = VideoMediaHelper.stageVideoToLocalFile(
+            context = ctx,
+            uri = videoUri,
+            destFile = localFile,
+            maxBytes = AttachmentPolicy.MAX_VIDEO_BYTES
+        )
+        if (copiedBytes <= 0L) {
+            return Result.failure(IllegalArgumentException("Video exceeds the 100 MB limit or could not be copied."))
+        }
+        VideoMediaHelper.extractAndSaveVideoThumbnail(localFile)
+
+        val nowMs = System.currentTimeMillis()
+        val cleanText = caption.trim().take(4000)
+        val cleanSenderName = senderName.trim().take(60).ifBlank { "UChat User" }
+        val preview = buildConversationPreview("video", cleanText, meta.displayName, meta.durationSec, null)
+
+        val localEntity = MessageEntity(
+            ownerUid = uid,
+            id = messageId,
+            conversationId = conversation.id,
+            senderId = uid,
+            senderName = cleanSenderName,
+            memberUidsJson = listToJsonArray(conversation.memberUids).toString(),
+            messageType = "video",
+            text = cleanText,
+            remoteMediaUrl = null,
+            localMediaPath = localFile.absolutePath,
+            mediaName = meta.displayName.take(160),
+            mediaMimeType = meta.mimeType,
+            mediaSizeBytes = copiedBytes,
+            mediaDurationSec = meta.durationSec.toLong(),
+            waveformJson = null,
+            latitude = null,
+            longitude = null,
+            contactName = null,
+            contactUsername = null,
+            replyToId = replyTo?.id?.take(128),
+            replyToText = replyTo?.let {
+                when (it.messageType) {
+                    "sticker", "klipy_sticker" -> "🎨 Sticker"
+                    "gif" -> "🎞️ GIF"
+                    "video" -> "🎬 Video"
+                    else -> it.text.ifBlank { "[${it.messageType}]" }
+                }.take(200)
+            },
+            replyToSender = replyTo?.senderName?.take(60),
+            forwarded = false,
+            edited = false,
+            deleted = false,
+            deliveredToJson = listToJsonArray(listOf(uid)).toString(),
+            readByJson = listToJsonArray(listOf(uid)).toString(),
+            starredByJson = "[]",
+            reactionsJson = "{}",
+            syncStatus = "uploading",
+            mediaClearedLocally = false,
+            serverPruned = false,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+            persistedAtMs = nowMs
+        )
+        messageDao.upsert(localEntity)
+        if (conversationDao.getById(uid, conversation.id) == null) {
+            conversationDao.upsert(conversation.toEntity(uid))
+        }
+        conversationDao.updateLastMessage(uid, conversation.id, preview, "video", uid, nowMs)
+        onCreatedMessageId(messageId)
+
+        return uploadAndPublishVideo(uid, localEntity, localFile, meta.mimeType, ext).map { messageId }
+    }
+
+    suspend fun retryVideoUpload(userId: String, messageId: String): Result<Unit> {
+        val entity = messageDao.getById(userId, messageId)
+            ?: return Result.failure(IllegalStateException("Video message not found locally."))
+        val localPath = entity.localMediaPath
+            ?: return Result.failure(IllegalStateException("Local video file is missing."))
+        val file = File(localPath)
+        if (!file.exists() || file.length() <= 0L) {
+            return Result.failure(IllegalStateException("Local video file is missing."))
+        }
+        val ext = AttachmentPolicy.extractExtension(entity.mediaName ?: file.name).ifBlank { "mp4" }
+        val mime = entity.mediaMimeType?.takeIf { it.startsWith("video/") }
+            ?: AttachmentPolicy.resolveMimeType(entity.mediaName ?: file.name, null, "videos")
+        messageDao.updateSyncState(userId, messageId, "uploading", entity.remoteMediaUrl, System.currentTimeMillis())
+        return uploadAndPublishVideo(userId, entity.copy(syncStatus = "uploading"), file, mime, ext)
+    }
+
+    private suspend fun uploadAndPublishVideo(
+        uid: String,
+        entity: MessageEntity,
+        localFile: File,
+        mimeType: String,
+        extension: String
+    ): Result<Unit> {
+        val ctx = appContext
+        val totalBytes = localFile.length()
+        VideoTransferManager.updateTransfer(
+            VideoTransferState(
+                messageId = entity.id,
+                direction = TransferDirection.UPLOAD,
+                bytesTransferred = 0L,
+                totalBytes = totalBytes,
+                speedBytesPerSec = 0.0
+            )
+        )
+        return try {
+            val uploadedUrl = entity.remoteMediaUrl?.takeIf { it.startsWith("http") }
+                ?: supabase.uploadFileToR2WithProgress(
+                    ownerUid = uid,
+                    folder = LocalMediaStore.CATEGORY_VIDEOS,
+                    file = localFile,
+                    extension = extension,
+                    contentType = mimeType,
+                    onProgress = { written, total, speed ->
+                        VideoTransferManager.updateTransfer(
+                            VideoTransferState(
+                                messageId = entity.id,
+                                direction = TransferDirection.UPLOAD,
+                                bytesTransferred = written,
+                                totalBytes = total,
+                                speedBytesPerSec = speed
+                            )
+                        )
+                    }
+                ).getOrElse { throw it }
+
+            if (ctx != null) {
+                VideoTransferManager.recordRemoteSize(ctx, uploadedUrl, totalBytes)
+            }
+
+            // Now publish message row to Supabase so the recipient sees it ONLY once upload completes
+            val members = runCatching { jsonArrayToStringList(JSONArray(entity.memberUidsJson)) }
+                .getOrDefault(listOf(uid))
+            val convE2eeKey = resolveDirectE2eeKey(uid, entity.conversationId, members)
+            val nowMs = System.currentTimeMillis()
+            val nowStr = nowIso(nowMs)
+            val outgoingText = if (convE2eeKey != null && entity.text.isNotBlank()) {
+                E2eeCryptoManager.encryptText(entity.text, convE2eeKey)
+            } else {
+                entity.text
+            }
+            val outgoingReplyText = if (convE2eeKey != null && !entity.replyToText.isNullOrBlank()) {
+                E2eeCryptoManager.encryptText(entity.replyToText, convE2eeKey)
+            } else {
+                entity.replyToText.orEmpty()
+            }
+
+            val msgPayload = JSONObject().apply {
+                put("id", entity.id)
+                put("conversation_id", entity.conversationId)
+                put("sender_id", uid)
+                put("sender_name", entity.senderName)
+                put("member_uids", listToJsonArray(members))
+                put("message_type", "video")
+                put("text", outgoingText)
+                put("media_url", uploadedUrl)
+                if (!entity.mediaName.isNullOrBlank()) put("media_name", entity.mediaName)
+                if (entity.mediaDurationSec != null) put("media_duration_sec", entity.mediaDurationSec)
+                if (!entity.replyToId.isNullOrBlank()) {
+                    put("reply_to_id", entity.replyToId)
+                    put("reply_to_text", outgoingReplyText)
+                    put("reply_to_sender", entity.replyToSender.orEmpty())
+                }
+                put("forwarded", entity.forwarded)
+                put("edited", entity.edited)
+                put("deleted", false)
+                put("delivered_to", listToJsonArray(listOf(uid)))
+                put("read_by", listToJsonArray(listOf(uid)))
+                put("starred_by", listToJsonArray(emptyList()))
+                put("reactions", JSONObject())
+                put("created_at", nowIso(entity.createdAtMs))
+                put("updated_at", nowStr)
+            }
+            supabase.restPost("messages", msgPayload, upsert = true, onConflict = "id")
+
+            messageDao.updateSyncState(uid, entity.id, "sent", uploadedUrl, nowMs)
+            messageDao.attachLocalMedia(uid, entity.id, localFile.absolutePath, totalBytes, mimeType)
+
+            val plainPreview = buildConversationPreview(
+                "video",
+                entity.text,
+                entity.mediaName,
+                entity.mediaDurationSec?.toInt(),
+                null
+            )
+            val remotePreview = if (convE2eeKey != null && plainPreview.isNotBlank()) {
+                E2eeCryptoManager.encryptText(plainPreview, convE2eeKey)
+            } else {
+                plainPreview
+            }
+            runCatching {
+                supabase.restPatch(
+                    "conversations",
+                    listOf("id" to "eq.${entity.conversationId}"),
+                    JSONObject().apply {
+                        put("last_message_text", remotePreview)
+                        put("last_message_type", "video")
+                        put("last_message_sender_id", uid)
+                        put("last_message_at", nowStr)
+                        put("typing_uid", "")
+                        put("updated_at", nowStr)
+                    }
+                )
+            }
+            VideoTransferManager.clearTransfer(entity.id)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            VideoTransferManager.clearTransfer(entity.id)
+            messageDao.updateSyncState(uid, entity.id, "failed", entity.remoteMediaUrl, System.currentTimeMillis())
+            throw ce
+        } catch (e: Exception) {
+            VideoTransferManager.clearTransfer(entity.id)
+            messageDao.updateSyncState(uid, entity.id, "failed", entity.remoteMediaUrl, System.currentTimeMillis())
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Manually downloads a received video with live speed & progress, generates its thumbnail,
+     * saves it into the device Gallery (`Movies/UChat`), and schedules exact 1-hour server removal.
+     */
+    suspend fun downloadVideoMessage(
+        userId: String,
+        messageId: String
+    ): Result<Boolean> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("App context unavailable."))
+        val entity = messageDao.getById(userId, messageId)
+            ?: return Result.failure(IllegalStateException("Video message not found."))
+        val remoteUrl = entity.remoteMediaUrl?.takeIf { it.startsWith("http") }
+            ?: return Result.failure(IllegalStateException("This video is no longer available on the server."))
+
+        val ext = AttachmentPolicy.extractExtension(entity.mediaName).ifBlank { "mp4" }
+        val mime = entity.mediaMimeType?.takeIf { it.startsWith("video/") }
+            ?: AttachmentPolicy.resolveMimeType(entity.mediaName, null, "videos")
+        val safeUid = userId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80).ifBlank { "user" }
+        val videosDir = File(File(File(ctx.filesDir, "uchat_media"), safeUid), LocalMediaStore.CATEGORY_VIDEOS)
+            .apply { mkdirs() }
+        val destFile = File(videosDir, "vid_${messageId.take(16)}.$ext")
+        val expectedBytes = entity.mediaSizeBytes?.takeIf { it > 0L }
+            ?: VideoTransferManager.getCachedRemoteSize(ctx, remoteUrl)
+            ?: 0L
+
+        VideoTransferManager.updateTransfer(
+            VideoTransferState(
+                messageId = messageId,
+                direction = TransferDirection.DOWNLOAD,
+                bytesTransferred = 0L,
+                totalBytes = expectedBytes,
+                speedBytesPerSec = 0.0,
+                isIndeterminate = expectedBytes <= 0L
+            )
+        )
+
+        return try {
+            val sizeBytes = supabase.downloadUrlToFileWithProgress(
+                url = remoteUrl,
+                destFile = destFile,
+                expectedBytes = expectedBytes,
+                onProgress = { read, total, speed ->
+                    VideoTransferManager.updateTransfer(
+                        VideoTransferState(
+                            messageId = messageId,
+                            direction = TransferDirection.DOWNLOAD,
+                            bytesTransferred = read,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            isIndeterminate = total <= 0L
+                        )
+                    )
+                }
+            ).getOrElse { throw it }
+
+            VideoTransferManager.recordRemoteSize(ctx, remoteUrl, sizeBytes)
+            VideoMediaHelper.extractAndSaveVideoThumbnail(destFile)
+            messageDao.attachLocalMedia(userId, messageId, destFile.absolutePath, sizeBytes, mime)
+
+            // Save downloaded video straight to device Gallery (Movies/UChat)
+            val savedToGallery = VideoMediaHelper.saveVideoToGallery(
+                context = ctx,
+                sourceFile = destFile,
+                displayName = entity.mediaName,
+                mimeType = mime
+            ).isSuccess
+            if (savedToGallery) {
+                VideoTransferManager.markSavedToGallery(ctx, messageId)
+            }
+
+            // Schedule exact 1-hour post-download removal from Cloudflare R2 & Supabase
+            if (entity.senderId != userId) {
+                VideoTransferManager.scheduleServerDeletionInOneHour(
+                    context = ctx,
+                    messageId = messageId,
+                    conversationId = entity.conversationId,
+                    remoteUrl = remoteUrl,
+                    downloadedAtMs = System.currentTimeMillis()
+                )
+            }
+
+            VideoTransferManager.clearTransfer(messageId)
+            Result.success(savedToGallery)
+        } catch (ce: CancellationException) {
+            VideoTransferManager.clearTransfer(messageId)
+            throw ce
+        } catch (e: Exception) {
+            VideoTransferManager.clearTransfer(messageId)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchVideoRemoteSizeIfMissing(url: String) {
+        val ctx = appContext ?: return
+        if (!url.startsWith("http")) return
+        if (VideoTransferManager.getCachedRemoteSize(ctx, url) != null) return
+        if (!VideoTransferManager.markSizeFetchStarted(url)) return
+        try {
+            val len = supabase.fetchRemoteContentLength(url)
+            if (len != null && len > 0L) {
+                VideoTransferManager.recordRemoteSize(ctx, url, len)
+            }
+        } finally {
+            VideoTransferManager.markSizeFetchFinished(url)
+        }
+    }
+
+    suspend fun sweepDueVideoDeletions() {
+        val ctx = appContext ?: return
+        VideoTransferManager.sweepDueServerDeletions(ctx, supabase)
     }
 
     private suspend fun syncMessageEntityToSupabase(
@@ -1647,6 +2024,7 @@ class ChatRepository(
         val newLastText = when {
             prevMsg == null -> ""
             prevMsg.messageType == "image" -> if (prevMsg.text.isNotBlank()) "📷 ${prevMsg.text}" else "📷 Photo"
+            prevMsg.messageType == "video" -> if (prevMsg.text.isNotBlank()) "🎬 ${prevMsg.text}" else "🎬 Video"
             prevMsg.messageType == "voice" -> "🎤 Voice message"
             prevMsg.messageType == "audio" -> "🎵 ${prevMsg.mediaName ?: "Audio"}"
             prevMsg.messageType == "document" -> "📄 ${prevMsg.mediaName ?: "Document"}"

@@ -154,6 +154,9 @@ class UChatViewModel(
             runCatching { callRepo.getRealtimeIceBundle() }
         }
         viewModelScope.launch {
+            runCatching { chatRepo.sweepDueVideoDeletions() }
+        }
+        viewModelScope.launch {
             refreshSeasonalUi()
             adminRepo?.tableChanges?.collect { table ->
                 if (table == "app_seasonal_ui" || table == "*") {
@@ -1504,6 +1507,90 @@ class UChatViewModel(
             chatRepo.redownloadMessageMedia(currentUserId, messageId)
                 .onSuccess { showStatus("Media downloaded to device") }
                 .onFailure { showStatus(it.message ?: "Media is no longer available on server") }
+        }
+    }
+
+    fun sendVideoMessage(
+        conversation: Conversation,
+        videoUri: Uri,
+        caption: String = "",
+        replyTo: ChatMessage? = null
+    ) {
+        val me = (myProfileState.value as? UiState.Success)?.data
+        if (me?.isBlocked == true) {
+            showStatus("Your account has been restricted by an administrator. You cannot send messages.")
+            return
+        }
+        if (conversation.isReadOnlyProtectedPeer(currentUserId, presenceByUidState.value)) {
+            showStatus("You cannot reply")
+            return
+        }
+        val directPeerUid = if (conversation.kind == "direct") conversation.peerUid(currentUserId) else null
+        if (!directPeerUid.isNullOrBlank() && blockedUsersState.value.any { it.blockedUid == directPeerUid }) {
+            showStatus("You blocked this user. Unblock them to send messages.")
+            return
+        }
+        val senderName = me?.displayName?.ifBlank { me.username } ?: "UChat User"
+        var createdId: String? = null
+        val job = viewModelScope.launch {
+            val result = chatRepo.sendVideoFromUri(
+                conversation = conversation,
+                senderName = senderName,
+                videoUri = videoUri,
+                caption = caption,
+                replyTo = replyTo,
+                onCreatedMessageId = { msgId ->
+                    createdId = msgId
+                }
+            )
+            createdId?.let { com.example.data.video.VideoTransferManager.clearJob(it) }
+            result.onFailure { err ->
+                showStatus(err.message ?: "Video upload failed — tap to retry.")
+            }
+        }
+        // Job registration happens inside retry or right after message ID is created; track cleanly
+        viewModelScope.launch {
+            var waited = 0
+            while (createdId == null && job.isActive && waited < 40) {
+                kotlinx.coroutines.delay(50)
+                waited++
+            }
+            createdId?.let { com.example.data.video.VideoTransferManager.registerJob(it, job) }
+        }
+    }
+
+    fun retryVideoUpload(messageId: String) {
+        val job = viewModelScope.launch {
+            chatRepo.retryVideoUpload(currentUserId, messageId)
+                .onFailure { err -> showStatus(err.message ?: "Video upload failed — try again.") }
+        }
+        com.example.data.video.VideoTransferManager.registerJob(messageId, job)
+    }
+
+    fun downloadVideoMessage(messageId: String) {
+        val job = viewModelScope.launch {
+            chatRepo.downloadVideoMessage(currentUserId, messageId)
+                .onSuccess { savedToGallery ->
+                    if (savedToGallery) {
+                        showStatus("Video downloaded & saved to Gallery (Movies/UChat)")
+                    } else {
+                        showStatus("Video downloaded to chat")
+                    }
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not download video")
+                }
+        }
+        com.example.data.video.VideoTransferManager.registerJob(messageId, job)
+    }
+
+    fun cancelVideoTransfer(messageId: String) {
+        com.example.data.video.VideoTransferManager.cancelTransfer(messageId)
+    }
+
+    fun fetchVideoRemoteSizeIfMissing(url: String) {
+        viewModelScope.launch {
+            chatRepo.fetchVideoRemoteSizeIfMissing(url)
         }
     }
 

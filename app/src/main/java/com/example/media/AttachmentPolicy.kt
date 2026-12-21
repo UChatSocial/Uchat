@@ -10,16 +10,28 @@ import java.util.Locale
  *
  * Supported file formats:
  * - Text & Images (JPG, PNG, WEBP, GIF, BMP, HEIC/HEIF)
+ * - Videos (MP4, M4V, MOV, MKV, AVI, WEBM, 3GP — max 100 MB, max 3 minutes)
  * - Documents & Archives (PDF, DOC, DOCX, PPT, PPTX, ZIP, TXT, CSV, RTF)
  * - Audio (MP3, FLAC, WAV, OGG, AAC, OPUS, WMA)
- *
- * Strictly blocked:
- * - MP4 and ALL video formats (by message type, MIME type, file extension, and magic header bytes).
  */
 object AttachmentPolicy {
 
-    const val MAX_ATTACHMENT_BYTES: Int = 8 * 1024 * 1024 // 8 MB
-    const val BLOCKED_VIDEO_MESSAGE = "Video and MP4 files are not supported in UChat."
+    const val MAX_ATTACHMENT_BYTES: Int = 8 * 1024 * 1024 // 8 MB (docs, audio)
+    const val MAX_VIDEO_BYTES: Long = 100L * 1024L * 1024L // 100 MB
+    const val MAX_VIDEO_DURATION_SEC: Int = 180 // 3 minutes
+    const val MAX_VIDEO_DURATION_MS: Long = 180_000L // 3 minutes
+    const val BLOCKED_VIDEO_MESSAGE = "Video exceeds the 100 MB or 3 minute limit."
+
+    val SUPPORTED_VIDEO_MIME_TYPES: Array<String> = arrayOf(
+        "video/mp4",
+        "video/quicktime",
+        "video/webm",
+        "video/3gpp",
+        "video/3gpp2",
+        "video/x-matroska",
+        "video/x-msvideo",
+        "video/*"
+    )
 
     val SUPPORTED_DOCUMENT_MIME_TYPES: Array<String> = arrayOf(
         "application/pdf",
@@ -52,10 +64,8 @@ object AttachmentPolicy {
         "audio/*"
     )
 
-    private val BLOCKED_VIDEO_EXTENSIONS = setOf(
-        "mp4", "m4v", "mov", "mkv", "avi", "webm", "3gp", "3g2",
-        "wmv", "flv", "mpeg", "mpg", "mpe", "ts", "mts", "m2ts",
-        "ogv", "vob", "f4v", "rm", "rmvb", "asf", "divx"
+    private val ALLOWED_VIDEO_EXTENSIONS = setOf(
+        "mp4", "m4v", "mov", "mkv", "avi", "webm", "3gp", "3g2"
     )
 
     private val ALLOWED_IMAGE_EXTENSIONS = setOf(
@@ -70,14 +80,6 @@ object AttachmentPolicy {
         "pdf", "doc", "docx", "ppt", "pptx", "zip", "txt", "csv", "md", "rtf"
     )
 
-    private val VIDEO_FTYP_BRANDS = setOf(
-        "isom", "iso2", "iso3", "iso4", "iso5", "iso6",
-        "mp41", "mp42", "avc1", "hev1", "hvc1", "mp71",
-        "M4V ", "M4VP", "qt  ", "3gp4", "3gp5", "3gp6",
-        "3gp7", "3g2a", "3g2b", "MSNV", "NDAS", "NDSC",
-        "NDSH", "NDSM", "NDSP", "NDSS", "NDXC", "f4v "
-    )
-
     fun extractExtension(fileName: String?): String {
         if (fileName.isNullOrBlank()) return ""
         val clean = fileName.substringBefore('?').substringBefore('#').trim()
@@ -86,90 +88,49 @@ object AttachmentPolicy {
         return clean.substring(dot + 1).lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
     }
 
+    /**
+     * Videos are now supported (max 100 MB, max 3 minutes) via streaming Cloudflare R2 transfer.
+     * Kept for source compatibility with legacy call sites.
+     */
     fun isBlockedVideoType(
         messageType: String? = null,
         mimeType: String? = null,
         fileName: String? = null,
         headerBytes: ByteArray? = null
+    ): Boolean = false
+
+    fun isVideoFormat(
+        messageType: String? = null,
+        mimeType: String? = null,
+        fileName: String? = null
     ): Boolean {
         if (messageType.equals("video", ignoreCase = true)) return true
         val normMime = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
-        if (normMime.startsWith("video/")) return true
-        if (normMime == "application/mp4") return true
-
+        if (normMime.startsWith("video/") || normMime == "application/mp4") return true
         val ext = extractExtension(fileName)
-        if (ext in BLOCKED_VIDEO_EXTENSIONS) return true
-
-        // Skip magic-byte MP4 check only for internal recorded voice notes (.m4a)
-        if (!messageType.equals("voice", ignoreCase = true) && headerBytes != null) {
-            if (hasVideoMagicHeader(headerBytes)) return true
-        }
-        return false
-    }
-
-    fun hasVideoMagicHeader(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
-        // ISO Base Media / MP4 / MOV / 3GP: bytes 4..7 == "ftyp"
-        if (bytes[4] == 'f'.code.toByte() &&
-            bytes[5] == 't'.code.toByte() &&
-            bytes[6] == 'y'.code.toByte() &&
-            bytes[7] == 'p'.code.toByte()
-        ) {
-            val brand = String(bytes, 8, 4, Charsets.US_ASCII)
-            if (brand in VIDEO_FTYP_BRANDS) return true
-        }
-        // Matroska / WebM EBML header: 0x1A 0x45 0xDF 0xA3
-        if (bytes[0] == 0x1A.toByte() &&
-            bytes[1] == 0x45.toByte() &&
-            bytes[2] == 0xDF.toByte() &&
-            bytes[3] == 0xA3.toByte()
-        ) {
-            return true
-        }
-        // AVI: "RIFF" .... "AVI "
-        if (bytes[0] == 'R'.code.toByte() &&
-            bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() &&
-            bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'A'.code.toByte() &&
-            bytes[9] == 'V'.code.toByte() &&
-            bytes[10] == 'I'.code.toByte()
-        ) {
-            return true
-        }
-        // FLV: "FLV\x01"
-        if (bytes[0] == 'F'.code.toByte() &&
-            bytes[1] == 'L'.code.toByte() &&
-            bytes[2] == 'V'.code.toByte() &&
-            bytes[3] == 0x01.toByte()
-        ) {
-            return true
-        }
-        return false
+        return ext in ALLOWED_VIDEO_EXTENSIONS
     }
 
     /**
-     * Classifies an incoming or picked file into `"image"`, `"audio"`, or `"document"`,
-     * or returns `null` if the file is unsupported or blocked (e.g., MP4/video).
+     * Classifies an incoming or picked file into `"image"`, `"video"`, `"audio"`, or `"document"`,
+     * or returns `null` if the file format is unsupported.
      */
     fun classifyAllowedMessageType(
         mimeType: String?,
         fileName: String?,
         headerBytes: ByteArray? = null
     ): String? {
-        if (isBlockedVideoType(mimeType = mimeType, fileName = fileName, headerBytes = headerBytes)) {
-            return null
-        }
-
         val normMime = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
         val ext = extractExtension(fileName)
 
+        if (isVideoFormat(mimeType = normMime, fileName = fileName)) {
+            return "video"
+        }
         if (normMime.startsWith("image/") || ext in ALLOWED_IMAGE_EXTENSIONS) {
             return "image"
         }
         if (normMime.startsWith("audio/") || ext in ALLOWED_AUDIO_EXTENSIONS) {
-            // Double-check against MP4 container audio/video confusion
-            if (ext == "mp4" || normMime == "audio/mp4") return null
+            if (ext == "mp4" || normMime == "audio/mp4") return "video"
             return "audio"
         }
         if (ext in ALLOWED_DOCUMENT_EXTENSIONS) {
@@ -200,6 +161,13 @@ object AttachmentPolicy {
     ): String {
         val ext = extractExtension(fileName)
         when (ext) {
+            "mp4", "m4v" -> return "video/mp4"
+            "mov" -> return "video/quicktime"
+            "webm" -> return "video/webm"
+            "mkv" -> return "video/x-matroska"
+            "avi" -> return "video/x-msvideo"
+            "3gp" -> return "video/3gpp"
+            "3g2" -> return "video/3gpp2"
             "pdf" -> return "application/pdf"
             "doc" -> return "application/msword"
             "docx" -> return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -221,15 +189,16 @@ object AttachmentPolicy {
             "webp" -> return "image/webp"
             "gif" -> return "image/gif"
         }
-        if (!declaredMime.isNullOrBlank() && declaredMime != "application/octet-stream" && !declaredMime.startsWith("video/")) {
+        if (!declaredMime.isNullOrBlank() && declaredMime != "application/octet-stream") {
             return declaredMime
         }
         if (ext.isNotBlank()) {
             val mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            if (!mapped.isNullOrBlank() && !mapped.startsWith("video/")) return mapped
+            if (!mapped.isNullOrBlank()) return mapped
         }
         return when (category) {
             "images" -> "image/jpeg"
+            "videos", "video" -> "video/mp4"
             "audio" -> "audio/mpeg"
             "voice" -> "audio/mp4"
             else -> "application/octet-stream"
@@ -239,6 +208,13 @@ object AttachmentPolicy {
     fun ensureFileExtension(displayName: String, mimeType: String?): String {
         if (extractExtension(displayName).isNotBlank()) return displayName
         val ext = when (mimeType?.lowercase(Locale.US)) {
+            "video/mp4" -> "mp4"
+            "video/quicktime" -> "mov"
+            "video/webm" -> "webm"
+            "video/x-matroska" -> "mkv"
+            "video/x-msvideo" -> "avi"
+            "video/3gpp" -> "3gp"
+            "video/3gpp2" -> "3g2"
             "application/pdf" -> "pdf"
             "application/msword" -> "doc"
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
@@ -275,6 +251,7 @@ object AttachmentPolicy {
         val ext = extractExtension(fileName)
         if (ext.isNotBlank()) return ext.uppercase(Locale.US).take(4)
         return when (messageType) {
+            "video" -> "MP4"
             "audio" -> "AUDIO"
             "image" -> "IMG"
             else -> "FILE"
@@ -284,6 +261,7 @@ object AttachmentPolicy {
     fun previewPrefixForFile(fileName: String?, messageType: String): String {
         val ext = extractExtension(fileName)
         return when {
+            messageType == "video" || ext in ALLOWED_VIDEO_EXTENSIONS -> "🎬"
             messageType == "audio" || ext in ALLOWED_AUDIO_EXTENSIONS -> "🎵"
             ext == "pdf" -> "📕"
             ext == "ppt" || ext == "pptx" -> "📊"
