@@ -275,6 +275,9 @@ class UChatViewModel(
     val currentBuildNumber: Int
         get() = updateChecker?.currentBuildNumber ?: 1
 
+    val currentBuildNumber: Int
+        get() = updateChecker?.currentBuildNumber ?: 1
+
     private val _messagePageLimit = MutableStateFlow(60)
     val messagePageLimit: StateFlow<Int> = _messagePageLimit.asStateFlow()
 
