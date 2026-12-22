@@ -3,7 +3,11 @@ package com.example.media
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -15,6 +19,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -330,5 +335,227 @@ object VideoMediaHelper {
                 String.format(Locale.US, "%.0f KB", kb)
             }
         }
+    }
+
+    /**
+     * Reads true upright display width/height & rotation metadata from a local file.
+     * Swaps width and height when rotation is 90° or 270° so players never stretch or rotate sideways.
+     */
+    fun readUprightDimensions(file: File): Triple<Int, Int, Int>? {
+        if (!file.exists() || file.length() <= 0L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = ((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0) % 360 + 360) % 360
+            if (rawW <= 0 || rawH <= 0) return null
+            if (rotation == 90 || rotation == 270) Triple(rawH, rawW, rotation) else Triple(rawW, rawH, rotation)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Reads true upright display width/height & rotation metadata from a content URI.
+     */
+    fun readUprightDimensions(context: Context, uri: Uri): Triple<Int, Int, Int>? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = ((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0) % 360 + 360) % 360
+            if (rawW <= 0 || rawH <= 0) return null
+            if (rotation == 90 || rotation == 270) Triple(rawH, rawW, rotation) else Triple(rawW, rawH, rotation)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Extracts evenly spaced thumbnail frames across the FULL duration of [uri] for the trimmer timeline.
+     */
+    suspend fun extractFilmstripFrames(
+        context: Context,
+        uri: Uri,
+        durationMs: Long,
+        frameCount: Int = 8,
+        targetHeightPx: Int = 120
+    ): List<Bitmap> = withContext(Dispatchers.IO) {
+        if (durationMs <= 0L || frameCount <= 0) return@withContext emptyList()
+        val retriever = MediaMetadataRetriever()
+        val result = mutableListOf<Bitmap>()
+        try {
+            retriever.setDataSource(context, uri)
+            val safeCount = frameCount.coerceIn(4, 12)
+            for (i in 0 until safeCount) {
+                val frac = if (safeCount == 1) 0.0 else i.toDouble() / (safeCount - 1).toDouble()
+                val timeUs = ((durationMs * frac).toLong() * 1000L).coerceIn(0L, (durationMs - 100L).coerceAtLeast(0L) * 1000L)
+                val frame = runCatching {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull() ?: continue
+                val ratio = targetHeightPx.toFloat() / frame.height.coerceAtLeast(1).toFloat()
+                val scaledW = (frame.width * ratio).roundToInt().coerceIn(48, 220)
+                val scaled = if (frame.height != targetHeightPx) {
+                    Bitmap.createScaledBitmap(frame, scaledW, targetHeightPx, true).also {
+                        if (it !== frame) frame.recycle()
+                    }
+                } else frame
+                result.add(scaled)
+            }
+        } catch (_: Exception) {
+            // Return whatever frames succeeded
+        } finally {
+            runCatching { retriever.release() }
+        }
+        result
+    }
+
+    /**
+     * Fast lossless MP4/MOV trimmer using MediaExtractor + MediaMuxer (no re-encoding).
+     * Preserves exact original video ratio, quality, and orientation hint.
+     */
+    suspend fun trimVideoLossless(
+        sourceFile: File,
+        destFile: File,
+        startMs: Long,
+        endMs: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L || endMs <= startMs) return@withContext false
+        destFile.parentFile?.mkdirs()
+        val tempOut = File(destFile.parentFile, "${destFile.name}.trim.mp4")
+        runCatching { tempOut.delete() }
+
+        val retriever = MediaMetadataRetriever()
+        val rotationDeg = try {
+            retriever.setDataSource(sourceFile.absolutePath)
+            ((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0) % 360 + 360) % 360
+        } catch (_: Exception) {
+            0
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        try {
+            extractor.setDataSource(sourceFile.absolutePath)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) return@withContext false
+
+            muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            if (rotationDeg == 90 || rotationDeg == 180 || rotationDeg == 270) {
+                runCatching { muxer.setOrientationHint(rotationDeg) }
+            }
+
+            val indexMap = HashMap<Int, Int>()
+            var maxBufferSize = 256 * 1024
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    val dstTrack = runCatching { muxer.addTrack(format) }.getOrNull() ?: continue
+                    indexMap[i] = dstTrack
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val sz = runCatching { format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
+                        if (sz > maxBufferSize) maxBufferSize = sz
+                    }
+                }
+            }
+            if (indexMap.isEmpty()) return@withContext false
+
+            muxer.start()
+            muxerStarted = true
+
+            val startUs = (startMs * 1000L).coerceAtLeast(0L)
+            val endUs = endMs * 1000L
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val firstSampleTimeUs = extractor.sampleTime.takeIf { it >= 0L } ?: startUs
+
+            val buffer = ByteBuffer.allocate(maxBufferSize.coerceAtLeast(128 * 1024))
+            val info = MediaCodec.BufferInfo()
+            var wroteAnySample = false
+
+            while (true) {
+                info.offset = 0
+                info.size = extractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs > endUs) break
+                val srcTrack = extractor.sampleTrackIndex
+                val dstTrack = indexMap[srcTrack]
+                if (dstTrack != null) {
+                    info.presentationTimeUs = (sampleTimeUs - firstSampleTimeUs).coerceAtLeast(0L)
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else 0
+                    muxer.writeSampleData(dstTrack, buffer, info)
+                    wroteAnySample = true
+                }
+                extractor.advance()
+            }
+
+            if (!wroteAnySample) return@withContext false
+            muxer.stop()
+            muxerStarted = false
+            muxer.release()
+            muxer = null
+
+            if (tempOut.exists() && tempOut.length() > 0L) {
+                if (!tempOut.renameTo(destFile)) {
+                    tempOut.copyTo(destFile, overwrite = true)
+                    tempOut.delete()
+                }
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            runCatching { tempOut.delete() }
+            false
+        } finally {
+            runCatching { extractor.release() }
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
+    }
+
+    /**
+     * Checks whether a saved Gallery content URI still exists and hasn't been deleted by the user.
+     */
+    fun isGalleryUriAccessible(context: Context, uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        return runCatching {
+            val uri = Uri.parse(uriString)
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length >= 0L } == true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Copies an accessible Gallery video back into local app cache so playback & thumbnails work seamlessly.
+     */
+    suspend fun restoreVideoFromGallery(
+        context: Context,
+        galleryUriString: String,
+        destFile: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(galleryUriString)
+            destFile.parentFile?.mkdirs()
+            val copied = stageVideoToLocalFile(context, uri, destFile, maxBytes = 256L * 1024L * 1024L)
+            if (copied > 0L) {
+                extractAndSaveVideoThumbnail(destFile)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
     }
 }

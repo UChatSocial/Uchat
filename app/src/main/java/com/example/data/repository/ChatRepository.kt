@@ -753,8 +753,12 @@ class ChatRepository(
                             val inFetchedRange = remoteMessages.isNotEmpty() && local.createdAtMs >= oldestRemoteMs
                             val allDeletedOnServer = remoteMessages.isEmpty()
                             if (inFetchedRange || allDeletedOnServer) {
-                                if (isLikelyServerAutoPruned(local, nowSyncMs)) {
-                                    // Preserve recipient/other-session local backup after server 3h/12h post-seen prune
+                                val hasLocalVideoBackup = local.messageType.equals("video", ignoreCase = true) && (
+                                    (!local.localMediaPath.isNullOrBlank() && File(local.localMediaPath).let { it.exists() && it.length() > 0L }) ||
+                                        (appContext != null && VideoTransferManager.getGalleryUri(appContext, local.id) != null)
+                                    )
+                                if (hasLocalVideoBackup || isLikelyServerAutoPruned(local, nowSyncMs)) {
+                                    // Preserve local video/backup forever even after server 1h/3h/12h cleanup
                                     messageDao.markServerPruned(userId, local.id)
                                 } else {
                                     messageDao.deleteById(userId, local.id)
@@ -918,6 +922,12 @@ class ChatRepository(
 
     private fun isLikelyServerAutoPruned(local: MessageEntity, nowMs: Long): Boolean {
         if (local.deleted || local.syncStatus == "pending" || local.syncStatus == "failed") return false
+        if (local.messageType.equals("video", ignoreCase = true)) {
+            val localExists = !local.localMediaPath.isNullOrBlank() &&
+                File(local.localMediaPath).let { it.exists() && it.length() > 0L }
+            val hasGalleryRef = appContext != null && VideoTransferManager.getGalleryUri(appContext, local.id) != null
+            if (localExists || hasGalleryRef) return true
+        }
         val members = runCatching { jsonArrayToStringList(JSONArray(local.memberUidsJson)) }
             .getOrDefault(emptyList())
             .distinct()
@@ -1024,10 +1034,22 @@ class ChatRepository(
             }
             if (storageCleaned) {
                 runCatching {
-                    supabase.restDelete(
-                        "messages",
-                        listOf("id" to "eq.${entity.id}", "sender_id" to "eq.$userId")
-                    )
+                    if (isVideo) {
+                        // Only free the server storage object & clear media_url — NEVER hard-delete the
+                        // video message row so downloaded copies stay in chat permanently until deleted from Gallery.
+                        supabase.restPatch(
+                            table = "messages",
+                            queryParams = listOf("id" to "eq.${entity.id}", "sender_id" to "eq.$userId"),
+                            body = JSONObject().apply { put("media_url", JSONObject.NULL) },
+                            returnRepresentation = false,
+                            broadcast = true
+                        )
+                    } else {
+                        supabase.restDelete(
+                            "messages",
+                            listOf("id" to "eq.${entity.id}", "sender_id" to "eq.$userId")
+                        )
+                    }
                     messageDao.markServerPruned(userId, entity.id)
                     clearSeenAtMs(entity.id)
                 }
@@ -1380,6 +1402,8 @@ class ChatRepository(
         videoUri: android.net.Uri,
         caption: String = "",
         replyTo: ChatMessage? = null,
+        trimStartMs: Long? = null,
+        trimEndMs: Long? = null,
         onCreatedMessageId: (String) -> Unit = {}
     ): Result<String> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("App context unavailable."))
@@ -1395,35 +1419,76 @@ class ChatRepository(
 
         val meta = VideoMediaHelper.inspectVideo(ctx, videoUri)
             ?: return Result.failure(IllegalArgumentException("Could not read video file."))
-        if (meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
-            return Result.failure(IllegalArgumentException("Video must be 100 MB or smaller."))
+
+        val effectiveStartMs = (trimStartMs ?: 0L).coerceIn(0L, meta.durationMs)
+        val effectiveEndMs = (trimEndMs ?: meta.durationMs).coerceIn(effectiveStartMs, meta.durationMs)
+        val needsTrim = effectiveStartMs > 250L || (meta.durationMs - effectiveEndMs) > 250L
+        val selectedDurationMs = if (needsTrim) (effectiveEndMs - effectiveStartMs) else meta.durationMs
+        if (selectedDurationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS + 1_500L) {
+            return Result.failure(IllegalArgumentException("Selected video segment must be 3 minutes or shorter."))
         }
-        if (meta.durationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS) {
-            return Result.failure(IllegalArgumentException("Video must be 3 minutes or shorter."))
+        if (!needsTrim && meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
+            return Result.failure(IllegalArgumentException("Video must be 100 MB or smaller."))
         }
 
         val messageId = UUID.randomUUID().toString()
-        val ext = AttachmentPolicy.extractExtension(meta.displayName).ifBlank { "mp4" }
+        val ext = if (needsTrim) "mp4" else AttachmentPolicy.extractExtension(meta.displayName).ifBlank { "mp4" }
+        val mimeOut = if (needsTrim) "video/mp4" else meta.mimeType
         val safeUid = uid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80).ifBlank { "user" }
         val videosDir = File(File(File(ctx.filesDir, "uchat_media"), safeUid), LocalMediaStore.CATEGORY_VIDEOS)
             .apply { mkdirs() }
         val localFile = File(videosDir, "vid_${messageId.take(16)}.$ext")
 
-        val copiedBytes = VideoMediaHelper.stageVideoToLocalFile(
-            context = ctx,
-            uri = videoUri,
-            destFile = localFile,
-            maxBytes = AttachmentPolicy.MAX_VIDEO_BYTES
-        )
-        if (copiedBytes <= 0L) {
+        val stagedBytes: Long = if (needsTrim) {
+            val rawTemp = File(ctx.cacheDir, "uchat_trim_src_${messageId.take(12)}.mp4")
+            try {
+                val rawBytes = VideoMediaHelper.stageVideoToLocalFile(
+                    context = ctx,
+                    uri = videoUri,
+                    destFile = rawTemp,
+                    maxBytes = 512L * 1024L * 1024L // Allow trimming larger source videos down to <=100 MB
+                )
+                if (rawBytes <= 0L) {
+                    return Result.failure(IllegalArgumentException("Could not read selected video to trim."))
+                }
+                val trimmedOk = VideoMediaHelper.trimVideoLossless(
+                    sourceFile = rawTemp,
+                    destFile = localFile,
+                    startMs = effectiveStartMs,
+                    endMs = effectiveEndMs
+                )
+                if (!trimmedOk || !localFile.exists() || localFile.length() <= 0L) {
+                    return Result.failure(IllegalArgumentException("Could not trim this video format."))
+                }
+                if (localFile.length() > AttachmentPolicy.MAX_VIDEO_BYTES) {
+                    runCatching { localFile.delete() }
+                    return Result.failure(IllegalArgumentException("Trimmed clip exceeds 100 MB. Select a shorter range."))
+                }
+                localFile.length()
+            } finally {
+                runCatching { rawTemp.delete() }
+            }
+        } else {
+            VideoMediaHelper.stageVideoToLocalFile(
+                context = ctx,
+                uri = videoUri,
+                destFile = localFile,
+                maxBytes = AttachmentPolicy.MAX_VIDEO_BYTES
+            )
+        }
+        if (stagedBytes <= 0L) {
             return Result.failure(IllegalArgumentException("Video exceeds the 100 MB limit or could not be copied."))
         }
+        val finalDurationSec = ((selectedDurationMs + 500L) / 1000L).toInt().coerceAtLeast(if (selectedDurationMs > 0L) 1 else 0)
         VideoMediaHelper.extractAndSaveVideoThumbnail(localFile)
 
         val nowMs = System.currentTimeMillis()
         val cleanText = caption.trim().take(4000)
         val cleanSenderName = senderName.trim().take(60).ifBlank { "UChat User" }
-        val preview = buildConversationPreview("video", cleanText, meta.displayName, meta.durationSec, null)
+        val displayName = if (needsTrim) {
+            AttachmentPolicy.ensureFileExtension(meta.displayName.substringBeforeLast('.') + "_trim", "video/mp4")
+        } else meta.displayName
+        val preview = buildConversationPreview("video", cleanText, displayName, finalDurationSec, null)
 
         val localEntity = MessageEntity(
             ownerUid = uid,
@@ -1436,10 +1501,10 @@ class ChatRepository(
             text = cleanText,
             remoteMediaUrl = null,
             localMediaPath = localFile.absolutePath,
-            mediaName = meta.displayName.take(160),
-            mediaMimeType = meta.mimeType,
-            mediaSizeBytes = copiedBytes,
-            mediaDurationSec = meta.durationSec.toLong(),
+            mediaName = displayName.take(160),
+            mediaMimeType = mimeOut,
+            mediaSizeBytes = stagedBytes,
+            mediaDurationSec = finalDurationSec.toLong(),
             waveformJson = null,
             latitude = null,
             longitude = null,
@@ -1477,7 +1542,7 @@ class ChatRepository(
         onCreatedMessageId(messageId)
         VideoTransferManager.recordVideoSendAttempt(ctx, uid, messageId, nowMs)
 
-        return uploadAndPublishVideo(uid, localEntity, localFile, meta.mimeType, ext).map { messageId }
+        return uploadAndPublishVideo(uid, localEntity, localFile, mimeOut, ext).map { messageId }
     }
 
     suspend fun retryVideoUpload(userId: String, messageId: String): Result<Unit> {
@@ -1745,15 +1810,16 @@ class ChatRepository(
             VideoMediaHelper.extractAndSaveVideoThumbnail(destFile)
             messageDao.attachLocalMedia(userId, messageId, destFile.absolutePath, sizeBytes, mime)
 
-            // Save downloaded video straight to device Gallery (Movies/UChat)
-            val savedToGallery = VideoMediaHelper.saveVideoToGallery(
+            // Save downloaded video straight to device Gallery (Movies/UChat) and keep its URI
+            val galleryRes = VideoMediaHelper.saveVideoToGallery(
                 context = ctx,
                 sourceFile = destFile,
                 displayName = entity.mediaName,
                 mimeType = mime
-            ).isSuccess
+            )
+            val savedToGallery = galleryRes.isSuccess
             if (savedToGallery) {
-                VideoTransferManager.markSavedToGallery(ctx, messageId)
+                VideoTransferManager.markSavedToGallery(ctx, messageId, galleryRes.getOrNull()?.toString())
             }
 
             // Schedule exact 1-hour post-download removal from Cloudflare R2 & Supabase
@@ -1993,40 +2059,42 @@ class ChatRepository(
      * deletes the cached local file, clears Room URLs, deletes the R2 object, and patches Supabase
      * with media_url = null & media_name = "opened" so Android & Web both show "Opened".
      */
-    suspend fun markPrivatePhotoOpened(conversationId: String, message: ChatMessage) {
-        val uid = runCatching { requireUserId() }.getOrNull() ?: return
-        if (message.senderId == uid || message.mediaName == "opened") return
-        val nowMs = System.currentTimeMillis()
-        val remoteUrl = message.mediaBase64?.takeIf { it.startsWith("http") }
+    suspend fun markPrivatePhotoOpened(conversationId: String, message: ChatMessage) =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            val uid = runCatching { requireUserId() }.getOrNull() ?: return@withContext
+            if (message.senderId == uid || message.mediaName == "opened") return@withContext
+            val nowMs = System.currentTimeMillis()
+            val remoteUrl = message.mediaBase64?.takeIf { it.startsWith("http") }
 
-        // Delete cached local file from disk
-        message.localMediaPath?.let { path ->
-            runCatching { File(path).delete() }
-        }
-        messageDao.markPrivatePhotoOpened(uid, message.id, nowMs)
+            // Delete cached local file and Room media record immediately
+            message.localMediaPath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+            runCatching { mediaStore.deleteMediaForMessage(uid, message.id) }
+            runCatching { messageDao.markPrivatePhotoOpened(uid, message.id, nowMs) }
 
-        // Delete server copy immediately and broadcast opened state
-        runCatching {
-            if (!remoteUrl.isNullOrBlank()) {
-                supabase.deleteStorageObjectByPublicUrl(remoteUrl)
+            // Delete server R2 object & clear Supabase row immediately (non-cancellable even after closing viewer)
+            runCatching {
+                if (!remoteUrl.isNullOrBlank()) {
+                    supabase.deleteStorageObjectByPublicUrl(remoteUrl)
+                }
+                val patch = JSONObject().apply {
+                    put("media_url", JSONObject.NULL)
+                    put("media_name", "opened")
+                    put("updated_at", nowIso(nowMs))
+                }
+                supabase.restPatch(
+                    table = "messages",
+                    queryParams = listOf(
+                        "id" to "eq.${message.id}",
+                        "conversation_id" to "eq.$conversationId"
+                    ),
+                    body = patch,
+                    returnRepresentation = false,
+                    broadcast = true
+                )
             }
-            val patch = JSONObject().apply {
-                put("media_url", JSONObject.NULL)
-                put("media_name", "opened")
-                put("updated_at", nowIso(nowMs))
-            }
-            supabase.restPatch(
-                table = "messages",
-                queryParams = listOf(
-                    "id" to "eq.${message.id}",
-                    "conversation_id" to "eq.$conversationId"
-                ),
-                body = patch,
-                returnRepresentation = false,
-                broadcast = true
-            )
         }
-    }
 
     suspend fun setTyping(conversationId: String, typing: Boolean): Result<Unit> {
         val uid = supabase.currentUserId() ?: return Result.success(Unit)

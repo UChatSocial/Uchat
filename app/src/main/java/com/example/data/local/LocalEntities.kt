@@ -200,9 +200,21 @@ object LocalMappers {
         val effectiveLocalPath = localMediaPath ?: existing?.localMediaPath
         val effectiveCleared = mediaClearedLocally || (existing?.mediaClearedLocally == true && effectiveLocalPath == null)
         val effectiveSize = mediaSizeBytes ?: existing?.mediaSizeBytes
-        val effectiveRemoteUrl = mediaBase64?.takeIf {
-            it.startsWith("https://") || it.startsWith("http://") || effectiveLocalPath == null
-        } ?: existing?.remoteMediaUrl
+        val serverExplicitlyClearedMedia = (
+            messageType.equals("video", ignoreCase = true) ||
+                (messageType == "private_image" && mediaName == "opened")
+            ) &&
+            mediaBase64.isNullOrBlank() &&
+            existing != null &&
+            existing.syncStatus != "uploading" &&
+            existing.syncStatus != "pending"
+        val effectiveRemoteUrl = if (serverExplicitlyClearedMedia) {
+            null
+        } else {
+            mediaBase64?.takeIf {
+                it.startsWith("https://") || it.startsWith("http://") || effectiveLocalPath == null
+            } ?: existing?.remoteMediaUrl
+        }
 
         return MessageEntity(
             ownerUid = ownerUid,

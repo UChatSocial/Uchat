@@ -323,12 +323,35 @@ object VideoTransferManager {
         sizeFetchInFlight.remove(url)
     }
 
-    fun markSavedToGallery(context: Context, messageId: String) {
+    fun markSavedToGallery(context: Context, messageId: String, galleryUri: String? = null) {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val existing = prefs.getStringSet(KEY_GALLERY_SAVED, emptySet())?.toMutableSet() ?: mutableSetOf()
             existing.add(messageId)
-            prefs.edit().putStringSet(KEY_GALLERY_SAVED, existing).apply()
+            val editor = prefs.edit().putStringSet(KEY_GALLERY_SAVED, existing)
+            if (!galleryUri.isNullOrBlank()) {
+                editor.putString("gallery_uri_$messageId", galleryUri)
+            }
+            editor.apply()
+        }
+    }
+
+    fun getGalleryUri(context: Context, messageId: String): String? {
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getString("gallery_uri_$messageId", null)?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    fun clearGalleryUri(context: Context, messageId: String) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getStringSet(KEY_GALLERY_SAVED, emptySet())?.toMutableSet() ?: mutableSetOf()
+            existing.remove(messageId)
+            prefs.edit()
+                .remove("gallery_uri_$messageId")
+                .putStringSet(KEY_GALLERY_SAVED, existing)
+                .apply()
         }
     }
 

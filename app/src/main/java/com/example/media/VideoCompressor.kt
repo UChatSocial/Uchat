@@ -156,6 +156,11 @@ object VideoCompressor {
             videoExtractor.selectTrack(videoTrackIdx)
             val inVideoFormat = videoExtractor.getTrackFormat(videoTrackIdx)
             val inMime = inVideoFormat.getString(MediaFormat.KEY_MIME) ?: return false
+            // Force decoder to emit unrotated sensor-oriented frames matching (outW, outH),
+            // then preserve the exact original orientation via muxer.setOrientationHint(rotationDeg).
+            if (inVideoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                runCatching { inVideoFormat.setInteger(MediaFormat.KEY_ROTATION, 0) }
+            }
 
             val outVideoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -181,8 +186,9 @@ object VideoCompressor {
             }
 
             muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            if (rotationDeg != 0) {
-                runCatching { muxer.setOrientationHint(rotationDeg) }
+            val normalizedRot = ((rotationDeg % 360) + 360) % 360
+            if (normalizedRot == 90 || normalizedRot == 180 || normalizedRot == 270) {
+                runCatching { muxer.setOrientationHint(normalizedRot) }
             }
 
             // Prepare optional audio passthrough

@@ -1517,7 +1517,9 @@ class UChatViewModel(
         conversation: Conversation,
         videoUri: Uri,
         caption: String = "",
-        replyTo: ChatMessage? = null
+        replyTo: ChatMessage? = null,
+        trimStartMs: Long? = null,
+        trimEndMs: Long? = null
     ) {
         val me = (myProfileState.value as? UiState.Success)?.data
         if (me?.isBlocked == true) {
@@ -1542,6 +1544,8 @@ class UChatViewModel(
                 videoUri = videoUri,
                 caption = caption,
                 replyTo = replyTo,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
                 onCreatedMessageId = { msgId ->
                     createdId = msgId
                 }

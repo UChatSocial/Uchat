@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,9 +88,40 @@ fun VideoMessageBubble(
     val serverExpiryMap by VideoTransferManager.serverExpiryMap.collectAsStateWithLifecycle()
 
     val activeTransfer = transfers[message.id]
-    val localFile = remember(message.localMediaPath) {
+    val cachedLocalFile = remember(message.localMediaPath) {
         message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
     }
+    var restoredFile by androidx.compose.runtime.remember(message.id) {
+        androidx.compose.runtime.mutableStateOf<File?>(null)
+    }
+    val localFile = cachedLocalFile ?: restoredFile?.takeIf { it.exists() && it.length() > 0L }
+
+    // If app cache copy is missing (e.g. after 1h server cleanup or cache clear), check Gallery copy!
+    // Video stays playable in chat forever until the user actually deletes it from Gallery.
+    LaunchedEffect(message.id, cachedLocalFile?.absolutePath) {
+        if (cachedLocalFile == null) {
+            val galleryUri = VideoTransferManager.getGalleryUri(context, message.id)
+            if (!galleryUri.isNullOrBlank()) {
+                val accessible = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    VideoMediaHelper.isGalleryUriAccessible(context, galleryUri)
+                }
+                if (accessible) {
+                    val target = File(File(context.cacheDir, "uchat_gallery_cache").apply { mkdirs() }, "vid_${message.id.take(16)}.mp4")
+                    if (!target.exists() || target.length() <= 0L) {
+                        VideoMediaHelper.restoreVideoFromGallery(context, galleryUri, target)
+                    }
+                    if (target.exists() && target.length() > 0L) {
+                        restoredFile = target
+                    }
+                } else {
+                    // User deleted the video from Gallery — clear the stale reference
+                    VideoTransferManager.clearGalleryUri(context, message.id)
+                    restoredFile = null
+                }
+            }
+        }
+    }
+
     val thumbFile = remember(localFile?.absolutePath) {
         localFile?.let { VideoMediaHelper.thumbnailFileForVideo(it) }
             ?.takeIf { it.exists() && it.length() > 0L }
@@ -106,9 +138,13 @@ fun VideoMessageBubble(
         }
     }
 
-    // Fast header-only decode to size the bubble to the video's natural aspect ratio
-    val naturalAspectRatio = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { file ->
+    // Read true upright aspect ratio (respects 90°/270° camera rotation)
+    val naturalAspectRatio = remember(localFile?.absolutePath, thumbFile?.absolutePath) {
+        localFile?.let { vf ->
+            VideoMediaHelper.readUprightDimensions(vf)?.let { (w, h, _) ->
+                (w.toFloat() / h.toFloat()).coerceIn(0.56f, 1.85f)
+            }
+        } ?: thumbFile?.let { file ->
             runCatching {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, opts)

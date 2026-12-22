@@ -25,7 +25,7 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NoPhotography
-import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -124,7 +124,7 @@ fun PrivateViewCircleBadge(
 }
 
 /**
- * Bottom popup sheet explaining UChat Private View ("P") with crisp vector artwork.
+ * Bottom popup sheet explaining UChat Private View Photo with crisp vector icons.
  */
 @Composable
 fun PrivateViewInfoSheetOverlay(
@@ -190,7 +190,7 @@ fun PrivateViewInfoSheetOverlay(
                 // Hero vector illustration: Glowing P shield badge
                 Box(
                     modifier = Modifier
-                        .size(86.dp)
+                        .size(84.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -204,7 +204,7 @@ fun PrivateViewInfoSheetOverlay(
                 ) {
                     PrivateViewCircleBadge(
                         active = true,
-                        size = 56.dp,
+                        size = 54.dp,
                         activeColor = Color(0xFF25D366)
                     )
                 }
@@ -212,7 +212,7 @@ fun PrivateViewInfoSheetOverlay(
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = "P stands for Private view.",
+                    text = "Private View Photo",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -220,7 +220,7 @@ fun PrivateViewInfoSheetOverlay(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "This is a private view photo with extra security.",
+                    text = "This photo is available to view only once, giving you an extra layer of privacy.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center
@@ -232,22 +232,25 @@ fun PrivateViewInfoSheetOverlay(
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     PrivateViewSecurityPoint(
-                        icon = Icons.Outlined.NoPhotography,
-                        tint = Color(0xFF38BDF8),
-                        text = "Screenshot is prevented"
+                        icon = Icons.Outlined.VisibilityOff,
+                        tint = Color(0xFF25D366),
+                        title = "Disappears after viewing",
+                        subtitle = "Once you close the photo, it will disappear from the chat."
                     )
                     PrivateViewSecurityPoint(
                         icon = Icons.Outlined.Block,
                         tint = Color(0xFFFBBF24),
-                        text = "Sharing and download is restricted"
+                        title = "Protected from sharing",
+                        subtitle = "You can't share, forward, copy, or save this photo."
                     )
                     PrivateViewSecurityPoint(
-                        icon = Icons.Outlined.Shield,
-                        tint = Color(0xFF25D366),
-                        text = "You can only access to this Private View only once..."
+                        icon = Icons.Outlined.NoPhotography,
+                        tint = Color(0xFF38BDF8),
+                        title = "Screenshot protection",
+                        subtitle = "Screenshots and screen recordings are blocked on supported devices."
                     )
                 }
 
@@ -266,7 +269,7 @@ fun PrivateViewInfoSheetOverlay(
                         .testTag("private_view_sheet_confirm_btn")
                 ) {
                     Text(
-                        text = "Got it",
+                        text = "OK",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
@@ -281,17 +284,20 @@ fun PrivateViewInfoSheetOverlay(
 private fun PrivateViewSecurityPoint(
     icon: ImageVector,
     tint: Color,
-    text: String
+    title: String,
+    subtitle: String
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
             color = tint.copy(alpha = 0.16f),
             shape = CircleShape,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(40.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -302,20 +308,29 @@ private fun PrivateViewSecurityPoint(
                 )
             }
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.92f),
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.96f),
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.68f),
+                lineHeight = 18.sp
+            )
+        }
     }
 }
 
 /**
  * WhatsApp-style Private View ("P") photo bubble shown inside a chat conversation.
- * - Unopened (recipient): vibrant P icon + "Photo • Tap to view once"
- * - Unopened (sender): locked P icon + "Photo" (cannot reopen once sent)
+ * - Unopened (sender & recipient): "Photo" on line 1, "Private View" directly below on line 2
  * - Opened: muted dashed P ring + "Opened" (non-clickable)
  */
 @Composable
@@ -356,53 +371,23 @@ fun PrivateViewPhotoBubble(
                     fontWeight = FontWeight.Medium
                 )
             }
-            isMine -> {
-                PrivateViewCircleBadge(
-                    active = false,
-                    size = 28.dp,
-                    inactiveColor = accentColor
-                )
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Photo,
-                            contentDescription = null,
-                            tint = contentColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Private photo",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = contentColor,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Text(
-                        text = "Private view • View once",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtleColor
-                    )
-                }
-            }
             else -> {
                 PrivateViewCircleBadge(
-                    active = true,
-                    size = 30.dp,
-                    activeColor = accentColor
+                    active = !isMine,
+                    size = 29.dp,
+                    activeColor = accentColor,
+                    inactiveColor = accentColor
                 )
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Lock,
+                            imageVector = if (isMine) Icons.Filled.Photo else Icons.Outlined.Lock,
                             contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(14.dp)
+                            tint = if (isMine) contentColor.copy(alpha = 0.88f) else accentColor,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "Photo",
@@ -412,9 +397,9 @@ fun PrivateViewPhotoBubble(
                         )
                     }
                     Text(
-                        text = "Tap to view once • Private view",
+                        text = "Private View",
                         style = MaterialTheme.typography.labelSmall,
-                        color = accentColor
+                        color = if (isMine) subtleColor else accentColor
                     )
                 }
             }

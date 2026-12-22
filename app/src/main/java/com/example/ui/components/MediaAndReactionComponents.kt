@@ -123,6 +123,7 @@ data class FullScreenImagePayload(
     val myUid: String = "",
     val canReact: Boolean = false,
     val isPrivateView: Boolean = false,
+    val showPrivateInfoOnOpen: Boolean = false,
     val onPrivateViewClosed: (() -> Unit)? = null,
     val onReact: ((String) -> Unit)? = null,
     val onSaveToDevice: (() -> Unit)? = null,
@@ -513,6 +514,9 @@ private fun FullScreenImageViewerContent(
     var offset by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(Offset.Zero) }
     var showReactionBar by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(false) }
     var showCustomEmojiDialog by remember(payload.mediaValue, payload.localFile?.absolutePath) { mutableStateOf(false) }
+    var showPrivateInfoSheet by remember(payload.mediaValue, payload.localFile?.absolutePath, payload.showPrivateInfoOnOpen) {
+        mutableStateOf(payload.isPrivateView && payload.showPrivateInfoOnOpen)
+    }
 
     val viewerCtx = androidx.compose.ui.platform.LocalContext.current
     val validLocalFile = remember(payload.localFile?.absolutePath) {
@@ -538,10 +542,10 @@ private fun FullScreenImageViewerContent(
     }
 
     BackHandler(enabled = true) {
-        if (showCustomEmojiDialog) {
-            showCustomEmojiDialog = false
-        } else {
-            onDismiss()
+        when {
+            showPrivateInfoSheet -> showPrivateInfoSheet = false
+            showCustomEmojiDialog -> showCustomEmojiDialog = false
+            else -> onDismiss()
         }
     }
 
@@ -834,7 +838,11 @@ private fun FullScreenImageViewerContent(
                             Surface(
                                 color = Color(0xFF25D366).copy(alpha = 0.22f),
                                 shape = RoundedCornerShape(50),
-                                modifier = Modifier.padding(end = 10.dp)
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showPrivateInfoSheet = true }
+                                    .testTag("fullscreen_viewer_private_badge")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1068,6 +1076,14 @@ private fun FullScreenImageViewerContent(
                 payload.onReact.invoke(emoji)
                 showCustomEmojiDialog = false
             }
+        )
+    }
+
+    if (showPrivateInfoSheet && payload.isPrivateView) {
+        PrivateViewInfoSheetOverlay(
+            safeBottomDp = safeBottomDp,
+            onDismiss = { showPrivateInfoSheet = false },
+            onConfirm = { showPrivateInfoSheet = false }
         )
     }
 }

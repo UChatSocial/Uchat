@@ -12,9 +12,10 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -156,6 +158,7 @@ fun FullScreenVideoPlayerHost() {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullScreenVideoPlayerContent(
     payload: FullScreenVideoPayload,
@@ -192,33 +195,43 @@ private fun FullScreenVideoPlayerContent(
     var seekFeedbackAmountSec by remember { mutableIntStateOf(10) }
     var seekFeedbackTick by remember { mutableIntStateOf(0) }
 
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var loudnessEnhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
-    // Ambient aura colors extracted asynchronously from the video's thumbnail
+    // Ambient aura colors + exact upright dimensions (swaps w/h when rotation is 90°/270°)
     var ambientColors by remember(payload.localFile.absolutePath) {
         mutableStateOf<Pair<Color, Color>?>(null)
     }
+    var rotationDeg by remember(payload.localFile.absolutePath) { mutableIntStateOf(0) }
     LaunchedEffect(payload.localFile.absolutePath) {
-        ambientColors = extractAmbientColors(payload.localFile)
-        val thumb = VideoMediaHelper.thumbnailFileForVideo(payload.localFile)
-        if (videoWidth == 0 && thumb.exists()) {
-            runCatching {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(thumb.absolutePath, opts)
-                if (opts.outWidth > 0 && opts.outHeight > 0) {
-                    videoWidth = opts.outWidth
-                    videoHeight = opts.outHeight
+        val upright = withContext(Dispatchers.IO) {
+            VideoMediaHelper.readUprightDimensions(payload.localFile)
+        }
+        if (upright != null) {
+            videoWidth = upright.first
+            videoHeight = upright.second
+            rotationDeg = upright.third
+        } else {
+            val thumb = VideoMediaHelper.thumbnailFileForVideo(payload.localFile)
+            if (thumb.exists()) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(thumb.absolutePath, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        videoWidth = opts.outWidth
+                        videoHeight = opts.outHeight
+                    }
                 }
             }
         }
+        ambientColors = extractAmbientColors(payload.localFile)
     }
 
     val naturalAspectRatio = if (videoWidth > 0 && videoHeight > 0) {
         (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.45f, 2.35f)
     } else {
-        16f / 9f
+        9f / 16f
     }
     val isLandscapeVideo = naturalAspectRatio >= 1.22f
 
@@ -273,8 +286,14 @@ private fun FullScreenVideoPlayerContent(
         onDispose {
             runCatching { loudnessEnhancerRef?.release() }
             loudnessEnhancerRef = null
-            runCatching { videoViewRef?.stopPlayback() }
+            runCatching {
+                mediaPlayerRef?.stop()
+            }
+            runCatching {
+                mediaPlayerRef?.release()
+            }
             mediaPlayerRef = null
+            surfaceViewRef = null
             activity?.requestedOrientation = prevOrientation
             activityWindow?.let { w ->
                 val ctrl = WindowCompat.getInsetsController(w, w.decorView)
@@ -342,15 +361,15 @@ private fun FullScreenVideoPlayerContent(
     // Progress polling while playing
     LaunchedEffect(isPrepared, isPlaying, isScrubbing) {
         while (isPrepared && isPlaying && !isScrubbing) {
-            videoViewRef?.let { vv ->
+            mediaPlayerRef?.let { mp ->
                 runCatching {
-                    positionMs = vv.currentPosition.coerceAtLeast(0)
-                    if (!loopVideoEnabled && !vv.isPlaying && durationMs > 0 && positionMs >= durationMs - 250) {
+                    positionMs = mp.currentPosition.coerceAtLeast(0)
+                    if (!loopVideoEnabled && !mp.isPlaying && durationMs > 0 && positionMs >= durationMs - 250) {
                         isPlaying = false
                     }
                 }
             }
-            delay(180L)
+            delay(160L)
         }
     }
 
@@ -372,10 +391,10 @@ private fun FullScreenVideoPlayerContent(
     }
 
     fun triggerSeekBy(deltaMs: Int) {
-        val vv = videoViewRef ?: return
+        val mp = mediaPlayerRef ?: return
         if (!isPrepared || durationMs <= 0) return
-        val nextPos = (vv.currentPosition + deltaMs).coerceIn(0, durationMs)
-        vv.seekTo(nextPos)
+        val nextPos = runCatching { (mp.currentPosition + deltaMs).coerceIn(0, durationMs) }.getOrNull() ?: return
+        runCatching { mp.seekTo(nextPos) }
         positionMs = nextPos
         val side = if (deltaMs < 0) -1 else 1
         seekFeedbackAmountSec = if (seekFeedbackSide == side) (seekFeedbackAmountSec + 10).coerceAtMost(60) else 10
@@ -462,61 +481,87 @@ private fun FullScreenVideoPlayerContent(
             )
         }
 
-        // Video surface sized cleanly to its natural aspect ratio
+        // Video surface sized strictly to its upright aspect ratio (never stretches or rotates sideways)
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    videoViewRef = this
-                    setVideoURI(Uri.fromFile(payload.localFile))
-                    setOnPreparedListener { mp ->
-                        mediaPlayerRef = mp
-                        mp.isLooping = loopVideoEnabled
-                        if (mp.videoWidth > 0 && mp.videoHeight > 0) {
-                            videoWidth = mp.videoWidth
-                            videoHeight = mp.videoHeight
-                        }
-                        mp.setOnVideoSizeChangedListener { _, w, h ->
-                            if (w > 0 && h > 0) {
-                                videoWidth = w
-                                videoHeight = h
+                SurfaceView(ctx).apply {
+                    surfaceViewRef = this
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            val mp = mediaPlayerRef
+                            if (mp != null) {
+                                runCatching { mp.setDisplay(holder) }
+                                return
+                            }
+                            runCatching {
+                                val player = MediaPlayer().apply {
+                                    setDataSource(ctx, Uri.fromFile(payload.localFile))
+                                    setDisplay(holder)
+                                    setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                                    isLooping = loopVideoEnabled
+                                    setOnPreparedListener { p ->
+                                        mediaPlayerRef = p
+                                        p.isLooping = loopVideoEnabled
+                                        // Only adopt MediaPlayer dimensions if MediaMetadataRetriever couldn't read upright ones
+                                        if (videoWidth == 0 || videoHeight == 0) {
+                                            val rawW = p.videoWidth
+                                            val rawH = p.videoHeight
+                                            if (rawW > 0 && rawH > 0) {
+                                                if (rotationDeg == 90 || rotationDeg == 270) {
+                                                    videoWidth = rawH
+                                                    videoHeight = rawW
+                                                } else {
+                                                    videoWidth = rawW
+                                                    videoHeight = rawH
+                                                }
+                                            }
+                                        }
+                                        runCatching {
+                                            loudnessEnhancerRef?.release()
+                                            val enhancer = LoudnessEnhancer(p.audioSessionId)
+                                            enhancer.setTargetGain(if (stableAudioEnabled) 450 else 0)
+                                            enhancer.enabled = stableAudioEnabled
+                                            loudnessEnhancerRef = enhancer
+                                        }
+                                        durationMs = p.duration.coerceAtLeast(0)
+                                        isPrepared = true
+                                        p.start()
+                                        isPlaying = true
+                                    }
+                                    setOnCompletionListener {
+                                        if (!loopVideoEnabled) {
+                                            isPlaying = false
+                                            positionMs = durationMs
+                                            showChrome = true
+                                        }
+                                    }
+                                    setOnErrorListener { _, _, _ ->
+                                        playbackError = "Unable to play this video format on your device."
+                                        isPrepared = false
+                                        isPlaying = false
+                                        true
+                                    }
+                                    prepareAsync()
+                                }
+                                mediaPlayerRef = player
+                            }.onFailure {
+                                playbackError = "Unable to play this video format on your device."
                             }
                         }
-                        runCatching {
-                            loudnessEnhancerRef?.release()
-                            val enhancer = LoudnessEnhancer(mp.audioSessionId)
-                            enhancer.setTargetGain(if (stableAudioEnabled) 450 else 0)
-                            enhancer.enabled = stableAudioEnabled
-                            loudnessEnhancerRef = enhancer
+
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            // Layout aspectRatio already guarantees exact upright proportions
                         }
-                        durationMs = mp.duration.coerceAtLeast(0)
-                        isPrepared = true
-                        start()
-                        isPlaying = true
-                    }
-                    setOnCompletionListener {
-                        if (!loopVideoEnabled) {
-                            isPlaying = false
-                            positionMs = durationMs
-                            showChrome = true
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            runCatching { mediaPlayerRef?.setDisplay(null) }
                         }
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        playbackError = "Unable to play this video format on your device."
-                        isPrepared = false
-                        isPlaying = false
-                        true
-                    }
+                    })
                 }
             },
-            modifier = if (videoWidth > 0 && videoHeight > 0) {
-                Modifier
-                    .align(Alignment.Center)
-                    .aspectRatio(naturalAspectRatio)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.Center)
-            }
+            modifier = Modifier
+                .align(Alignment.Center)
+                .aspectRatio(naturalAspectRatio)
         )
 
         if (!isPrepared && playbackError == null) {
@@ -561,18 +606,20 @@ private fun FullScreenVideoPlayerContent(
                 modifier = Modifier
                     .size(72.dp)
                     .clickable {
-                        val vv = videoViewRef ?: return@clickable
-                        if (vv.isPlaying) {
-                            vv.pause()
-                            isPlaying = false
-                        } else {
-                            if (durationMs > 0 && positionMs >= durationMs - 200) {
-                                vv.seekTo(0)
-                                positionMs = 0
+                        val mp = mediaPlayerRef ?: return@clickable
+                        runCatching {
+                            if (mp.isPlaying) {
+                                mp.pause()
+                                isPlaying = false
+                            } else {
+                                if (durationMs > 0 && positionMs >= durationMs - 200) {
+                                    mp.seekTo(0)
+                                    positionMs = 0
+                                }
+                                mp.start()
+                                isPlaying = true
+                                interactionTick++
                             }
-                            vv.start()
-                            isPlaying = true
-                            interactionTick++
                         }
                     }
                     .testTag("video_player_play_pause_button")
@@ -734,6 +781,12 @@ private fun FullScreenVideoPlayerContent(
                             fontWeight = FontWeight.Medium,
                             color = Color.White
                         )
+                        val sliderInteraction = remember { MutableInteractionSource() }
+                        val sliderColors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF25D366),
+                            activeTrackColor = Color(0xFF25D366),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.34f)
+                        )
                         Slider(
                             value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
                             onValueChange = { next ->
@@ -741,16 +794,41 @@ private fun FullScreenVideoPlayerContent(
                                 positionMs = next.toInt()
                             },
                             onValueChangeFinished = {
-                                videoViewRef?.seekTo(positionMs)
+                                runCatching { mediaPlayerRef?.seekTo(positionMs) }
                                 isScrubbing = false
                                 interactionTick++
                             },
                             valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color(0xFF25D366),
-                                activeTrackColor = Color(0xFF25D366),
-                                inactiveTrackColor = Color.White.copy(alpha = 0.34f)
-                            ),
+                            interactionSource = sliderInteraction,
+                            colors = sliderColors,
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF25D366))
+                                )
+                            },
+                            track = { sliderState ->
+                                val fraction = ((sliderState.value - sliderState.valueRange.start) /
+                                    (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+                                        .coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.34f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fraction)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color(0xFF25D366))
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("video_player_seek_slider")

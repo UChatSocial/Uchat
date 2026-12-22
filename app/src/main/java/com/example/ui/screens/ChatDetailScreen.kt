@@ -299,6 +299,7 @@ fun ChatDetailScreen(
     var fullScreenImageMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var customEmojiTargetMessageId by remember(conversation.id) { mutableStateOf<String?>(null) }
     var pendingEditorUris by remember(conversation.id) { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingVideoPreviewUri by remember(conversation.id) { mutableStateOf<Uri?>(null) }
     var deleteDialogMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var undoDeleteTargetId by remember(conversation.id) { mutableStateOf<String?>(null) }
 
@@ -435,29 +436,7 @@ fun ChatDetailScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val meta = VideoMediaHelper.inspectVideo(context, uri)
-                if (meta == null) {
-                    viewModel.showStatus("Could not read selected video.")
-                    return@launch
-                }
-                if (meta.sizeBytes > AttachmentPolicy.MAX_VIDEO_BYTES) {
-                    viewModel.showStatus("Video is too large (${VideoMediaHelper.formatCompactSizeMb(meta.sizeBytes)}). Maximum allowed is 100 MB.")
-                    return@launch
-                }
-                if (meta.durationMs > AttachmentPolicy.MAX_VIDEO_DURATION_MS) {
-                    viewModel.showStatus("Video is too long (${VideoMediaHelper.formatVideoDuration(meta.durationSec.toLong())}). Maximum duration is 3 minutes.")
-                    return@launch
-                }
-                val targetReply = replyTarget
-                replyTarget = null
-                viewModel.sendVideoMessage(
-                    conversation = conversation,
-                    videoUri = uri,
-                    caption = "",
-                    replyTo = targetReply
-                )
-            }
+            pendingVideoPreviewUri = uri
         }
     }
 
@@ -664,10 +643,15 @@ fun ChatDetailScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        // Extended edge-to-edge doodle wallpaper spanning behind the entire chat, top bar tint, floating composer pill & bottom wire nav bar
+        ChatDoodleBackground(
+            wallpaperStyle = settings.wallpaperStyle,
+            modifier = Modifier.fillMaxSize()
+        )
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Chat App Bar
+            // Top Chat App Bar (slightly translucent so extended doodles subtly breathe through)
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = if (LocalUChatColors.current.isDarkTheme) 0.94f else 0.95f),
                 shadowElevation = if (!LocalUChatColors.current.isDarkTheme) 2.dp else 0.dp
             ) {
                 Column(modifier = Modifier.statusBarsPadding()) {
@@ -840,16 +824,12 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Full-height Chat Area (Doodle extends underneath the floating Telegram-style composer pill & nav bar)
+            // Full-height Chat Area (Extended doodle wallpaper already fills entire root Box underneath)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                ChatDoodleBackground(
-                    wallpaperStyle = settings.wallpaperStyle,
-                    modifier = Modifier.fillMaxSize()
-                )
                 val densityLocal = LocalDensity.current
                 val navBottomSafeDp = com.example.ui.components.rememberSafeNavigationBarBottomDp()
                 var composerOverlayHeightDp by remember { mutableStateOf(84.dp) }
@@ -1106,20 +1086,21 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Smooth disappearing fade / frosted veil underneath the floating composer pill & wire nav bar
-            val bottomFadeBase = if (LocalUChatColors.current.isDarkTheme) Color(0xFF0A0D12) else Color(0xFFF3F6F9)
+            // Smooth stronger fade / blur veil underneath the floating composer pill & bottom wire nav bar
+            val bottomFadeBase = if (LocalUChatColors.current.isDarkTheme) Color.Black else Color.White
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(composerOverlayHeightDp.coerceAtLeast(navBottomSafeDp + 80.dp) + 18.dp)
+                    .height(composerOverlayHeightDp.coerceAtLeast(navBottomSafeDp + 86.dp) + 34.dp)
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.00f to Color.Transparent,
-                                0.35f to bottomFadeBase.copy(alpha = 0.28f),
-                                0.68f to bottomFadeBase.copy(alpha = 0.66f),
-                                1.00f to bottomFadeBase.copy(alpha = 0.90f)
+                                0.22f to bottomFadeBase.copy(alpha = 0.42f),
+                                0.56f to bottomFadeBase.copy(alpha = 0.80f),
+                                0.86f to bottomFadeBase.copy(alpha = 0.96f),
+                                1.00f to bottomFadeBase
                             )
                         )
                     )
@@ -1140,9 +1121,9 @@ fun ChatDetailScreen(
             ) {
             replyTarget?.let { target ->
                 Surface(
-                    color = if (LocalUChatColors.current.isDarkTheme) Color(0xEE1F242B) else Color(0xF5FFFFFF),
+                    color = if (LocalUChatColors.current.isDarkTheme) Color(0xFF1E242D) else Color.White,
                     shape = RoundedCornerShape(18.dp),
-                    shadowElevation = 3.dp,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1341,9 +1322,9 @@ fun ChatDetailScreen(
                         }
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val pillContainer = if (isDark) {
-                            Color(0xE81F2329)
+                            Color(0xFF1A1F26)
                         } else {
-                            Color(0xFAFFFFFF)
+                            Color.White
                         }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -2377,6 +2358,7 @@ fun ChatDetailScreen(
                     myUid = myUid,
                     canReact = !isPrivatePhoto && !disallowEmojiReactions,
                     isPrivateView = isPrivatePhoto,
+                    showPrivateInfoOnOpen = isPrivatePhoto && fullScreenMsg.senderId != myUid,
                     onPrivateViewClosed = if (isPrivatePhoto) {
                         { viewModel.markPrivatePhotoOpened(conversation.id, fullScreenMsg) }
                     } else null,
@@ -2491,6 +2473,28 @@ fun ChatDetailScreen(
                         replyTo = if (idx == 0) targetReply else null
                     )
                 }
+            }
+        )
+    }
+
+    // Full-screen Video Preview & Complete-Duration 3-Minute Trimmer
+    pendingVideoPreviewUri?.let { selectedVideoUri ->
+        com.example.ui.components.VideoPreviewTrimmerOverlay(
+            videoUri = selectedVideoUri,
+            recipientLabel = if (isSelfChat) "Me (You)" else liveChatTitle,
+            onDismiss = { pendingVideoPreviewUri = null },
+            onSend = { caption, trimStartMs, trimEndMs ->
+                pendingVideoPreviewUri = null
+                val targetReply = replyTarget
+                replyTarget = null
+                viewModel.sendVideoMessage(
+                    conversation = conversation,
+                    videoUri = selectedVideoUri,
+                    caption = caption,
+                    replyTo = targetReply,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs
+                )
             }
         )
     }
