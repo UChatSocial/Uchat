@@ -55,7 +55,8 @@ data class VideoTransferState(
     val bytesTransferred: Long,
     val totalBytes: Long,
     val speedBytesPerSec: Double,
-    val isIndeterminate: Boolean = false
+    val isIndeterminate: Boolean = false,
+    val phaseLabel: String? = null
 ) {
     val progress: Float
         get() = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f

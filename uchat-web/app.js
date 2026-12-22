@@ -1767,7 +1767,56 @@
         bubble.appendChild(sender);
       }
 
-      if (msg.message_type === "image" && isSafeMediaUrl(msg.media_url)) {
+      if (msg.message_type === "private_image") {
+        const isOpened = !msg.media_url || msg.media_name === "opened";
+        const pvBox = document.createElement("div");
+        pvBox.style.display = "flex";
+        pvBox.style.alignItems = "center";
+        pvBox.style.gap = "10px";
+        pvBox.style.padding = "8px 10px";
+        pvBox.style.borderRadius = "10px";
+        pvBox.style.background = isOpened ? "rgba(255,255,255,0.05)" : "rgba(37,211,102,0.14)";
+        pvBox.style.border = isOpened ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(37,211,102,0.38)";
+
+        const badge = document.createElement("span");
+        badge.style.display = "inline-flex";
+        badge.style.alignItems = "center";
+        badge.style.justifyContent = "center";
+        badge.style.width = "28px";
+        badge.style.height = "28px";
+        badge.style.borderRadius = "50%";
+        badge.style.fontWeight = "800";
+        badge.style.fontSize = "13px";
+        badge.style.flexShrink = "0";
+        if (isOpened) {
+          badge.style.border = "2px dashed rgba(255,255,255,0.38)";
+          badge.style.color = "rgba(255,255,255,0.45)";
+          badge.textContent = "P";
+        } else {
+          badge.style.background = "#25D366";
+          badge.style.color = "#0B141A";
+          badge.textContent = "P";
+        }
+
+        const pvCopy = document.createElement("div");
+        const pvTitle = document.createElement("div");
+        pvTitle.style.fontWeight = "600";
+        pvTitle.style.fontSize = "14px";
+        pvTitle.textContent = isOpened ? "Opened" : "Private View Photo";
+        pvCopy.appendChild(pvTitle);
+
+        if (!isOpened) {
+          const pvSub = document.createElement("div");
+          pvSub.style.fontSize = "12px";
+          pvSub.style.opacity = "0.82";
+          pvSub.textContent = "Kindly open it on the UChat app to view. Disabled on web to prevent screenshots.";
+          pvCopy.appendChild(pvSub);
+        }
+
+        pvBox.appendChild(badge);
+        pvBox.appendChild(pvCopy);
+        bubble.appendChild(pvBox);
+      } else if (msg.message_type === "image" && isSafeMediaUrl(msg.media_url)) {
         const img = document.createElement("img");
         img.className = "msg-img";
         img.src = msg.media_url;
@@ -1775,10 +1824,12 @@
         bubble.appendChild(img);
       }
 
-      const bodyText = document.createElement("div");
-      bodyText.style.whiteSpace = "pre-wrap";
-      bodyText.textContent = msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : "");
-      bubble.appendChild(bodyText);
+      if (msg.message_type !== "private_image" || (msg.text && msg.text.trim())) {
+        const bodyText = document.createElement("div");
+        bodyText.style.whiteSpace = "pre-wrap";
+        bodyText.textContent = msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : "");
+        bubble.appendChild(bodyText);
+      }
 
       const timeEl = document.createElement("div");
       timeEl.className = "msg-time";

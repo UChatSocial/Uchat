@@ -122,6 +122,8 @@ data class FullScreenImagePayload(
     val reactions: Map<String, String> = emptyMap(),
     val myUid: String = "",
     val canReact: Boolean = false,
+    val isPrivateView: Boolean = false,
+    val onPrivateViewClosed: (() -> Unit)? = null,
     val onReact: ((String) -> Unit)? = null,
     val onSaveToDevice: (() -> Unit)? = null,
     val onForward: (() -> Unit)? = null
@@ -544,17 +546,27 @@ private fun FullScreenImageViewerContent(
     }
 
     val view = LocalView.current
-    DisposableEffect(view) {
+    val latestOnPrivateClosed by androidx.compose.runtime.rememberUpdatedState(payload.onPrivateViewClosed)
+    val privateClosedFired = remember(payload.mediaValue, payload.localFile?.absolutePath, payload.isPrivateView) {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+    DisposableEffect(view, payload.isPrivateView) {
         val activityWindow = view.context.findActivityWindow()
         val actController = activityWindow?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val prevLightStatus = actController?.isAppearanceLightStatusBars
         val prevLightNav = actController?.isAppearanceLightNavigationBars
+        val hadSecureFlag = activityWindow?.let {
+            (it.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
+        } ?: false
         @Suppress("DEPRECATION")
         val prevStatusColor = activityWindow?.statusBarColor
         @Suppress("DEPRECATION")
         val prevNavColor = activityWindow?.navigationBarColor
 
         activityWindow?.let { w ->
+            if (payload.isPrivateView) {
+                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             WindowCompat.setDecorFitsSystemWindows(w, false)
             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             @Suppress("DEPRECATION")
@@ -580,7 +592,13 @@ private fun FullScreenImageViewerContent(
         }
 
         onDispose {
+            if (payload.isPrivateView && privateClosedFired.compareAndSet(false, true)) {
+                latestOnPrivateClosed?.invoke()
+            }
             activityWindow?.let { w ->
+                if (payload.isPrivateView && !hadSecureFlag) {
+                    w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
                 @Suppress("DEPRECATION")
                 if (prevStatusColor != null) w.statusBarColor = prevStatusColor
                 @Suppress("DEPRECATION")
@@ -812,31 +830,57 @@ private fun FullScreenImageViewerContent(
                                 )
                             }
                         }
-                        if (payload.onSaveToDevice != null) {
-                            IconButton(
-                                onClick = { payload.onSaveToDevice.invoke() },
-                                modifier = Modifier.testTag("fullscreen_viewer_save_button")
+                        if (payload.isPrivateView) {
+                            Surface(
+                                color = Color(0xFF25D366).copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.padding(end = 10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Download,
-                                    contentDescription = "Save image to device",
-                                    tint = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PrivateViewCircleBadge(
+                                        active = true,
+                                        size = 18.dp,
+                                        activeColor = Color(0xFF25D366)
+                                    )
+                                    Text(
+                                        text = "Private",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF86EFAC),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
-                        }
-                        if (payload.onForward != null) {
-                            IconButton(
-                                onClick = {
-                                    onDismiss()
-                                    payload.onForward.invoke()
-                                },
-                                modifier = Modifier.testTag("fullscreen_viewer_forward_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Forward,
-                                    contentDescription = "Forward image",
-                                    tint = Color.White
-                                )
+                        } else {
+                            if (payload.onSaveToDevice != null) {
+                                IconButton(
+                                    onClick = { payload.onSaveToDevice.invoke() },
+                                    modifier = Modifier.testTag("fullscreen_viewer_save_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = "Save image to device",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            if (payload.onForward != null) {
+                                IconButton(
+                                    onClick = {
+                                        onDismiss()
+                                        payload.onForward.invoke()
+                                    },
+                                    modifier = Modifier.testTag("fullscreen_viewer_forward_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Forward,
+                                        contentDescription = "Forward image",
+                                        tint = Color.White
+                                    )
+                                }
                             }
                         }
                         }
@@ -846,7 +890,7 @@ private fun FullScreenImageViewerContent(
 
             // Bottom Caption & Reaction Overlay (bounded scrollable area with Read more so caption never covers the photo)
             AnimatedVisibility(
-                visible = showChrome && (payload.caption.isNotBlank() || (payload.canReact && payload.onReact != null)),
+                visible = showChrome && (payload.caption.isNotBlank() || (!payload.isPrivateView && payload.canReact && payload.onReact != null)),
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)

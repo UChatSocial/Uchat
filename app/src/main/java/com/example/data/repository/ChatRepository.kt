@@ -852,9 +852,10 @@ class ChatRepository(
                         toUpsert.forEach { entity ->
                             if (LocalMediaStore.isMediaMessageType(entity.messageType) &&
                                 !entity.messageType.equals("video", ignoreCase = true) &&
+                                !(entity.messageType == "private_image" && entity.mediaName == "opened") &&
                                 !entity.deleted &&
                                 !entity.mediaClearedLocally &&
-                                !mediaStore.isLocalFileValid(entity.localMediaPath, entity.messageType == "image") &&
+                                !mediaStore.isLocalFileValid(entity.localMediaPath, entity.messageType == "image" || entity.messageType == "private_image") &&
                                 !entity.remoteMediaUrl.isNullOrBlank() &&
                                 activeMediaDownloads.add(entity.id)
                             ) {
@@ -1511,24 +1512,70 @@ class ChatRepository(
         extension: String
     ): Result<Unit> {
         val ctx = appContext
-        val totalBytes = localFile.length()
-        VideoTransferManager.updateTransfer(
-            VideoTransferState(
-                messageId = entity.id,
-                direction = TransferDirection.UPLOAD,
-                bytesTransferred = 0L,
-                totalBytes = totalBytes,
-                speedBytesPerSec = 0.0
-            )
-        )
+        val origBytes = localFile.length()
         return try {
+            var fileToUpload = localFile
+            var uploadExt = extension
+            var uploadMime = mimeType
+            if (entity.remoteMediaUrl.isNullOrBlank() && origBytes >= 1_500_000L) {
+                VideoTransferManager.updateTransfer(
+                    VideoTransferState(
+                        messageId = entity.id,
+                        direction = TransferDirection.UPLOAD,
+                        bytesTransferred = 0L,
+                        totalBytes = 100L,
+                        speedBytesPerSec = 0.0,
+                        phaseLabel = "Optimizing"
+                    )
+                )
+                val compressedTarget = File(localFile.parentFile, "${localFile.nameWithoutExtension}_opt.mp4")
+                val resultFile = com.example.media.VideoCompressor.compressForUpload(
+                    sourceFile = localFile,
+                    destFile = compressedTarget,
+                    onProgress = { frac ->
+                        VideoTransferManager.updateTransfer(
+                            VideoTransferState(
+                                messageId = entity.id,
+                                direction = TransferDirection.UPLOAD,
+                                bytesTransferred = (frac * 100f).toLong().coerceIn(0L, 100L),
+                                totalBytes = 100L,
+                                speedBytesPerSec = 0.0,
+                                phaseLabel = "Optimizing"
+                            )
+                        )
+                    }
+                )
+                if (resultFile !== localFile && resultFile.exists() && resultFile.length() > 0L) {
+                    fileToUpload = resultFile
+                    uploadExt = "mp4"
+                    uploadMime = "video/mp4"
+                    runCatching {
+                        VideoMediaHelper.extractAndSaveVideoThumbnail(resultFile)
+                        messageDao.attachLocalMedia(uid, entity.id, resultFile.absolutePath, resultFile.length(), uploadMime)
+                        localFile.delete()
+                        VideoMediaHelper.thumbnailFileForVideo(localFile).delete()
+                    }
+                }
+            }
+
+            val totalBytes = fileToUpload.length()
+            VideoTransferManager.updateTransfer(
+                VideoTransferState(
+                    messageId = entity.id,
+                    direction = TransferDirection.UPLOAD,
+                    bytesTransferred = 0L,
+                    totalBytes = totalBytes,
+                    speedBytesPerSec = 0.0
+                )
+            )
+
             val uploadedUrl = entity.remoteMediaUrl?.takeIf { it.startsWith("http") }
                 ?: supabase.uploadFileToR2WithProgress(
                     ownerUid = uid,
                     folder = LocalMediaStore.CATEGORY_VIDEOS,
-                    file = localFile,
-                    extension = extension,
-                    contentType = mimeType,
+                    file = fileToUpload,
+                    extension = uploadExt,
+                    contentType = uploadMime,
                     onProgress = { written, total, speed ->
                         VideoTransferManager.updateTransfer(
                             VideoTransferState(
@@ -1592,7 +1639,7 @@ class ChatRepository(
             supabase.restPost("messages", msgPayload, upsert = true, onConflict = "id")
 
             messageDao.updateSyncState(uid, entity.id, "sent", uploadedUrl, nowMs)
-            messageDao.attachLocalMedia(uid, entity.id, localFile.absolutePath, totalBytes, mimeType)
+            messageDao.attachLocalMedia(uid, entity.id, fileToUpload.absolutePath, totalBytes, uploadMime)
 
             val plainPreview = buildConversationPreview(
                 "video",
@@ -1931,6 +1978,7 @@ class ChatRepository(
         "gif" -> if (!mediaName.isNullOrBlank()) "🎞️ GIF • $mediaName" else "🎞️ GIF"
         "animated_emoji" -> cleanText.ifBlank { "✨ Emoji" }
         "image" -> if (cleanText.isNotBlank()) "📷 $cleanText" else "📷 Photo"
+        "private_image" -> if (mediaName == "opened") "Opened private photo" else "Private view photo"
         "video" -> if (cleanText.isNotBlank()) "🎬 $cleanText" else "🎬 Video"
         "voice" -> "🎤 Voice message (${mediaDurationSec ?: 0}s)"
         "document" -> "${AttachmentPolicy.previewPrefixForFile(mediaName, "document")} ${mediaName ?: "Document"}"
@@ -1939,6 +1987,46 @@ class ChatRepository(
         "contact" -> "👤 Contact: ${contactName ?: "UChat User"}"
         else -> cleanText
     }.take(300)
+
+    /**
+     * Marks a Private View ("P") photo as opened immediately after the recipient closes it:
+     * deletes the cached local file, clears Room URLs, deletes the R2 object, and patches Supabase
+     * with media_url = null & media_name = "opened" so Android & Web both show "Opened".
+     */
+    suspend fun markPrivatePhotoOpened(conversationId: String, message: ChatMessage) {
+        val uid = runCatching { requireUserId() }.getOrNull() ?: return
+        if (message.senderId == uid || message.mediaName == "opened") return
+        val nowMs = System.currentTimeMillis()
+        val remoteUrl = message.mediaBase64?.takeIf { it.startsWith("http") }
+
+        // Delete cached local file from disk
+        message.localMediaPath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        messageDao.markPrivatePhotoOpened(uid, message.id, nowMs)
+
+        // Delete server copy immediately and broadcast opened state
+        runCatching {
+            if (!remoteUrl.isNullOrBlank()) {
+                supabase.deleteStorageObjectByPublicUrl(remoteUrl)
+            }
+            val patch = JSONObject().apply {
+                put("media_url", JSONObject.NULL)
+                put("media_name", "opened")
+                put("updated_at", nowIso(nowMs))
+            }
+            supabase.restPatch(
+                table = "messages",
+                queryParams = listOf(
+                    "id" to "eq.${message.id}",
+                    "conversation_id" to "eq.$conversationId"
+                ),
+                body = patch,
+                returnRepresentation = false,
+                broadcast = true
+            )
+        }
+    }
 
     suspend fun setTyping(conversationId: String, typing: Boolean): Result<Unit> {
         val uid = supabase.currentUserId() ?: return Result.success(Unit)

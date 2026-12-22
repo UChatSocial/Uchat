@@ -1877,7 +1877,7 @@ fun ChatDetailScreen(
                         selectedMessage = null
                     }
                 }
-                if (!AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
+                if (msg.messageType != "private_image" && !AttachmentPolicy.isBlockedVideoType(messageType = msg.messageType, fileName = msg.mediaName)) {
                     MessageActionOption(Icons.AutoMirrored.Filled.Forward, "Forward") {
                         forwardMessage = msg
                         selectedMessage = null
@@ -2350,11 +2350,16 @@ fun ChatDetailScreen(
         fullScreenImageMessageId?.let { id -> messagesList.firstOrNull { it.id == id } }
     }
     if (fullScreenMsg != null && !fullScreenMsg.deleted) {
+        val isPrivatePhoto = fullScreenMsg.messageType == "private_image"
+        val isPrivateOpened = isPrivatePhoto && (
+            fullScreenMsg.mediaName == "opened" ||
+                (fullScreenMsg.senderId != myUid && fullScreenMsg.mediaBase64.isNullOrBlank() && fullScreenMsg.localMediaPath.isNullOrBlank())
+            )
         val localPhotoFile = remember(fullScreenMsg.localMediaPath) {
             fullScreenMsg.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
         }
-        val mediaVal = if (!fullScreenMsg.mediaClearedLocally) fullScreenMsg.mediaBase64 else null
-        if (localPhotoFile != null || !mediaVal.isNullOrBlank()) {
+        val mediaVal = if (!fullScreenMsg.mediaClearedLocally && !isPrivateOpened) fullScreenMsg.mediaBase64 else null
+        if (!isPrivateOpened && (localPhotoFile != null || !mediaVal.isNullOrBlank())) {
             FullScreenImageViewer(
                 payload = FullScreenImagePayload(
                     title = if (fullScreenMsg.senderId == myUid) {
@@ -2368,12 +2373,16 @@ fun ChatDetailScreen(
                     localFile = localPhotoFile,
                     mediaValue = mediaVal,
                     fileName = fullScreenMsg.mediaName,
-                    reactions = fullScreenMsg.reactions,
+                    reactions = if (isPrivatePhoto) emptyMap() else fullScreenMsg.reactions,
                     myUid = myUid,
-                    canReact = !disallowEmojiReactions,
-                    onReact = { emoji -> viewModel.reactToMessage(conversation.id, fullScreenMsg, emoji) },
-                    onSaveToDevice = { saveChatImageToDevice(fullScreenMsg) },
-                    onForward = { forwardMessage = fullScreenMsg }
+                    canReact = !isPrivatePhoto && !disallowEmojiReactions,
+                    isPrivateView = isPrivatePhoto,
+                    onPrivateViewClosed = if (isPrivatePhoto) {
+                        { viewModel.markPrivatePhotoOpened(conversation.id, fullScreenMsg) }
+                    } else null,
+                    onReact = if (isPrivatePhoto) null else ({ emoji -> viewModel.reactToMessage(conversation.id, fullScreenMsg, emoji) }),
+                    onSaveToDevice = if (isPrivatePhoto) null else ({ saveChatImageToDevice(fullScreenMsg) }),
+                    onForward = if (isPrivatePhoto) null else ({ forwardMessage = fullScreenMsg })
                 ),
                 onDismiss = { fullScreenImageMessageId = null }
             )
@@ -2461,6 +2470,7 @@ fun ChatDetailScreen(
         MediaEditorOverlay(
             initialUris = pendingEditorUris,
             recipientLabel = if (isSelfChat) "Me (You)" else liveChatTitle,
+            allowPrivateView = true,
             onAddMoreClick = if (pendingEditorUris.size < 5) {
                 { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             } else null,
@@ -2474,9 +2484,10 @@ fun ChatDetailScreen(
                 outputs.forEachIndexed { idx, edited ->
                     viewModel.sendMessage(
                         conversation = conversation,
-                        messageType = "image",
+                        messageType = if (edited.isPrivateView) "private_image" else "image",
                         text = edited.caption,
                         mediaBase64 = edited.base64Jpeg,
+                        mediaName = if (edited.isPrivateView) "private_view" else null,
                         replyTo = if (idx == 0) targetReply else null
                     )
                 }
@@ -2990,6 +3001,18 @@ private fun MessageBubbleItem(
                                         )
                                     }
                                 }
+                            }
+                            "private_image" -> {
+                                val isOpened = message.mediaName == "opened" ||
+                                    (!isMine && message.mediaBase64.isNullOrBlank() && message.localMediaPath.isNullOrBlank())
+                                com.example.ui.components.PrivateViewPhotoBubble(
+                                    isMine = isMine,
+                                    isOpened = isOpened,
+                                    contentColor = bubbleTextColor,
+                                    subtleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    onClick = onOpenImage
+                                )
                             }
                             "video" -> {
                                 VideoMessageBubble(

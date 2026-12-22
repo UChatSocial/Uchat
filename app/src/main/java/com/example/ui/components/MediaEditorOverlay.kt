@@ -164,7 +164,8 @@ data class EditableMediaDraft(
 
 data class EditedMediaOutput(
     val base64Jpeg: String,
-    val caption: String
+    val caption: String,
+    val isPrivateView: Boolean = false
 )
 
 private fun decodeUriToEditorBitmap(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
@@ -363,6 +364,7 @@ object MediaEditorOverlayController {
         val key: Any,
         initialUris: List<Uri>,
         recipientLabel: String,
+        allowPrivateView: Boolean,
         onAddMoreClick: (() -> Unit)?,
         onRemoveUri: ((Uri) -> Unit)?,
         onSaveMessage: ((String) -> Unit)?,
@@ -371,6 +373,7 @@ object MediaEditorOverlayController {
     ) {
         var initialUris by mutableStateOf(initialUris)
         var recipientLabel by mutableStateOf(recipientLabel)
+        var allowPrivateView by mutableStateOf(allowPrivateView)
         var onAddMoreClick by mutableStateOf(onAddMoreClick)
         var onRemoveUri by mutableStateOf(onRemoveUri)
         var onSaveMessage by mutableStateOf(onSaveMessage)
@@ -398,6 +401,7 @@ fun MediaEditorOverlayHost() {
     MediaEditorOverlayContent(
         initialUris = entry.initialUris,
         recipientLabel = entry.recipientLabel,
+        allowPrivateView = entry.allowPrivateView,
         onAddMoreClick = entry.onAddMoreClick,
         onRemoveUri = entry.onRemoveUri,
         onSaveMessage = entry.onSaveMessage,
@@ -409,13 +413,14 @@ fun MediaEditorOverlayHost() {
 /**
  * WhatsApp-style full-screen multi-image preview & editor (1 to 5 images).
  * Includes: Close (X), Save, Crop & Rotate, Text (Aa), Freehand Drawing (Annotation),
- * thumbnail switcher, Add/Remove images, Caption pill, recipient badge, and Send button.
+ * thumbnail switcher, Add/Remove images, Caption pill, Private View (P) toggle, recipient badge, and Send button.
  * Intentionally excludes HD, Sticker, and AI buttons.
  */
 @Composable
 fun MediaEditorOverlay(
     initialUris: List<Uri>,
     recipientLabel: String,
+    allowPrivateView: Boolean = false,
     onAddMoreClick: (() -> Unit)? = null,
     onRemoveUri: ((Uri) -> Unit)? = null,
     onSaveMessage: ((String) -> Unit)? = null,
@@ -428,6 +433,7 @@ fun MediaEditorOverlay(
             key = hostKey,
             initialUris = initialUris,
             recipientLabel = recipientLabel,
+            allowPrivateView = allowPrivateView,
             onAddMoreClick = onAddMoreClick,
             onRemoveUri = onRemoveUri,
             onSaveMessage = onSaveMessage,
@@ -435,9 +441,10 @@ fun MediaEditorOverlay(
             onSend = onSend
         )
     }
-    LaunchedEffect(initialUris, recipientLabel, onAddMoreClick, onRemoveUri, onSaveMessage, onDismiss, onSend) {
+    LaunchedEffect(initialUris, recipientLabel, allowPrivateView, onAddMoreClick, onRemoveUri, onSaveMessage, onDismiss, onSend) {
         entry.initialUris = initialUris
         entry.recipientLabel = recipientLabel
+        entry.allowPrivateView = allowPrivateView
         entry.onAddMoreClick = onAddMoreClick
         entry.onRemoveUri = onRemoveUri
         entry.onSaveMessage = onSaveMessage
@@ -459,6 +466,7 @@ fun MediaEditorOverlay(
 private fun MediaEditorOverlayContent(
     initialUris: List<Uri>,
     recipientLabel: String,
+    allowPrivateView: Boolean = false,
     onAddMoreClick: (() -> Unit)? = null,
     onRemoveUri: ((Uri) -> Unit)? = null,
     onSaveMessage: ((String) -> Unit)? = null,
@@ -476,6 +484,8 @@ private fun MediaEditorOverlayContent(
     var activeColor by remember { mutableStateOf(EDITOR_PALETTE[1]) } // UChat green default
     var brushWidthFrac by remember { mutableFloatStateOf(0.014f) }
     var isExporting by remember { mutableStateOf(false) }
+    var isPrivateView by remember { mutableStateOf(false) }
+    var showPrivateViewSheet by remember { mutableStateOf(false) }
 
     // Snapshot of the active draft when entering crop/rotate mode so Cancel restores cleanly
     var cropEntrySnapshot by remember { mutableStateOf<EditableMediaDraft?>(null) }
@@ -1449,8 +1459,8 @@ private fun MediaEditorOverlayContent(
                             val captionText = activeDraft?.caption.orEmpty()
                             if (captionText.isEmpty()) {
                                 Text(
-                                    text = "Add a caption...",
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    text = if (allowPrivateView && isPrivateView) "Private view enabled..." else "Add a caption...",
+                                    color = if (allowPrivateView && isPrivateView) Color(0xFF25D366).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.6f),
                                     style = MaterialTheme.typography.bodyLarge
                                 )
                             }
@@ -1468,6 +1478,30 @@ private fun MediaEditorOverlayContent(
                                     .fillMaxWidth()
                                     .testTag("media_editor_caption_input")
                             )
+                        }
+                        if (allowPrivateView) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (!isPrivateView) {
+                                            isPrivateView = true
+                                            showPrivateViewSheet = true
+                                        } else {
+                                            isPrivateView = false
+                                        }
+                                    }
+                                    .testTag("media_editor_private_view_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PrivateViewCircleBadge(
+                                    active = isPrivateView,
+                                    size = 28.dp,
+                                    activeColor = Color(0xFF25D366),
+                                    inactiveColor = Color.White.copy(alpha = 0.82f)
+                                )
+                            }
                         }
                     }
                 }
@@ -1507,7 +1541,11 @@ private fun MediaEditorOverlayContent(
                                             src?.let {
                                                 val rendered = renderFinalEditedBitmap(it, d)
                                                 val b64 = bitmapToOptimizedJpegBase64(rendered)
-                                                EditedMediaOutput(base64Jpeg = b64, caption = d.caption.trim())
+                                                EditedMediaOutput(
+                                                    base64Jpeg = b64,
+                                                    caption = d.caption.trim(),
+                                                    isPrivateView = allowPrivateView && isPrivateView
+                                                )
                                             }
                                         }
                                     }
@@ -1537,6 +1575,15 @@ private fun MediaEditorOverlayContent(
                     }
                 }
             }
+        }
+
+        // Private View ("P") explanation bottom sheet
+        if (showPrivateViewSheet) {
+            PrivateViewInfoSheetOverlay(
+                safeBottomDp = rememberSafeNavigationBarBottomDp(),
+                onDismiss = { showPrivateViewSheet = false },
+                onConfirm = { showPrivateViewSheet = false }
+            )
         }
     }
 

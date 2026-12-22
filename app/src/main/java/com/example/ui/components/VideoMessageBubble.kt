@@ -441,8 +441,13 @@ fun VideoMessageBubble(
                     ) {
                         Text(
                             text = buildString {
-                                if (state != null) append("${state.percent}%") else append("0%")
-                                if (speedStr.isNotBlank()) append(" • $speedStr")
+                                if (!state?.phaseLabel.isNullOrBlank()) {
+                                    append(state!!.phaseLabel)
+                                    if (state.totalBytes > 0L) append(" ${state.percent}%")
+                                } else {
+                                    if (state != null) append("${state.percent}%") else append("0%")
+                                    if (speedStr.isNotBlank()) append(" • $speedStr")
+                                }
                             },
                             fontSize = 10.sp,
                             color = Color.White,

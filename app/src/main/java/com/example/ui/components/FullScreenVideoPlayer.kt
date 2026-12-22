@@ -17,8 +17,12 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,9 +47,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
@@ -535,78 +540,13 @@ private fun FullScreenVideoPlayerContent(
             )
         }
 
-        // Double-tap -10s / +10s ripple indicators
-        AnimatedVisibility(
-            visible = seekFeedbackSide == -1 && !isInPipMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight(0.65f)
-                .fillMaxWidth(0.38f)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(topEnd = 200.dp, bottomEnd = 200.dp))
-                    .background(Color.White.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FastRewind,
-                        contentDescription = "Rewind $seekFeedbackAmountSec seconds",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Text(
-                        text = "-${seekFeedbackAmountSec}s",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = seekFeedbackSide == 1 && !isInPipMode,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight(0.65f)
-                .fillMaxWidth(0.38f)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(topStart = 200.dp, bottomStart = 200.dp))
-                    .background(Color.White.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FastForward,
-                        contentDescription = "Forward $seekFeedbackAmountSec seconds",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Text(
-                        text = "+${seekFeedbackAmountSec}s",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-            }
-        }
+        // Upgraded YouTube/WhatsApp-style double-tap -10s / +10s curved ripple & sequential chevrons
+        DoubleTapSeekOverlay(
+            side = seekFeedbackSide,
+            seconds = seekFeedbackAmountSec,
+            tick = seekFeedbackTick,
+            visible = seekFeedbackSide != 0 && !isInPipMode
+        )
 
         // Center Play/Pause overlay
         AnimatedVisibility(
@@ -898,13 +838,30 @@ private fun FullScreenVideoPlayerContent(
                             .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = safeBottomDp + 18.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "Playback settings",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Playback settings",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            IconButton(
+                                onClick = { showSettingsSheet = false },
+                                modifier = Modifier.testTag("video_player_settings_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close playback settings",
+                                    tint = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
                         PlayerSettingToggleRow(
                             icon = Icons.Filled.AutoAwesome,
                             title = "Ambient mode",
@@ -963,6 +920,118 @@ private fun FullScreenVideoPlayerContent(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DoubleTapSeekOverlay(
+    side: Int,
+    seconds: Int,
+    tick: Int,
+    visible: Boolean
+) {
+    val rippleProgress = remember { Animatable(0f) }
+    val chevronPhase = remember { Animatable(0f) }
+
+    LaunchedEffect(tick) {
+        if (side != 0) {
+            rippleProgress.snapTo(0f)
+            rippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    LaunchedEffect(tick) {
+        if (side != 0) {
+            chevronPhase.snapTo(0f)
+            chevronPhase.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(240)),
+            modifier = Modifier
+                .align(if (side < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                .fillMaxHeight()
+                .fillMaxWidth(0.46f)
+        ) {
+            val isRewind = side < 0
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val centerX = if (isRewind) -size.width * 0.18f else size.width * 1.18f
+                    val centerY = size.height / 2f
+                    val maxRadius = maxOf(size.width * 1.18f, size.height * 0.52f)
+                    val waveAlpha = (1f - rippleProgress.value * 0.55f).coerceIn(0f, 1f)
+
+                    // Soft curved pill wash
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.12f * waveAlpha),
+                        radius = maxRadius * 0.96f,
+                        center = Offset(centerX, centerY)
+                    )
+                    // Expanding translucent ripple ring on each tap
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.26f * (1f - rippleProgress.value * 0.72f)),
+                                Color.White.copy(alpha = 0.04f)
+                            ),
+                            center = Offset(centerX, centerY),
+                            radius = (maxRadius * (0.28f + 0.72f * rippleProgress.value)).coerceAtLeast(1f)
+                        ),
+                        radius = maxRadius * (0.28f + 0.72f * rippleProgress.value),
+                        center = Offset(centerX, centerY)
+                    )
+                }
+
+                // Staggered animated triple chevrons + crisp seconds pill
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val phase = chevronPhase.value
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy((-8).dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (i in 0 until 3) {
+                            val order = if (isRewind) 2 - i else i
+                            val peak = 0.18f + order * 0.22f
+                            val dist = kotlin.math.abs(phase - peak)
+                            val alpha = (1f - dist * 2.4f).coerceIn(0.28f, 1f)
+                            Icon(
+                                imageVector = if (isRewind) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = alpha),
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.50f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = if (isRewind) "-$seconds seconds" else "+$seconds seconds",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }

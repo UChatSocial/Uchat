@@ -1603,6 +1603,12 @@ class UChatViewModel(
         }
     }
 
+    fun markPrivatePhotoOpened(conversationId: String, message: ChatMessage) {
+        viewModelScope.launch {
+            runCatching { chatRepo.markPrivatePhotoOpened(conversationId, message) }
+        }
+    }
+
     suspend fun readUriBytesForAttachment(uri: android.net.Uri): Pair<String, ByteArray?> =
         chatRepo.mediaStore.readUriBytesForAttachment(uri)
 

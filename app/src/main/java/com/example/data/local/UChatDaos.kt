@@ -190,6 +190,20 @@ interface MessageDao {
     @Query(
         """
         UPDATE messages
+        SET remoteMediaUrl = NULL,
+            localMediaPath = NULL,
+            mediaClearedLocally = 1,
+            serverPruned = 1,
+            mediaName = 'opened',
+            updatedAtMs = :updatedAtMs
+        WHERE ownerUid = :ownerUid AND id = :messageId
+        """
+    )
+    suspend fun markPrivatePhotoOpened(ownerUid: String, messageId: String, updatedAtMs: Long)
+
+    @Query(
+        """
+        UPDATE messages
         SET text = :newText,
             edited = 1,
             updatedAtMs = :updatedAtMs

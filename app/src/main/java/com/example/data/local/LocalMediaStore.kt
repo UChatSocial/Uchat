@@ -47,7 +47,7 @@ class LocalMediaStore(
         )
 
         fun categoryForMessageType(messageType: String): String = when (messageType.lowercase()) {
-            "image" -> CATEGORY_IMAGES
+            "image", "private_image" -> CATEGORY_IMAGES
             "video" -> CATEGORY_VIDEOS
             "audio" -> CATEGORY_AUDIO
             "voice" -> CATEGORY_VOICE
@@ -83,7 +83,7 @@ class LocalMediaStore(
         }
 
         fun isMediaMessageType(messageType: String): Boolean =
-            messageType in setOf("image", "video", "document", "audio", "voice")
+            messageType in setOf("image", "private_image", "video", "document", "audio", "voice")
     }
 
     private val mediaDao = database.localMediaDao()
