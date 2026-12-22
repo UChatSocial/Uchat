@@ -378,40 +378,115 @@ object VideoMediaHelper {
     }
 
     /**
-     * Extracts evenly spaced thumbnail frames across the FULL duration of [uri] for the trimmer timeline.
+     * Extracts evenly spaced thumbnail shots across the FULL duration of [uri] for the trimmer timeline.
+     * Supports progressive emission via [onFrameExtracted] and falls back across file descriptors and
+     * OPTION_CLOSEST so video shots reliably appear on Android Photo Picker / Scoped Storage URIs.
      */
     suspend fun extractFilmstripFrames(
         context: Context,
         uri: Uri,
         durationMs: Long,
-        frameCount: Int = 8,
-        targetHeightPx: Int = 120
+        frameCount: Int = 10,
+        targetHeightPx: Int = 120,
+        onFrameExtracted: ((index: Int, bitmap: Bitmap) -> Unit)? = null
     ): List<Bitmap> = withContext(Dispatchers.IO) {
         if (durationMs <= 0L || frameCount <= 0) return@withContext emptyList()
         val retriever = MediaMetadataRetriever()
         val result = mutableListOf<Bitmap>()
+        var pfd: android.os.ParcelFileDescriptor? = null
         try {
-            retriever.setDataSource(context, uri)
-            val safeCount = frameCount.coerceIn(4, 12)
+            val sourceReady = when {
+                uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank() -> {
+                    runCatching { retriever.setDataSource(uri.path) }.isSuccess
+                }
+                else -> {
+                    val directOk = runCatching { retriever.setDataSource(context, uri) }.isSuccess
+                    if (directOk) {
+                        true
+                    } else {
+                        pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                        val fd = pfd?.fileDescriptor
+                        if (fd != null) {
+                            runCatching { retriever.setDataSource(fd) }.isSuccess
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+            if (!sourceReady) return@withContext emptyList()
+
+            val safeCount = frameCount.coerceIn(4, 16)
+            val safeDurationMs = durationMs.coerceAtLeast(100L)
+            val maxTimeUs = ((safeDurationMs - 80L).coerceAtLeast(0L)) * 1000L
+            val targetWidthHint = (targetHeightPx * 1.35f).roundToInt().coerceIn(72, 240)
+
             for (i in 0 until safeCount) {
                 val frac = if (safeCount == 1) 0.0 else i.toDouble() / (safeCount - 1).toDouble()
-                val timeUs = ((durationMs * frac).toLong() * 1000L).coerceIn(0L, (durationMs - 100L).coerceAtLeast(0L) * 1000L)
-                val frame = runCatching {
+                val timeUs = (safeDurationMs * frac * 1000.0).toLong().coerceIn(0L, maxTimeUs)
+
+                val rawFrame: Bitmap? = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            timeUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            targetWidthHint,
+                            targetHeightPx
+                        )
+                    } else {
+                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                }.getOrNull() ?: runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            timeUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                            targetWidthHint,
+                            targetHeightPx
+                        )
+                    } else {
+                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    }
+                }.getOrNull() ?: runCatching {
+                    // Fallback to unscaled decode in case OEM codec rejects scaled extraction
                     retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }.getOrNull() ?: continue
+                }.getOrNull()
+
+                val frame = rawFrame ?: continue
                 val ratio = targetHeightPx.toFloat() / frame.height.coerceAtLeast(1).toFloat()
                 val scaledW = (frame.width * ratio).roundToInt().coerceIn(48, 220)
-                val scaled = if (frame.height != targetHeightPx) {
+                val scaled = if (frame.height > targetHeightPx + 12) {
                     Bitmap.createScaledBitmap(frame, scaledW, targetHeightPx, true).also {
                         if (it !== frame) frame.recycle()
                     }
                 } else frame
+
                 result.add(scaled)
+                if (onFrameExtracted != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        onFrameExtracted(i, scaled)
+                    }
+                }
+            }
+
+            // Guarantee timeline is never sparse when a short clip yields only 1 decodable frame
+            if (result.size == 1 && safeCount > 1) {
+                val base = result[0]
+                for (i in 1 until safeCount.coerceAtMost(6)) {
+                    val copy = base.copy(base.config ?: Bitmap.Config.ARGB_8888, false) ?: break
+                    result.add(copy)
+                    if (onFrameExtracted != null) {
+                        withContext(Dispatchers.Main.immediate) {
+                            onFrameExtracted(i, copy)
+                        }
+                    }
+                }
             }
         } catch (_: Exception) {
-            // Return whatever frames succeeded
+            // Return whatever shots succeeded
         } finally {
             runCatching { retriever.release() }
+            runCatching { pfd?.close() }
         }
         result
     }

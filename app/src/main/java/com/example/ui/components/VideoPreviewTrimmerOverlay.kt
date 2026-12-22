@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -175,38 +176,51 @@ private fun VideoPreviewTrimmerContent(
     var trimStartMs by remember(videoUri) { mutableLongStateOf(0L) }
     var trimEndMs by remember(videoUri) { mutableLongStateOf(0L) }
     var currentPosMs by remember(videoUri) { mutableLongStateOf(0L) }
-    var filmstripFrames by remember(videoUri) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    val filmstripFrames = remember(videoUri) { mutableStateListOf<Bitmap>() }
+    var isLoadingFilmstrip by remember(videoUri) { mutableStateOf(true) }
     var loadError by remember(videoUri) { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = true) { onDismiss() }
 
-    // Inspect full original video metadata & extract filmstrip thumbnails across complete duration
+    // Inspect full original video metadata
     LaunchedEffect(videoUri) {
         val meta = VideoMediaHelper.inspectVideo(context, videoUri)
-        if (meta == null || meta.durationMs <= 0L) {
-            loadError = "Could not read selected video."
-            return@LaunchedEffect
+        if (meta != null && meta.durationMs > 0L) {
+            totalDurationMs = meta.durationMs
+            sizeBytes = meta.sizeBytes
+            uprightWidth = meta.width
+            uprightHeight = meta.height
+            trimStartMs = 0L
+            trimEndMs = meta.durationMs.coerceAtMost(MAX_TRIM_DURATION_MS)
+            currentPosMs = 0L
         }
-        totalDurationMs = meta.durationMs
-        sizeBytes = meta.sizeBytes
-        uprightWidth = meta.width
-        uprightHeight = meta.height
-        trimStartMs = 0L
-        trimEndMs = meta.durationMs.coerceAtMost(MAX_TRIM_DURATION_MS)
-        currentPosMs = 0L
-        filmstripFrames = VideoMediaHelper.extractFilmstripFrames(
-            context = context,
-            uri = videoUri,
-            durationMs = meta.durationMs,
-            frameCount = 8,
-            targetHeightPx = 112
-        )
     }
 
-    // Recycle extracted bitmaps cleanly on exit
-    DisposableEffect(filmstripFrames) {
+    // Stream video shots progressively onto the timeline as soon as duration is known
+    LaunchedEffect(videoUri, totalDurationMs) {
+        if (totalDurationMs <= 0L || filmstripFrames.isNotEmpty()) return@LaunchedEffect
+        isLoadingFilmstrip = true
+        VideoMediaHelper.extractFilmstripFrames(
+            context = context,
+            uri = videoUri,
+            durationMs = totalDurationMs,
+            frameCount = 10,
+            targetHeightPx = 112,
+            onFrameExtracted = { _, bmp ->
+                if (!bmp.isRecycled) {
+                    filmstripFrames.add(bmp)
+                }
+            }
+        )
+        isLoadingFilmstrip = false
+    }
+
+    // Recycle extracted bitmaps cleanly only when leaving or switching videos
+    DisposableEffect(videoUri) {
         onDispose {
-            filmstripFrames.forEach { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
+            val snapshot = filmstripFrames.toList()
+            filmstripFrames.clear()
+            snapshot.forEach { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
         }
     }
 
@@ -488,6 +502,7 @@ private fun VideoPreviewTrimmerContent(
                         trimEndMs = trimEndMs,
                         currentPosMs = currentPosMs,
                         frames = filmstripFrames,
+                        isLoadingFrames = isLoadingFilmstrip,
                         onRangeChange = { newStart, newEnd, seekToMs ->
                             trimStartMs = newStart
                             trimEndMs = newEnd
@@ -632,6 +647,7 @@ private fun VideoTrimTimelineBar(
     trimEndMs: Long,
     currentPosMs: Long,
     frames: List<Bitmap>,
+    isLoadingFrames: Boolean,
     onRangeChange: (newStartMs: Long, newEndMs: Long, seekToMs: Long) -> Unit
 ) {
     val density = LocalDensity.current
@@ -639,11 +655,14 @@ private fun VideoTrimTimelineBar(
     val latestStart by rememberUpdatedState(trimStartMs)
     val latestEnd by rememberUpdatedState(trimEndMs)
     val latestOnChange by rememberUpdatedState(onRangeChange)
+    val midSec = ((safeTotal / 2L) + 500L) / 1000L
+    val totalSec = (safeTotal + 500L) / 1000L
 
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(60.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF141A1F))
             .testTag("video_trimmer_timeline")
@@ -660,25 +679,57 @@ private fun VideoTrimTimelineBar(
         val endPx = endFrac * totalWidthPx
         val windowWidthPx = (endPx - startPx).coerceAtLeast(handleWidthPx * 2.2f)
 
-        // Full original-duration filmstrip frames
+        // Full original-duration video shots filmstrip (fills left-to-right with thin dividers)
         Row(modifier = Modifier.fillMaxSize()) {
-            if (frames.isNotEmpty()) {
-                frames.forEach { bmp ->
+            val validFrames = frames.filter { !it.isRecycled }
+            if (validFrames.isNotEmpty()) {
+                validFrames.forEachIndexed { idx, bmp ->
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
+                        contentDescription = "Video shot ${idx + 1}",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                     )
+                    if (idx < validFrames.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .fillMaxHeight()
+                                .background(Color.Black.copy(alpha = 0.45f))
+                        )
+                    }
                 }
             } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF1E2830))
-                )
+                        .background(Color(0xFF1A232B)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        repeat(10) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFF232F39))
+                            )
+                        }
+                    }
+                    if (isLoadingFrames) {
+                        Text(
+                            text = "Loading video shots…",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
 
@@ -787,6 +838,35 @@ private fun VideoTrimTimelineBar(
                     .background(Color(0xFF0A1410))
             )
         }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "0:00",
+            color = Color.White.copy(alpha = 0.56f),
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp
+        )
+        if (totalSec >= 4L) {
+            Text(
+                text = VideoMediaHelper.formatVideoDuration(midSec),
+                color = Color.White.copy(alpha = 0.45f),
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp
+            )
+        }
+        Text(
+            text = VideoMediaHelper.formatVideoDuration(totalSec),
+            color = Color.White.copy(alpha = 0.56f),
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp
+        )
+    }
     }
 }
 

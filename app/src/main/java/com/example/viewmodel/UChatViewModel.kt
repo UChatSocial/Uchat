@@ -174,27 +174,6 @@ class UChatViewModel(
             }
         }
         viewModelScope.launch {
-            refreshSeasonalUi()
-            adminRepo?.tableChanges?.collect { table ->
-                if (table == "app_seasonal_ui" || table == "*") {
-                    refreshSeasonalUi()
-                }
-                if (table == "app_releases" || table == "*") {
-                    refreshPublicUpdateRollout()
-                    checkForAppUpdate(silent = true)
-                }
-            }
-        }
-        viewModelScope.launch {
-            myProfileState.collect { state ->
-                val profile = (state as? UiState.Success)?.data ?: return@collect
-                val earlyAccess = profile.isAdminAccount() || profile.isAffiliate
-                if (lastCheckedEarlyAccessRole == false && earlyAccess) {
-                    checkForAppUpdate(silent = true)
-                }
-            }
-        }
-        viewModelScope.launch {
             AppUpdateInstallReceiver.events.collect { event ->
                 val release = pendingInstallRelease
                 val apkPath = pendingInstallApkPath
@@ -327,6 +306,30 @@ class UChatViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = initialProfile
         )
+
+    init {
+        viewModelScope.launch {
+            refreshSeasonalUi()
+            adminRepo?.tableChanges?.collect { table ->
+                if (table == "app_seasonal_ui" || table == "*") {
+                    refreshSeasonalUi()
+                }
+                if (table == "app_releases" || table == "*") {
+                    refreshPublicUpdateRollout()
+                    checkForAppUpdate(silent = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            myProfileState.collect { state ->
+                val profile = (state as? UiState.Success)?.data ?: return@collect
+                val earlyAccess = profile.isAdminAccount() || profile.isAffiliate
+                if (lastCheckedEarlyAccessRole == false && earlyAccess) {
+                    checkForAppUpdate(silent = true)
+                }
+            }
+        }
+    }
 
     fun retryProfileSync() {
         _profileRetryTick.value += 1
