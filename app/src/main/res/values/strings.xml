@@ -35,4 +35,8 @@
     <string name="chat_backup_now">Back Up Now</string>
     <string name="chat_backup_restore">Restore from Google Drive</string>
     <string name="chat_backup_frequency_title">Back up to Google Drive</string>
+    <string name="restore_login_title">Restore your chats</string>
+    <string name="restore_login_cta">Restore everything from Google Drive</string>
+    <string name="restore_login_cancel">Cancel</string>
+    <string name="chat_backup_e2ee_title">End-to-end encrypted backup</string>
 </resources>

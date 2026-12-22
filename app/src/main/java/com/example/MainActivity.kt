@@ -170,6 +170,7 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsTabScreen
 import com.example.ui.screens.ProfileQrCodeScreen
 import com.example.ui.screens.ProfileSetupScreen
+import com.example.ui.screens.RestoreFromDriveScreen
 import com.example.ui.screens.SettingsTabScreen
 import com.example.ui.screens.ShareTargetPickerScreen
 import com.example.ui.theme.AppIconManager
@@ -370,6 +371,7 @@ fun UChatAppRoot(
     val rootScope = rememberCoroutineScope()
     var sawLoggedOutState by remember { mutableStateOf(false) }
     var showWelcomeOverlay by remember { mutableStateOf(false) }
+    var showPostLoginRestoreOverlay by remember { mutableStateOf(false) }
     var welcomeIsNewAccount by remember { mutableStateOf(false) }
     var newlyCreatedUserId by remember { mutableStateOf<String?>(null) }
     var freshlySignedInUserId by remember { mutableStateOf<String?>(null) }
@@ -396,10 +398,13 @@ fun UChatAppRoot(
             if (session == null) {
                 sawLoggedOutState = true
                 showWelcomeOverlay = false
+                showPostLoginRestoreOverlay = false
                 showAddAccountOverlay = false
             } else if (sawLoggedOutState) {
                 sawLoggedOutState = false
-                showWelcomeOverlay = true
+                if (!showPostLoginRestoreOverlay && !showWelcomeOverlay) {
+                    showWelcomeOverlay = true
+                }
             }
         }
     }
@@ -438,11 +443,18 @@ fun UChatAppRoot(
                 AuthScreen(
                     authManager = authManager,
                     onAuthSuccess = { isNew ->
+                        sawLoggedOutState = false
                         welcomeIsNewAccount = isNew
                         val uid = authManager.currentUserId()
                         newlyCreatedUserId = if (isNew) uid else null
                         freshlySignedInUserId = if (!isNew) uid else null
-                        showWelcomeOverlay = true
+                        if (isNew) {
+                            showPostLoginRestoreOverlay = false
+                            showWelcomeOverlay = true
+                        } else {
+                            showWelcomeOverlay = false
+                            showPostLoginRestoreOverlay = true
+                        }
                     },
                     onAuthModeChanged = { isSignUp ->
                         welcomeIsNewAccount = isSignUp
@@ -450,6 +462,23 @@ fun UChatAppRoot(
                 )
             }
         }
+        } else if (showPostLoginRestoreOverlay) {
+            val postLoginBackupProgress by com.example.data.backup.ChatBackupCoordinator.opProgress.collectAsStateWithLifecycle()
+            UChatTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    RestoreFromDriveScreen(
+                        userId = activeSession.userId,
+                        displayName = activeSession.displayName,
+                        onDone = { showPostLoginRestoreOverlay = false },
+                        onCancel = { showPostLoginRestoreOverlay = false }
+                    )
+                    StatusBarUpdateLoadingBar(
+                        updateState = AppUpdateState.Idle,
+                        backupProgress = postLoginBackupProgress,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
         } else {
         Box(modifier = Modifier.fillMaxSize()) {
             key(activeSession.userId) {
@@ -528,12 +557,19 @@ fun UChatAppRoot(
                         AuthScreen(
                             authManager = authManager,
                             onAuthSuccess = { isNew ->
+                                sawLoggedOutState = false
                                 showAddAccountOverlay = false
                                 welcomeIsNewAccount = isNew
                                 val uid = authManager.currentUserId()
                                 newlyCreatedUserId = if (isNew) uid else null
                                 freshlySignedInUserId = if (!isNew) uid else null
-                                showWelcomeOverlay = true
+                                if (isNew) {
+                                    showPostLoginRestoreOverlay = false
+                                    showWelcomeOverlay = true
+                                } else {
+                                    showWelcomeOverlay = false
+                                    showPostLoginRestoreOverlay = true
+                                }
                             },
                             onAuthModeChanged = { isSignUp ->
                                 welcomeIsNewAccount = isSignUp
@@ -675,6 +711,7 @@ private fun AuthenticatedUChatApp(
     val callsState by viewModel.callsState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val backupProgress by com.example.data.backup.ChatBackupCoordinator.opProgress.collectAsStateWithLifecycle()
     val pendingNotificationIntent by pendingIntentFlow.collectAsStateWithLifecycle()
     val pendingSharePayload by pendingShareFlow.collectAsStateWithLifecycle()
     val pendingProfileUsername by pendingProfileUsernameFlow.collectAsStateWithLifecycle()
@@ -1750,9 +1787,10 @@ private fun AuthenticatedUChatApp(
             }
         }
 
-        // Thin Green -> Blue -> Violet status-bar top loading line while app update is in progress
+        // Thin glowing status-bar top progress line while app update or Google Drive backup/restore is active
         StatusBarUpdateLoadingBar(
             updateState = updateState,
+            backupProgress = backupProgress,
             modifier = Modifier.align(Alignment.TopCenter)
         )
 

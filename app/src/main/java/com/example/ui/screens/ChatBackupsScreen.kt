@@ -28,23 +28,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,17 +70,24 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.backup.BackupEncryptionMode
 import com.example.data.backup.BackupFrequency
+import com.example.data.backup.BackupRestoreResult
+import com.example.data.backup.ChatBackupConfig
 import com.example.data.backup.ChatBackupCoordinator
 import com.example.data.backup.ChatBackupPreferences
 import com.example.data.backup.ChatBackupScheduler
 import com.example.data.backup.DriveAuthOutcome
+import com.example.data.backup.DriveBackupFileInfo
 import com.example.data.backup.GoogleAccountProfile
 import com.example.data.backup.GoogleDriveBackupClient
+import com.example.data.backup.UChatBackupArchive
 import com.example.media.MediaUtils
 import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
@@ -79,6 +95,7 @@ import com.example.ui.components.GlassDivider
 import com.example.ui.components.GlassSubpageTopBar
 import com.example.viewmodel.UChatViewModel
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -87,6 +104,19 @@ private enum class PendingDriveAction {
     BACKUP_NOW,
     RESTORE_NOW
 }
+
+private enum class E2eeDialogStep {
+    MANAGE,
+    CREATE_PASSWORD,
+    CREATE_KEY64
+}
+
+private data class PendingKeyPromptState(
+    val cachedFile: File,
+    val remoteInfo: DriveBackupFileInfo?,
+    val wrongKeyAttempt: Boolean = false,
+    val errorMessage: String? = null
+)
 
 @Composable
 fun ChatBackupsSubpage(
@@ -107,8 +137,46 @@ fun ChatBackupsSubpage(
     var showFrequencyDialog by remember { mutableStateOf(false) }
     var showAccountMenuDialog by remember { mutableStateOf(false) }
     var showRestoreConfirmDialog by remember { mutableStateOf(false) }
+    var e2eeDialogStep by remember { mutableStateOf<E2eeDialogStep?>(null) }
+    var restoreKeyPrompt by remember { mutableStateOf<PendingKeyPromptState?>(null) }
     var pendingAction by remember { mutableStateOf<PendingDriveAction?>(null) }
     var pendingProfile by remember { mutableStateOf<GoogleAccountProfile?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            restoreKeyPrompt?.let { ChatBackupCoordinator.discardCachedRestoreFile(it.cachedFile) }
+        }
+    }
+
+    fun handleRestoreResult(outcome: BackupRestoreResult) {
+        when (outcome) {
+            is BackupRestoreResult.Success -> {
+                restoreKeyPrompt = null
+                viewModel.refreshStorageSummary()
+                val summary = outcome.summary
+                val mediaNote = if (summary.mediaCount > 0) " • ${summary.mediaCount} media" else ""
+                viewModel.showStatus(
+                    "Restored ${summary.messageCount} messages across ${summary.conversationCount} chats$mediaNote"
+                )
+            }
+            is BackupRestoreResult.NeedsEncryptionKey -> {
+                restoreKeyPrompt = PendingKeyPromptState(
+                    cachedFile = outcome.downloadedFile,
+                    remoteInfo = outcome.remoteInfo,
+                    wrongKeyAttempt = outcome.wrongKeyAttempt,
+                    errorMessage = outcome.errorMessage
+                )
+            }
+            is BackupRestoreResult.NoBackupFound -> {
+                restoreKeyPrompt = null
+                viewModel.showStatus("No UChat backup found in this Google Drive account.")
+            }
+            is BackupRestoreResult.Failed -> {
+                restoreKeyPrompt = null
+                viewModel.showStatus(outcome.message)
+            }
+        }
+    }
 
     fun executeWithToken(
         action: PendingDriveAction,
@@ -145,23 +213,22 @@ fun ChatBackupsSubpage(
                 PendingDriveAction.BACKUP_NOW -> {
                     ChatBackupCoordinator.performBackup(context, userId, token)
                         .onSuccess { info ->
-                            viewModel.showStatus("Chat backup saved (${MediaUtils.formatBytes(info.sizeBytes)})")
+                            val lockLabel = if (info.isE2eeEncrypted) " (End-to-end encrypted)" else ""
+                            viewModel.showStatus(
+                                "Chat backup saved (${MediaUtils.formatBytes(info.sizeBytes)})$lockLabel"
+                            )
                         }
                         .onFailure { err ->
                             viewModel.showStatus(err.message ?: "Backup failed")
                         }
                 }
                 PendingDriveAction.RESTORE_NOW -> {
-                    ChatBackupCoordinator.performRestore(context, userId, token)
-                        .onSuccess { restored ->
-                            viewModel.refreshStorageSummary()
-                            viewModel.showStatus(
-                                "Restored ${restored.messageCount} messages across ${restored.conversationCount} chats"
-                            )
-                        }
-                        .onFailure { err ->
-                            viewModel.showStatus(err.message ?: "Restore failed")
-                        }
+                    val outcome = ChatBackupCoordinator.performRestoreSmart(
+                        context = context,
+                        userId = userId,
+                        accessToken = token
+                    )
+                    handleRestoreResult(outcome)
                 }
             }
         }
@@ -306,6 +373,9 @@ fun ChatBackupsSubpage(
                                 if (config.lastBackupMessageCount > 0) {
                                     add("${config.lastBackupMessageCount} messages")
                                 }
+                                if (config.remoteIsE2ee || config.e2eeEnabled) {
+                                    add("E2EE")
+                                }
                             }
                             Text(
                                 text = detailParts.joinToString(" • "),
@@ -449,11 +519,83 @@ fun ChatBackupsSubpage(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Encrypted and stored privately in your own Google Drive App Data folder (free 15 GB user quota).",
+                                text = if (config.e2eeEnabled) {
+                                    "End-to-end encrypted with your ${config.e2eeMode.label.lowercase()} — stored privately in your Google Drive App Data folder."
+                                } else {
+                                    "Encrypted and stored privately in your own Google Drive App Data folder (free 15 GB user quota)."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+
+            // WhatsApp-style End-to-End Encrypted Backup Card
+            item {
+                GlassCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { e2eeDialogStep = E2eeDialogStep.MANAGE }
+                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                            .testTag("chat_backup_e2ee_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (config.e2eeEnabled) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EnhancedEncryption,
+                                contentDescription = null,
+                                tint = if (config.e2eeEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.chat_backup_e2ee_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (config.e2eeEnabled) {
+                                    "On • Protected by ${config.e2eeMode.label}"
+                                } else {
+                                    "Off • Add a password or 64-digit key"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (config.e2eeEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (config.e2eeEnabled) FontWeight.Medium else FontWeight.Normal
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -574,6 +716,385 @@ fun ChatBackupsSubpage(
             title = stringResource(R.string.chat_backups_title),
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+
+    // End-to-End Encrypted Backup Setup / Manage Dialogs (WhatsApp-style)
+    when (e2eeDialogStep) {
+        E2eeDialogStep.MANAGE -> {
+            AlertDialog(
+                onDismissRequest = { e2eeDialogStep = null },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.EnhancedEncryption,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = { Text(stringResource(R.string.chat_backup_e2ee_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (config.e2eeEnabled) {
+                                "Your Google Drive backup is encrypted with your ${config.e2eeMode.label.lowercase()}. Neither UChat nor Google can read it."
+                            } else {
+                                "Add an extra layer of security to your Google Drive backup using a password or a 64-digit encryption key. Only you can decrypt and restore it."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { e2eeDialogStep = E2eeDialogStep.CREATE_PASSWORD },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("chat_backup_e2ee_password_option")
+                        ) {
+                            Text(
+                                text = if (config.e2eeEnabled) "Change password" else "Create password",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { e2eeDialogStep = E2eeDialogStep.CREATE_KEY64 },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("chat_backup_e2ee_key64_option")
+                        ) {
+                            Text(
+                                text = if (config.e2eeEnabled) "Generate new 64-digit key" else "Use 64-digit encryption key",
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (config.e2eeEnabled) {
+                            TextButton(
+                                onClick = {
+                                    ChatBackupPreferences.clearE2eeSettings(context, userId)
+                                    e2eeDialogStep = null
+                                    viewModel.showStatus("End-to-end encrypted backup turned off")
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("chat_backup_e2ee_turn_off")
+                            ) {
+                                Text("Turn off", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { e2eeDialogStep = null }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        E2eeDialogStep.CREATE_PASSWORD -> {
+            var pass by remember { mutableStateOf("") }
+            var confirmPass by remember { mutableStateOf("") }
+            var showPass by remember { mutableStateOf(false) }
+            val errMsg = when {
+                pass.isNotEmpty() && pass.length < 6 -> "Use at least 6 characters."
+                confirmPass.isNotEmpty() && pass != confirmPass -> "Passwords do not match."
+                else -> null
+            }
+            val canSave = pass.length >= 6 && pass == confirmPass
+
+            AlertDialog(
+                onDismissRequest = { e2eeDialogStep = null },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                title = { Text("Create backup password") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "If you forget this password and lose your phone, UChat cannot recover your encrypted backup.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = pass,
+                            onValueChange = { pass = it },
+                            label = { Text("Password (min 6 characters)") },
+                            singleLine = true,
+                            visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPass = !showPass }) {
+                                    Icon(
+                                        imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPass) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_backup_e2ee_pass_input")
+                        )
+                        OutlinedTextField(
+                            value = confirmPass,
+                            onValueChange = { confirmPass = it },
+                            label = { Text("Confirm password") },
+                            singleLine = true,
+                            visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                            isError = errMsg != null,
+                            supportingText = errMsg?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_backup_e2ee_pass_confirm")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = canSave,
+                        onClick = {
+                            val ok = ChatBackupPreferences.saveE2eeSettings(
+                                context = context,
+                                userId = userId,
+                                mode = BackupEncryptionMode.PASSWORD,
+                                secret = pass
+                            )
+                            e2eeDialogStep = null
+                            if (ok) {
+                                viewModel.showStatus("End-to-end encrypted backup enabled. Tap Back Up Now to update Drive.")
+                                if (!config.googleEmail.isNullOrBlank()) {
+                                    startDriveAction(PendingDriveAction.BACKUP_NOW)
+                                }
+                            } else {
+                                viewModel.showStatus("Unable to store encrypted backup key securely on this device.")
+                            }
+                        },
+                        modifier = Modifier.testTag("chat_backup_e2ee_pass_save")
+                    ) {
+                        Text("Turn On")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { e2eeDialogStep = E2eeDialogStep.MANAGE }) {
+                        Text("Back")
+                    }
+                }
+            )
+        }
+
+        E2eeDialogStep.CREATE_KEY64 -> {
+            var recoveryKey by remember { mutableStateOf(UChatBackupArchive.generate64DigitRecoveryKey()) }
+            var savedAck by remember { mutableStateOf(false) }
+
+            AlertDialog(
+                onDismissRequest = { e2eeDialogStep = null },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                title = { Text("Your 64-digit encryption key") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Save this key somewhere safe. You'll need it to decrypt your backup on a new phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        ) {
+                            Text(
+                                text = recoveryKey,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(recoveryKey))
+                                    viewModel.showStatus("64-digit encryption key copied")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    recoveryKey = UChatBackupArchive.generate64DigitRecoveryKey()
+                                    savedAck = false
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("New")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { savedAck = !savedAck },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = savedAck,
+                                onCheckedChange = { savedAck = it }
+                            )
+                            Text(
+                                text = "I have saved my 64-digit key safely",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = savedAck,
+                        onClick = {
+                            val ok = ChatBackupPreferences.saveE2eeSettings(
+                                context = context,
+                                userId = userId,
+                                mode = BackupEncryptionMode.KEY_64,
+                                secret = recoveryKey
+                            )
+                            e2eeDialogStep = null
+                            if (ok) {
+                                viewModel.showStatus("End-to-end encrypted backup enabled with 64-digit key.")
+                                if (!config.googleEmail.isNullOrBlank()) {
+                                    startDriveAction(PendingDriveAction.BACKUP_NOW)
+                                }
+                            } else {
+                                viewModel.showStatus("Unable to store encrypted backup key securely on this device.")
+                            }
+                        },
+                        modifier = Modifier.testTag("chat_backup_e2ee_key64_save")
+                    ) {
+                        Text("Turn On")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { e2eeDialogStep = E2eeDialogStep.MANAGE }) {
+                        Text("Back")
+                    }
+                }
+            )
+        }
+
+        null -> Unit
+    }
+
+    // Restore Decryption Key Prompt Dialog (zero re-download on wrong key retry)
+    restoreKeyPrompt?.let { promptState ->
+        var enteredKey by remember(promptState.cachedFile) { mutableStateOf("") }
+        var keyVisible by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = {
+                ChatBackupCoordinator.discardCachedRestoreFile(promptState.cachedFile)
+                restoreKeyPrompt = null
+            },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Enter backup password or key") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This Google Drive backup is end-to-end encrypted. Enter your backup password or 64-digit encryption key to decrypt and restore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = enteredKey,
+                        onValueChange = { enteredKey = it },
+                        label = { Text("Password or 64-digit key") },
+                        singleLine = false,
+                        maxLines = 3,
+                        visualTransformation = if (keyVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { keyVisible = !keyVisible }) {
+                                Icon(
+                                    imageVector = if (keyVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (keyVisible) "Hide key" else "Show key"
+                                )
+                            }
+                        },
+                        isError = promptState.wrongKeyAttempt,
+                        supportingText = promptState.errorMessage?.let { msg ->
+                            { Text(msg, color = MaterialTheme.colorScheme.error) }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_backup_restore_key_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = enteredKey.isNotBlank() && !opProgress.active,
+                    onClick = {
+                        val file = promptState.cachedFile
+                        val remote = promptState.remoteInfo
+                        scope.launch {
+                            val outcome = ChatBackupCoordinator.performRestoreSmart(
+                                context = context,
+                                userId = userId,
+                                encryptionSecret = enteredKey,
+                                cachedDownloadFile = file,
+                                cachedRemoteInfo = remote
+                            )
+                            handleRestoreResult(outcome)
+                        }
+                    },
+                    modifier = Modifier.testTag("chat_backup_restore_decrypt_button")
+                ) {
+                    Text("Decrypt & Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        ChatBackupCoordinator.discardCachedRestoreFile(promptState.cachedFile)
+                        restoreKeyPrompt = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -705,7 +1226,7 @@ fun ChatBackupsSubpage(
             title = { Text(stringResource(R.string.chat_backup_restore)) },
             text = {
                 Text(
-                    text = "UChat will check your Google Drive App Data folder for your encrypted backup and restore your chats and media onto this device.",
+                    text = "UChat will check your Google Drive App Data folder for your encrypted backup and restore your chats, preferences, and media onto this device.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -728,7 +1249,7 @@ fun ChatBackupsSubpage(
     }
 }
 
-private fun formatLastBackupSummary(config: com.example.data.backup.ChatBackupConfig): String {
+private fun formatLastBackupSummary(config: ChatBackupConfig): String {
     val ts = config.lastBackupAtMs.takeIf { it > 0L } ?: config.remoteBackupAtMs
     if (ts <= 0L) {
         return if (config.googleEmail.isNullOrBlank()) {

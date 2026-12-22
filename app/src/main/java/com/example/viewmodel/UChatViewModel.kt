@@ -47,6 +47,7 @@ import com.example.media.AttachmentPolicy
 import com.example.media.IncomingShareHelper
 import com.example.media.IncomingSharePayload
 import com.example.media.MediaUtils
+import com.example.media.NotificationHelper
 import com.example.media.RealtimeIceBundle
 import android.net.Uri
 import android.util.Base64
@@ -121,6 +122,9 @@ class UChatViewModel(
 
     private val _configuredUpdateRepo = MutableStateFlow(updateChecker?.getConfiguredRepo().orEmpty())
     val configuredUpdateRepo: StateFlow<String> = _configuredUpdateRepo.asStateFlow()
+
+    @Volatile
+    private var lastNotifiedUpdateBuild: Int = -1
 
     private val _adminDashboardStats = MutableStateFlow<UiState<AdminDashboardStats>>(UiState.Loading)
     val adminDashboardStats: StateFlow<UiState<AdminDashboardStats>> = _adminDashboardStats.asStateFlow()
@@ -672,6 +676,15 @@ class UChatViewModel(
             _updateState.value = result
             when (result) {
                 is AppUpdateState.UpdateAvailable -> {
+                    val versionLabel = "Build #${result.release.latestBuildNumber}"
+                    if (lastNotifiedUpdateBuild != result.release.latestBuildNumber) {
+                        lastNotifiedUpdateBuild = result.release.latestBuildNumber
+                        NotificationHelper.showUpdateAvailable(
+                            context = checker.context,
+                            versionLabel = versionLabel,
+                            releaseNotes = result.release.notes
+                        )
+                    }
                     if (result.release.apkDownloadUrl != null) {
                         // Automatically download in the background (no browser!) and update in-place
                         downloadAndInstallUpdate(
@@ -680,7 +693,7 @@ class UChatViewModel(
                             silent = silent
                         )
                     } else if (!silent) {
-                        showStatus("Update available: Build #${result.release.latestBuildNumber}")
+                        showStatus("Update available: $versionLabel")
                     }
                 }
                 is AppUpdateState.UpToDate -> {
@@ -713,6 +726,16 @@ class UChatViewModel(
                 totalBytes = release.apkSizeBytes ?: 0L
             )
 
+            val versionLabel = "Build #${release.latestBuildNumber}"
+            var lastNotifMs = 0L
+            NotificationHelper.showUpdateDownloadProgress(
+                context = checker.context,
+                versionLabel = versionLabel,
+                progress = 0.01f,
+                downloadedText = MediaUtils.formatBytes(0L),
+                totalText = if ((release.apkSizeBytes ?: 0L) > 0L) MediaUtils.formatBytes(release.apkSizeBytes ?: 0L) else ""
+            )
+
             // Run the real APK download at full speed in parallel while pacing visible progress smoothly over ~90s (1–2 min)
             val downloadDeferred = async(Dispatchers.IO) {
                 checker.downloadReleaseApk(release) { progress, downloaded, total ->
@@ -730,14 +753,19 @@ class UChatViewModel(
                 val latestRealDownloaded = realDownloadedRef.get()
                 val latestRealTotal = realTotalRef.get()
 
+                val stepProgress: Float
+                val stepDownloaded: Long
+                val stepTotal: Long
+
                 if (downloadDone) {
                     val result = downloadDeferred.await()
                     if (result.isFailure) {
                         val err = result.exceptionOrNull()
+                        val msg = err?.message ?: "Unable to download update."
+                        NotificationHelper.showUpdateFailed(checker.context, msg)
                         if (silent) {
                             _updateState.value = AppUpdateState.UpdateAvailable(release)
                         } else {
-                            val msg = err?.message ?: "Unable to download update."
                             _updateState.value = AppUpdateState.Error(msg, release = release)
                             showStatus(msg)
                         }
@@ -751,28 +779,48 @@ class UChatViewModel(
                             downloadedBytes = finalTotal,
                             totalBytes = finalTotal
                         )
+                        NotificationHelper.showUpdateDownloadProgress(
+                            context = checker.context,
+                            versionLabel = versionLabel,
+                            progress = 1f,
+                            downloadedText = MediaUtils.formatBytes(finalTotal),
+                            totalText = MediaUtils.formatBytes(finalTotal)
+                        )
                         break
                     }
-                    val pacedProgress = timeFraction.coerceIn(0.02f, 0.99f)
-                    val total = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    stepProgress = timeFraction.coerceIn(0.02f, 0.99f)
+                    stepTotal = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    stepDownloaded = (stepTotal * stepProgress).toLong()
                     _updateState.value = AppUpdateState.Downloading(
                         release = release,
-                        progress = pacedProgress,
-                        downloadedBytes = (total * pacedProgress).toLong(),
-                        totalBytes = total
+                        progress = stepProgress,
+                        downloadedBytes = stepDownloaded,
+                        totalBytes = stepTotal
                     )
                 } else {
-                    val visibleProgress = if (latestRealProgress > 0f) {
+                    stepProgress = if (latestRealProgress > 0f) {
                         minOf(latestRealProgress, timeFraction).coerceIn(0.01f, 0.98f)
                     } else {
                         (timeFraction * 0.25f).coerceIn(0.01f, 0.25f)
                     }
-                    val total = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    stepTotal = latestRealTotal.coerceAtLeast(latestRealDownloaded)
+                    stepDownloaded = (stepTotal * stepProgress).toLong()
                     _updateState.value = AppUpdateState.Downloading(
                         release = release,
-                        progress = visibleProgress,
-                        downloadedBytes = (total * visibleProgress).toLong(),
-                        totalBytes = total
+                        progress = stepProgress,
+                        downloadedBytes = stepDownloaded,
+                        totalBytes = stepTotal
+                    )
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastNotifMs >= 450L) {
+                    lastNotifMs = now
+                    NotificationHelper.showUpdateDownloadProgress(
+                        context = checker.context,
+                        versionLabel = versionLabel,
+                        progress = stepProgress,
+                        downloadedText = MediaUtils.formatBytes(stepDownloaded),
+                        totalText = if (stepTotal > 0L) MediaUtils.formatBytes(stepTotal) else ""
                     )
                 }
                 delay(250L)
@@ -780,10 +828,11 @@ class UChatViewModel(
 
             val downloadResult = downloadDeferred.await()
             downloadResult.onFailure { err ->
+                val msg = err.message ?: "Unable to download update."
+                NotificationHelper.showUpdateFailed(checker.context, msg)
                 if (silent) {
                     _updateState.value = AppUpdateState.UpdateAvailable(release)
                 } else {
-                    val msg = err.message ?: "Unable to download update."
                     _updateState.value = AppUpdateState.Error(msg, release = release)
                     showStatus(msg)
                 }
@@ -792,6 +841,7 @@ class UChatViewModel(
                 when (val check = checker.verifyApkCompatibility(apkFile)) {
                     is ApkVerificationResult.Invalid -> {
                         apkFile.delete()
+                        NotificationHelper.showUpdateFailed(checker.context, check.message)
                         _updateState.value = AppUpdateState.Error(check.message, release = release)
                         if (!silent) showStatus(check.message)
                         return@launch
@@ -799,6 +849,7 @@ class UChatViewModel(
                     is ApkVerificationResult.SignatureMismatch -> {
                         pendingInstallRelease = release
                         pendingInstallApkPath = apkFile.absolutePath
+                        NotificationHelper.showUpdateFailed(checker.context, check.message)
                         _updateState.value = AppUpdateState.Error(
                             message = check.message,
                             release = release,
@@ -810,6 +861,7 @@ class UChatViewModel(
                     is ApkVerificationResult.Compatible -> {
                         pendingInstallRelease = release
                         pendingInstallApkPath = apkFile.absolutePath
+                        NotificationHelper.showUpdateReadyToInstall(checker.context, versionLabel)
                         if (!checker.canRequestPackageInstalls()) {
                             _updateState.value = AppUpdateState.NeedsInstallPermission(release, apkFile.absolutePath)
                             if (!silent) {
@@ -901,6 +953,7 @@ class UChatViewModel(
         )
         checker.installApkInPlace(apkFile)
             .onSuccess { mode ->
+                NotificationHelper.cancelUpdateProgress(checker.context)
                 if (mode == InstallLaunchMode.SYSTEM_INSTALLER) {
                     launchedViaSystemInstaller = true
                     _updateState.value = AppUpdateState.Installing(
@@ -911,6 +964,7 @@ class UChatViewModel(
             }
             .onFailure { err ->
                 val msg = err.message ?: "Failed to start update installer."
+                NotificationHelper.showUpdateFailed(checker.context, msg)
                 _updateState.value = AppUpdateState.Error(msg, release = release)
                 showStatus(msg)
             }

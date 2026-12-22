@@ -1545,7 +1545,10 @@
     if (!document.hidden && msg.conversation_id === activeConversationId) return;
     const senderProfile = profilesById.get(msg.sender_id);
     const title = conv ? convTitle(conv) : (senderProfile?.display_name || msg.sender_name || "UChat");
-    const body = msg.text || (msg.message_type && msg.message_type !== "text" ? `[${msg.message_type}]` : "New message");
+    const isPvNotif = msg.message_type === "private_image" || msg.media_name === "private_view" || msg.media_name === "opened";
+    const body = isPvNotif
+      ? (msg.media_name === "opened" ? "Opened" : "Open private view in UChat app")
+      : (msg.text || (msg.message_type && msg.message_type !== "text" ? `[${msg.message_type}]` : "New message"));
     try {
       const notif = new Notification(title, {
         body: body.slice(0, 140),
@@ -1722,8 +1725,13 @@
 
       const pEl = document.createElement("div");
       pEl.className = `conv-preview${unread > 0 ? " unread" : ""}`;
-      pEl.textContent = conv.last_message_text ||
-        (isServiceProfile(peerUid, peerProfile, conv) ? "Official UChat notification" : "No messages yet");
+      if (conv.last_message_type === "private_image") {
+        const openedPrev = typeof conv.last_message_text === "string" && /opened/i.test(conv.last_message_text);
+        pEl.textContent = openedPrev ? "Opened" : "Private View photo — open in UChat app";
+      } else {
+        pEl.textContent = conv.last_message_text ||
+          (isServiceProfile(peerUid, peerProfile, conv) ? "Official UChat notification" : "No messages yet");
+      }
       bottomRow.appendChild(pEl);
 
       if (unread > 0) {
@@ -1767,16 +1775,24 @@
         bubble.appendChild(sender);
       }
 
-      if (msg.message_type === "private_image") {
-        const isOpened = !msg.media_url || msg.media_name === "opened";
+      const isPrivateViewMsg =
+        msg.message_type === "private_image" ||
+        msg.media_name === "private_view" ||
+        msg.media_name === "opened" ||
+        (typeof msg.text === "string" && /^\[private_image\]$/i.test(msg.text.trim()));
+
+      if (isPrivateViewMsg) {
+        const isOpened =
+          msg.media_name === "opened" ||
+          (!msg.media_url && msg.media_name !== "private_view");
         const pvBox = document.createElement("div");
         pvBox.style.display = "flex";
         pvBox.style.alignItems = "center";
         pvBox.style.gap = "10px";
-        pvBox.style.padding = "8px 10px";
+        pvBox.style.padding = "8px 12px";
         pvBox.style.borderRadius = "10px";
         pvBox.style.background = isOpened ? "rgba(255,255,255,0.05)" : "rgba(37,211,102,0.14)";
-        pvBox.style.border = isOpened ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(37,211,102,0.38)";
+        pvBox.style.border = isOpened ? "1px solid rgba(255,255,255,0.14)" : "1px solid rgba(37,211,102,0.42)";
 
         const badge = document.createElement("span");
         badge.style.display = "inline-flex";
@@ -1789,9 +1805,9 @@
         badge.style.fontSize = "13px";
         badge.style.flexShrink = "0";
         if (isOpened) {
-          badge.style.border = "2px dashed rgba(255,255,255,0.38)";
-          badge.style.color = "rgba(255,255,255,0.45)";
-          badge.textContent = "P";
+          badge.style.border = "2px dashed rgba(255,255,255,0.42)";
+          badge.style.color = "rgba(255,255,255,0.5)";
+          badge.textContent = "";
         } else {
           badge.style.background = "#25D366";
           badge.style.color = "#0B141A";
@@ -1802,14 +1818,18 @@
         const pvTitle = document.createElement("div");
         pvTitle.style.fontWeight = "600";
         pvTitle.style.fontSize = "14px";
-        pvTitle.textContent = isOpened ? "Opened" : "Private View Photo";
+        pvTitle.textContent = isOpened ? "Opened" : "Open private view in UChat app";
+        if (isOpened) {
+          pvTitle.style.fontStyle = "italic";
+          pvTitle.style.opacity = "0.78";
+        }
         pvCopy.appendChild(pvTitle);
 
         if (!isOpened) {
           const pvSub = document.createElement("div");
           pvSub.style.fontSize = "12px";
           pvSub.style.opacity = "0.82";
-          pvSub.textContent = "Kindly open it on the UChat app to view. Disabled on web to prevent screenshots.";
+          pvSub.textContent = "Disabled on web to prevent screenshots.";
           pvCopy.appendChild(pvSub);
         }
 
@@ -1824,7 +1844,7 @@
         bubble.appendChild(img);
       }
 
-      if (msg.message_type !== "private_image" || (msg.text && msg.text.trim())) {
+      if (!isPrivateViewMsg) {
         const bodyText = document.createElement("div");
         bodyText.style.whiteSpace = "pre-wrap";
         bodyText.textContent = msg.text || (msg.message_type !== "text" ? `[${msg.message_type}]` : "");

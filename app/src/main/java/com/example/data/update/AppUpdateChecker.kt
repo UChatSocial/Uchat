@@ -118,6 +118,9 @@ class AppUpdateChecker(
     private val updatesDir: File
         get() = File(appContext.cacheDir, "updates").apply { mkdirs() }
 
+    val context: Context
+        get() = appContext
+
     val currentBuildNumber: Int
         get() = BuildConfig.APP_BUILD_NUMBER.coerceAtLeast(1)
 

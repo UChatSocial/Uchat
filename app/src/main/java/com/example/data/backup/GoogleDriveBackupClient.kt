@@ -48,7 +48,8 @@ data class DriveBackupFileInfo(
     val modifiedAtMs: Long,
     val conversationCount: Int = 0,
     val messageCount: Int = 0,
-    val mediaCount: Int = 0
+    val mediaCount: Int = 0,
+    val isE2eeEncrypted: Boolean = false
 )
 
 data class AppSigningFingerprints(
@@ -363,7 +364,8 @@ object GoogleDriveBackupClient {
                     modifiedAtMs = parseIsoTimeMs(f.optString("modifiedTime")),
                     conversationCount = appProps?.optString("convs")?.toIntOrNull() ?: 0,
                     messageCount = appProps?.optString("msgs")?.toIntOrNull() ?: 0,
-                    mediaCount = appProps?.optString("media")?.toIntOrNull() ?: 0
+                    mediaCount = appProps?.optString("media")?.toIntOrNull() ?: 0,
+                    isE2eeEncrypted = appProps?.optString("e2ee") == "1"
                 )
             }
         }
@@ -377,6 +379,7 @@ object GoogleDriveBackupClient {
         conversationCount: Int,
         messageCount: Int,
         mediaCount: Int,
+        isE2eeEncrypted: Boolean = false,
         onProgress: (Float) -> Unit
     ): Result<DriveBackupFileInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -393,7 +396,8 @@ object GoogleDriveBackupClient {
                         put("convs", conversationCount.toString())
                         put("msgs", messageCount.toString())
                         put("media", mediaCount.toString())
-                        put("v", "2")
+                        put("e2ee", if (isE2eeEncrypted) "1" else "0")
+                        put("v", "3")
                     }
                 )
             }
@@ -429,6 +433,7 @@ object GoogleDriveBackupClient {
                             conversationCount = conversationCount,
                             messageCount = messageCount,
                             mediaCount = mediaCount,
+                            isE2eeEncrypted = isE2eeEncrypted,
                             onProgress = onProgress
                         ).getOrThrow()
                     }
@@ -476,7 +481,8 @@ object GoogleDriveBackupClient {
                         ?: System.currentTimeMillis(),
                     conversationCount = conversationCount,
                     messageCount = messageCount,
-                    mediaCount = mediaCount
+                    mediaCount = mediaCount,
+                    isE2eeEncrypted = isE2eeEncrypted
                 )
             }
         }

@@ -25,45 +25,58 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.backup.BackupOperationProgress
 import com.example.data.update.AppUpdateState
 
 private val UpdateGreen = Color(0xFF22E584)
 private val UpdateBlue = Color(0xFF2D9CFF)
 private val UpdateViolet = Color(0xFF9B5CFF)
+private val BackupEmerald = Color(0xFF25D366)
+private val BackupTeal = Color(0xFF14B8A6)
+private val BackupMint = Color(0xFF4ADE80)
 
 /**
- * Ultra-thin glowing Green -> Blue -> Violet gradient loading line pinned to the very top edge
- * of the Android status bar whenever an in-app update is actively checking, downloading, or
- * installing. Renders real-time animated progress during APK download (with a flowing gradient
- * and luminous leading tip) and a smooth indeterminate sweep while checking or installing.
+ * Ultra-thin glowing gradient progress line pinned to the very top edge of the Android status bar
+ * whenever either an in-app update (Green -> Blue -> Violet) OR a Google Drive backup/restore
+ * (Emerald -> Teal -> Mint) is actively running.
  */
 @Composable
 fun StatusBarUpdateLoadingBar(
     updateState: AppUpdateState,
+    backupProgress: BackupOperationProgress = BackupOperationProgress(),
     modifier: Modifier = Modifier
 ) {
     val isUpdating = updateState is AppUpdateState.Checking ||
         updateState is AppUpdateState.Downloading ||
         updateState is AppUpdateState.Installing
+    val isBackingUp = backupProgress.active
+    val visible = isUpdating || isBackingUp
 
     AnimatedVisibility(
-        visible = isUpdating,
+        visible = visible,
         enter = fadeIn(tween(220, easing = FastOutSlowInEasing)),
         exit = fadeOut(tween(360, easing = FastOutSlowInEasing)),
         modifier = modifier
             .fillMaxWidth()
             .testTag("app_update_status_bar_loader")
     ) {
-        val determinateProgress: Float? = when (updateState) {
-            is AppUpdateState.Downloading -> {
-                if (updateState.totalBytes > 0L && updateState.progress > 0f) {
-                    updateState.progress.coerceIn(0.02f, 1f)
-                } else {
-                    null
+        val showBackupColors = !isUpdating && isBackingUp
+        val determinateProgress: Float? = if (isUpdating) {
+            when (updateState) {
+                is AppUpdateState.Downloading -> {
+                    if (updateState.totalBytes > 0L && updateState.progress > 0f) {
+                        updateState.progress.coerceIn(0.02f, 1f)
+                    } else {
+                        null
+                    }
                 }
+                is AppUpdateState.Installing -> 1f
+                else -> null
             }
-            is AppUpdateState.Installing -> 1f
-            else -> null
+        } else if (isBackingUp) {
+            if (backupProgress.progress > 0f) backupProgress.progress.coerceIn(0.02f, 1f) else null
+        } else {
+            null
         }
 
         val smoothProgress by animateFloatAsState(
@@ -92,6 +105,10 @@ fun StatusBarUpdateLoadingBar(
             label = "update_indeterminate_sweep"
         )
 
+        val c1 = if (showBackupColors) BackupEmerald else UpdateGreen
+        val c2 = if (showBackupColors) BackupTeal else UpdateBlue
+        val c3 = if (showBackupColors) BackupMint else UpdateViolet
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -104,22 +121,20 @@ fun StatusBarUpdateLoadingBar(
             val glowHeight = 5.5.dp.toPx()
             val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
 
-            // Subtle translucent track line along the very top edge
             drawRect(
                 color = Color.White.copy(alpha = 0.12f),
                 topLeft = Offset.Zero,
                 size = Size(w, barHeight)
             )
 
-            // Continuously flowing Green -> Blue -> Violet spectrum
             val shiftPx = gradientShift * w
             val spectrumBrush = Brush.horizontalGradient(
                 colorStops = arrayOf(
-                    0.00f to UpdateGreen,
-                    0.25f to UpdateBlue,
-                    0.50f to UpdateViolet,
-                    0.75f to UpdateBlue,
-                    1.00f to UpdateGreen
+                    0.00f to c1,
+                    0.25f to c2,
+                    0.50f to c3,
+                    0.75f to c2,
+                    1.00f to c1
                 ),
                 startX = -shiftPx,
                 endX = w - shiftPx,
@@ -129,13 +144,9 @@ fun StatusBarUpdateLoadingBar(
             if (determinateProgress != null) {
                 val fillW = (w * smoothProgress.coerceIn(0.02f, 1f)).coerceAtLeast(barHeight)
 
-                // Soft feathered glow directly beneath the active gradient filament
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            UpdateBlue.copy(alpha = 0.42f),
-                            Color.Transparent
-                        ),
+                        colors = listOf(c2.copy(alpha = 0.42f), Color.Transparent),
                         startY = barHeight,
                         endY = barHeight + glowHeight
                     ),
@@ -143,7 +154,6 @@ fun StatusBarUpdateLoadingBar(
                     size = Size(fillW, glowHeight)
                 )
 
-                // Main crisp thickened Green -> Blue -> Violet loading bar
                 drawRoundRect(
                     brush = spectrumBrush,
                     topLeft = Offset.Zero,
@@ -151,7 +161,6 @@ fun StatusBarUpdateLoadingBar(
                     cornerRadius = corner
                 )
 
-                // Luminous leading specular tip while actively downloading (< 100%)
                 if (smoothProgress < 0.995f) {
                     val tipWidth = 22.dp.toPx().coerceAtMost(fillW)
                     drawRoundRect(
@@ -166,7 +175,6 @@ fun StatusBarUpdateLoadingBar(
                     )
                 }
             } else {
-                // Indeterminate smooth gliding green-blue-violet light segment (checking / starting)
                 val segWidth = w * 0.42f
                 val segStart = indeterminateSweep * w
                 val clampedStart = segStart.coerceIn(0f, w)
@@ -177,9 +185,9 @@ fun StatusBarUpdateLoadingBar(
                     val segmentBrush = Brush.horizontalGradient(
                         colorStops = arrayOf(
                             0.00f to Color.Transparent,
-                            0.18f to UpdateGreen,
-                            0.52f to UpdateBlue,
-                            0.84f to UpdateViolet,
+                            0.18f to c1,
+                            0.52f to c2,
+                            0.84f to c3,
                             1.00f to Color.Transparent
                         ),
                         startX = segStart,
@@ -187,10 +195,7 @@ fun StatusBarUpdateLoadingBar(
                     )
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                UpdateViolet.copy(alpha = 0.28f),
-                                Color.Transparent
-                            ),
+                            colors = listOf(c3.copy(alpha = 0.28f), Color.Transparent),
                             startY = barHeight,
                             endY = barHeight + glowHeight
                         ),

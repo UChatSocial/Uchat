@@ -36,11 +36,19 @@ object NotificationHelper {
     const val CHANNEL_CALLS = "uchat_calls_v4"
     const val CHANNEL_ONGOING_CALL = "uchat_ongoing_call_v2"
     const val CHANNEL_SERVICE = "uchat_realtime_service_v1"
+    const val CHANNEL_BACKUP_PROGRESS = "uchat_backup_progress_v1"
+    const val CHANNEL_BACKUP_ALERTS = "uchat_backup_alerts_v1"
+    const val CHANNEL_UPDATE_PROGRESS = "uchat_update_progress_v1"
+    const val CHANNEL_UPDATE_ALERTS = "uchat_update_alerts_v1"
 
     const val GROUP_MESSAGES = "uchat_messages_group"
     const val ID_SERVICE = 1001
     const val ID_MESSAGES_SUMMARY = 1002
     const val ID_ONGOING_CALL = 1003
+    const val ID_BACKUP_PROGRESS = 1010
+    const val ID_BACKUP_RESULT = 1011
+    const val ID_UPDATE_ALERT = 1020
+    const val ID_UPDATE_PROGRESS = 1021
 
     const val EXTRA_CONVERSATION_ID = "extra_uchat_conversation_id"
     const val EXTRA_CALL_ID = "extra_uchat_call_id"
@@ -162,10 +170,56 @@ object NotificationHelper {
             setShowBadge(false)
         }
 
+        val backupProgressChannel = NotificationChannel(
+            CHANNEL_BACKUP_PROGRESS,
+            "Backup Progress",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Live status bar progress while backing up or restoring chats"
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        }
+
+        val backupAlertChannel = NotificationChannel(
+            CHANNEL_BACKUP_ALERTS,
+            "Backup Alerts",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Alerts when Google Drive backup or restore finishes or fails"
+            setShowBadge(true)
+        }
+
+        val updateProgressChannel = NotificationChannel(
+            CHANNEL_UPDATE_PROGRESS,
+            "Update Downloads",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Live status bar progress while downloading UChat updates"
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        }
+
+        val updateAlertChannel = NotificationChannel(
+            CHANNEL_UPDATE_ALERTS,
+            "App Updates",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Push alerts when a new UChat update is available or ready to install"
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(true)
+        }
+
         manager.createNotificationChannel(messageChannel)
         manager.createNotificationChannel(callChannel)
         manager.createNotificationChannel(ongoingCallChannel)
         manager.createNotificationChannel(serviceChannel)
+        manager.createNotificationChannel(backupProgressChannel)
+        manager.createNotificationChannel(backupAlertChannel)
+        manager.createNotificationChannel(updateProgressChannel)
+        manager.createNotificationChannel(updateAlertChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -685,6 +739,220 @@ object NotificationHelper {
     fun cancelCallNotification(context: Context, callId: String) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(callNotificationId(callId))
+        }
+    }
+
+    private fun openAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun showBackupProgress(
+        context: Context,
+        isRestore: Boolean,
+        statusLabel: String,
+        progress: Float
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val pct = (progress.coerceIn(0f, 1f) * 100f).toInt()
+        val indeterminate = pct <= 0
+        val title = if (isRestore) "Restoring messages" else "Backing up messages"
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP_PROGRESS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle(title)
+            .setContentText(statusLabel.ifBlank { if (isRestore) "Restoring from Google Drive..." else "Backing up to Google Drive..." })
+            .setSubText(if (indeterminate) null else "$pct%")
+            .setProgress(100, pct, indeterminate)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setContentIntent(openAppPendingIntent(context, ID_BACKUP_PROGRESS))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_BACKUP_PROGRESS, notification)
+        }
+    }
+
+    fun cancelBackupProgress(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(ID_BACKUP_PROGRESS)
+        }
+    }
+
+    fun showBackupCompleted(
+        context: Context,
+        isRestore: Boolean,
+        summaryText: String
+    ) {
+        cancelBackupProgress(context)
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val title = if (isRestore) "Restore complete" else "Chat backup complete"
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle(title)
+            .setContentText(summaryText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summaryText))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(openAppPendingIntent(context, ID_BACKUP_RESULT))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_BACKUP_RESULT, notification)
+        }
+    }
+
+    fun showBackupFailed(
+        context: Context,
+        isRestore: Boolean,
+        errorMessage: String
+    ) {
+        cancelBackupProgress(context)
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val title = if (isRestore) "Restore couldn't finish" else "Backup couldn't finish"
+        val text = errorMessage.ifBlank { "Tap to open UChat and try again." }.take(180)
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(openAppPendingIntent(context, ID_BACKUP_RESULT))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_BACKUP_RESULT, notification)
+        }
+    }
+
+    fun showUpdateAvailable(
+        context: Context,
+        versionLabel: String,
+        releaseNotes: String? = null
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val summary = releaseNotes?.trim()?.takeIf { it.isNotBlank() }?.lineSequence()?.firstOrNull()?.take(120)
+        val body = if (!summary.isNullOrBlank()) {
+            "$versionLabel is available — $summary"
+        } else {
+            "$versionLabel is available. Tap to update UChat."
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle("UChat update available")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openAppPendingIntent(context, ID_UPDATE_ALERT))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_UPDATE_ALERT, notification)
+        }
+    }
+
+    fun showUpdateDownloadProgress(
+        context: Context,
+        versionLabel: String,
+        progress: Float,
+        downloadedText: String,
+        totalText: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val pct = (progress.coerceIn(0f, 1f) * 100f).toInt()
+        val indeterminate = pct <= 0
+        val detail = if (totalText.isNotBlank()) {
+            "$versionLabel • $downloadedText / $totalText"
+        } else {
+            "$versionLabel • Downloading..."
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_PROGRESS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle("Downloading UChat update")
+            .setContentText(detail)
+            .setSubText(if (indeterminate) null else "$pct%")
+            .setProgress(100, pct, indeterminate)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setContentIntent(openAppPendingIntent(context, ID_UPDATE_PROGRESS))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_UPDATE_PROGRESS, notification)
+        }
+    }
+
+    fun cancelUpdateProgress(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(ID_UPDATE_PROGRESS)
+        }
+    }
+
+    fun showUpdateReadyToInstall(
+        context: Context,
+        versionLabel: String
+    ) {
+        cancelUpdateProgress(context)
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val body = "$versionLabel downloaded. Tap to install in place."
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle("Update ready to install")
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openAppPendingIntent(context, ID_UPDATE_ALERT))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_UPDATE_ALERT, notification)
+        }
+    }
+
+    fun showUpdateFailed(
+        context: Context,
+        errorMessage: String
+    ) {
+        cancelUpdateProgress(context)
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val text = errorMessage.ifBlank { "Tap to retry downloading the update." }.take(160)
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_ALERTS)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(UCHAT_GREEN)
+            .setContentTitle("Update couldn't finish")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(openAppPendingIntent(context, ID_UPDATE_ALERT))
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(ID_UPDATE_ALERT, notification)
         }
     }
 
