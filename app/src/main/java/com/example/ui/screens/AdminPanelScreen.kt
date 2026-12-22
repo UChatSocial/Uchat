@@ -167,6 +167,8 @@ fun AdminPanelScreen(
     val reservedUsernamesState by viewModel.adminReservedUsernamesState.collectAsStateWithLifecycle()
     val testerAccountsState by viewModel.adminTesterAccountsState.collectAsStateWithLifecycle()
     val testerApkRelease by viewModel.testerApkReleaseState.collectAsStateWithLifecycle()
+    val publicRollout by viewModel.publicRolloutState.collectAsStateWithLifecycle()
+    val latestAdminRelease by viewModel.latestAdminReleaseInfo.collectAsStateWithLifecycle()
     val channelsState by viewModel.channelsState.collectAsStateWithLifecycle()
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val busy by viewModel.adminActionBusy.collectAsStateWithLifecycle()
@@ -342,6 +344,15 @@ fun AdminPanelScreen(
                     busy = busy,
                     christmasHeaderEnabled = christmasHeaderEnabled,
                     onToggleChristmasHeader = { enabled -> viewModel.adminSetChristmasBannerEnabled(enabled) },
+                    currentBuildNumber = viewModel.currentBuildNumber,
+                    latestAdminBuildNumber = latestAdminRelease?.latestBuildNumber,
+                    latestAdminReleaseTag = latestAdminRelease?.tagName,
+                    latestAdminReleaseNotes = latestAdminRelease?.notes.orEmpty(),
+                    publicRolloutBuildNumber = publicRollout?.buildNumber,
+                    publicRolloutVersionName = publicRollout?.versionName,
+                    onPushUpdateForAll = { build, version, notes ->
+                        viewModel.adminPushUpdateForAll(build, version, notes)
+                    },
                     onRetry = { viewModel.refreshAdminData() },
                     onNavigateTab = { selectedTab = it },
                     onOpenTestIds = { showTestIdsScreen = true },
@@ -588,6 +599,13 @@ private fun AdminDashboardPage(
     busy: Boolean,
     christmasHeaderEnabled: Boolean,
     onToggleChristmasHeader: (Boolean) -> Unit,
+    currentBuildNumber: Int,
+    latestAdminBuildNumber: Int?,
+    latestAdminReleaseTag: String?,
+    latestAdminReleaseNotes: String,
+    publicRolloutBuildNumber: Int?,
+    publicRolloutVersionName: String?,
+    onPushUpdateForAll: (buildNumber: Int, versionName: String, releaseNotes: String) -> Unit,
     onRetry: () -> Unit,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenTestIds: () -> Unit,
@@ -595,6 +613,43 @@ private fun AdminDashboardPage(
     onPurgeNonAdminChannels: () -> Unit,
     onDeleteAllConversations: () -> Unit
 ) {
+    var showPushUpdateConfirm by remember { mutableStateOf(false) }
+    val targetBuild = maxOf(latestAdminBuildNumber ?: 0, currentBuildNumber)
+    val targetVersionLabel = latestAdminReleaseTag?.takeIf { it.isNotBlank() && (latestAdminBuildNumber ?: 0) >= currentBuildNumber }
+        ?: "Build #$targetBuild"
+    val publicBuild = publicRolloutBuildNumber ?: 0
+    val hasPendingPublicPush = targetBuild > publicBuild
+
+    if (showPushUpdateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPushUpdateConfirm = false },
+            icon = { Icon(Icons.Filled.Campaign, contentDescription = null, tint = OfficialVerifiedBlue) },
+            title = { Text("Push Update for All?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Normal user accounts and devices will immediately receive Build #$targetBuild ($targetVersionLabel). Right now only Admin and Affiliate accounts get new builds automatically."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPushUpdateConfirm = false
+                        onPushUpdateForAll(targetBuild, targetVersionLabel, latestAdminReleaseNotes)
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.testTag("admin_confirm_push_update_button")
+                ) {
+                    Text("Push to All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPushUpdateConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     when (statsState) {
         is UiState.Loading -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -736,6 +791,155 @@ private fun AdminDashboardPage(
                                 ),
                                 modifier = Modifier.testTag("admin_christmas_banner_switch")
                             )
+                        }
+                    }
+                }
+
+                // App Update Rollout Control (Admin & Affiliates first, Push for All on demand)
+                item {
+                    val liveGreen = Color(0xFF0E7C5B)
+                    val accentColor = if (hasPendingPublicPush) OfficialVerifiedBlue else liveGreen
+                    Surface(
+                        color = accentColor.copy(alpha = 0.09f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                            .testTag("admin_update_rollout_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    color = accentColor.copy(alpha = 0.16f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (hasPendingPublicPush) Icons.Filled.Campaign else Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "App Update Rollout",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Surface(
+                                            color = accentColor.copy(alpha = 0.18f),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = if (hasPendingPublicPush) "READY" else "LIVE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accentColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "New builds go only to Admin & Affiliates until you push them to all users.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = "Admin & Affiliates",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "Build #$targetBuild",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = "All Users",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = if (publicBuild > 0) {
+                                                publicRolloutVersionName?.takeIf { it.startsWith("Build #") } ?: "Build #$publicBuild"
+                                            } else {
+                                                "Not pushed yet"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (publicBuild > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = { showPushUpdateConfirm = true },
+                                enabled = !busy && hasPendingPublicPush,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = OfficialVerifiedBlue,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("admin_push_update_for_all_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (hasPendingPublicPush) Icons.Filled.Campaign else Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (hasPendingPublicPush) {
+                                        "Push Update for All (Build #$targetBuild)"
+                                    } else {
+                                        "All Users Are on Build #$targetBuild"
+                                    },
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }

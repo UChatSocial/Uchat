@@ -30,6 +30,7 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.UserSettings
 import com.example.data.repository.AdminRepository
+import com.example.data.repository.PublicUpdateRollout
 import com.example.data.repository.CallRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
@@ -144,6 +145,15 @@ class UChatViewModel(
     private val _testerApkReleaseState = MutableStateFlow<TesterApkReleaseConfig?>(null)
     val testerApkReleaseState: StateFlow<TesterApkReleaseConfig?> = _testerApkReleaseState.asStateFlow()
 
+    private val _publicRolloutState = MutableStateFlow<PublicUpdateRollout?>(null)
+    val publicRolloutState: StateFlow<PublicUpdateRollout?> = _publicRolloutState.asStateFlow()
+
+    private val _latestAdminReleaseInfo = MutableStateFlow<AppReleaseInfo?>(null)
+    val latestAdminReleaseInfo: StateFlow<AppReleaseInfo?> = _latestAdminReleaseInfo.asStateFlow()
+
+    @Volatile
+    private var lastCheckedEarlyAccessRole: Boolean? = null
+
     private val _adminActionBusy = MutableStateFlow(false)
     val adminActionBusy: StateFlow<Boolean> = _adminActionBusy.asStateFlow()
 
@@ -168,6 +178,19 @@ class UChatViewModel(
             adminRepo?.tableChanges?.collect { table ->
                 if (table == "app_seasonal_ui" || table == "*") {
                     refreshSeasonalUi()
+                }
+                if (table == "app_releases" || table == "*") {
+                    refreshPublicUpdateRollout()
+                    checkForAppUpdate(silent = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            myProfileState.collect { state ->
+                val profile = (state as? UiState.Success)?.data ?: return@collect
+                val earlyAccess = profile.isAdminAccount() || profile.isAffiliate
+                if (lastCheckedEarlyAccessRole == false && earlyAccess) {
+                    checkForAppUpdate(silent = true)
                 }
             }
         }
@@ -248,6 +271,9 @@ class UChatViewModel(
 
     val currentVersionLabel: String
         get() = updateChecker?.let { "v${it.currentVersionName} (Build #${it.currentBuildNumber})" } ?: "v1.1"
+
+    val currentBuildNumber: Int
+        get() = updateChecker?.currentBuildNumber ?: 1
 
     private val _messagePageLimit = MutableStateFlow(60)
     val messagePageLimit: StateFlow<Int> = _messagePageLimit.asStateFlow()
@@ -669,9 +695,44 @@ class UChatViewModel(
             if (!silent) {
                 _updateState.value = AppUpdateState.Checking
             }
-            val result = checker.checkForUpdate()
+            val me = (myProfileState.value as? UiState.Success)?.data
+                ?: localCache?.getMyProfile(currentUserId)
+            val isEarlyAccess = me?.isAdminAccount() == true || me?.isAffiliate == true
+            lastCheckedEarlyAccessRole = isEarlyAccess
+
+            val result: AppUpdateState = if (isEarlyAccess) {
+                if (me?.isAdminAccount() == true) {
+                    refreshPublicUpdateRollout()
+                }
+                checker.checkForUpdate(maxAllowedBuildNumber = null)
+            } else {
+                val repo = adminRepo
+                val rolloutResult = repo?.fetchPublicUpdateRollout()
+                if (rolloutResult == null || rolloutResult.isFailure) {
+                    // Fail closed so normal accounts never pull unreleased admin/affiliate builds
+                    AppUpdateState.UpToDate(
+                        currentBuild = checker.currentBuildNumber,
+                        latestBuild = checker.currentBuildNumber
+                    )
+                } else {
+                    val rollout = rolloutResult.getOrNull()
+                    _publicRolloutState.value = rollout
+                    if (rollout == null || rollout.buildNumber <= checker.currentBuildNumber) {
+                        AppUpdateState.UpToDate(
+                            currentBuild = checker.currentBuildNumber,
+                            latestBuild = checker.currentBuildNumber
+                        )
+                    } else {
+                        checker.checkForUpdate(maxAllowedBuildNumber = rollout.buildNumber)
+                    }
+                }
+            }
+
             if (silent && result is AppUpdateState.Error) {
                 return@launch
+            }
+            if (isEarlyAccess && result is AppUpdateState.UpdateAvailable) {
+                _latestAdminReleaseInfo.value = result.release
             }
             _updateState.value = result
             when (result) {
@@ -2197,6 +2258,7 @@ class UChatViewModel(
             repo.fetchTesterApkRelease()
                 .onSuccess { _testerApkReleaseState.value = it }
 
+            refreshPublicUpdateRollout()
             refreshSeasonalUi()
         }
     }
@@ -2647,6 +2709,37 @@ class UChatViewModel(
                     com.example.ui.theme.SeasonalUiManager.setChristmasHeaderEnabled(previous)
                     showStatus(err.message ?: "Run latest supabase_schema.sql to sync this toggle across devices")
                 }
+            _adminActionBusy.value = false
+        }
+    }
+
+    fun refreshPublicUpdateRollout() {
+        val repo = adminRepo ?: return
+        viewModelScope.launch {
+            repo.fetchPublicUpdateRollout()
+                .onSuccess { rollout -> _publicRolloutState.value = rollout }
+        }
+    }
+
+    fun adminPushUpdateForAll(
+        buildNumber: Int,
+        versionName: String,
+        releaseNotes: String = ""
+    ) {
+        val repo = adminRepo ?: return
+        if (_adminActionBusy.value) return
+        viewModelScope.launch {
+            _adminActionBusy.value = true
+            repo.pushUpdateForAll(
+                buildNumber = buildNumber,
+                versionName = versionName,
+                releaseNotes = releaseNotes
+            ).onSuccess { saved ->
+                _publicRolloutState.value = saved
+                showStatus("Build #${saved.buildNumber} pushed to all UChat users!")
+            }.onFailure { err ->
+                showStatus(err.message ?: "Run supabase_update_rollout.sql in Supabase first")
+            }
             _adminActionBusy.value = false
         }
     }

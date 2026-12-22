@@ -954,4 +954,102 @@ class AdminRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun fetchPublicUpdateRollout(): Result<PublicUpdateRollout?> {
+        return try {
+            val raw = supabase.restRpc("uchat_get_public_rollout_build", JSONObject()).trim()
+            if (raw.isBlank() || raw == "null") {
+                return Result.success(null)
+            }
+            val obj = JSONObject(raw)
+            val build = obj.optInt("build_number", 0)
+            if (build <= 0) {
+                Result.success(null)
+            } else {
+                Result.success(
+                    PublicUpdateRollout(
+                        buildNumber = build,
+                        versionName = obj.optString("version_name", "Build #$build").ifBlank { "Build #$build" },
+                        releaseNotes = obj.optString("release_notes", ""),
+                        updatedAt = optNullableString(obj, "updated_at")
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Fallback to direct REST select in case the table row exists without the RPC
+            try {
+                val arr = supabase.restGet(
+                    "app_releases",
+                    listOf(
+                        "select" to "build_number,version_name,release_notes,updated_at",
+                        "id" to "eq.public_rollout",
+                        "limit" to "1"
+                    )
+                )
+                if (arr.length() > 0) {
+                    val obj = arr.getJSONObject(0)
+                    val build = obj.optInt("build_number", 0)
+                    if (build <= 0) {
+                        Result.success(null)
+                    } else {
+                        Result.success(
+                            PublicUpdateRollout(
+                                buildNumber = build,
+                                versionName = obj.optString("version_name", "Build #$build").ifBlank { "Build #$build" },
+                                releaseNotes = obj.optString("release_notes", ""),
+                                updatedAt = optNullableString(obj, "updated_at")
+                            )
+                        )
+                    }
+                } else {
+                    Result.failure(e)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun pushUpdateForAll(
+        buildNumber: Int,
+        versionName: String,
+        releaseNotes: String = ""
+    ): Result<PublicUpdateRollout> {
+        return try {
+            val payload = JSONObject()
+                .put("p_build_number", buildNumber)
+                .put("p_version_name", versionName)
+                .put("p_release_notes", releaseNotes)
+            val raw = supabase.restRpc("uchat_admin_push_update_for_all", payload).trim()
+            val obj = if (raw.isNotBlank() && raw != "null") JSONObject(raw) else JSONObject()
+            val savedBuild = obj.optInt("build_number", buildNumber).coerceAtLeast(1)
+            val savedVer = obj.optString("version_name", versionName).ifBlank { "Build #$savedBuild" }
+            val savedNotes = obj.optString("release_notes", releaseNotes)
+            supabase.notifyLocalChange("app_releases")
+            Result.success(
+                PublicUpdateRollout(
+                    buildNumber = savedBuild,
+                    versionName = savedVer,
+                    releaseNotes = savedNotes,
+                    updatedAt = optNullableString(obj, "updated_at")
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }
+
+data class PublicUpdateRollout(
+    val buildNumber: Int,
+    val versionName: String,
+    val releaseNotes: String = "",
+    val updatedAt: String? = null
+)
+

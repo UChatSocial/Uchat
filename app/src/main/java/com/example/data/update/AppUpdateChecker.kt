@@ -189,12 +189,20 @@ class AppUpdateChecker(
         }
     }
 
-    suspend fun checkForUpdate(): AppUpdateState = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdate(maxAllowedBuildNumber: Int? = null): AppUpdateState = withContext(Dispatchers.IO) {
         cleanupOldApks()
         val repo = getConfiguredRepo()
         if (!isValidRepoSlug(repo)) {
             return@withContext AppUpdateState.NeedsRepoConfig(
                 "Connect your GitHub repository (owner/repo) once, or install a GitHub-built APK to check updates automatically."
+            )
+        }
+
+        // Fail closed for normal accounts when no public rollout build is newer than current
+        if (maxAllowedBuildNumber != null && maxAllowedBuildNumber <= currentBuildNumber) {
+            return@withContext AppUpdateState.UpToDate(
+                currentBuild = currentBuildNumber,
+                latestBuild = currentBuildNumber
             )
         }
 
@@ -207,6 +215,14 @@ class AppUpdateChecker(
 
             val parsed = parseRelease(latestObj, repo)
                 ?: return@withContext AppUpdateState.Error("Latest release did not contain a valid GitHub link.")
+
+            // Never leak a newer admin/affiliate-only build to normal accounts
+            if (maxAllowedBuildNumber != null && parsed.latestBuildNumber > maxAllowedBuildNumber) {
+                return@withContext AppUpdateState.UpToDate(
+                    currentBuild = currentBuildNumber,
+                    latestBuild = currentBuildNumber
+                )
+            }
 
             val isNewer = when {
                 parsed.latestBuildNumber > currentBuildNumber -> true
