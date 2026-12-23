@@ -6,18 +6,24 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -30,6 +36,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,12 +45,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
@@ -108,9 +120,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.coroutines.resume
 
 private val PLAYBACK_SPEEDS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f, 0.75f)
 private const val DOUBLE_TAP_SEEK_MS = 10_000
@@ -199,9 +213,9 @@ private fun FullScreenVideoPlayerContent(
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var loudnessEnhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
-    // Ambient aura colors + exact upright dimensions (swaps w/h when rotation is 90°/270°)
+    // Live 4-edge Ambient Mode colors (Left, Right, Top, Bottom) synced continuously to the playing video
     var ambientColors by remember(payload.localFile.absolutePath) {
-        mutableStateOf<Pair<Color, Color>?>(null)
+        mutableStateOf<AmbientEdgeColors?>(null)
     }
     var rotationDeg by remember(payload.localFile.absolutePath) { mutableIntStateOf(0) }
     LaunchedEffect(payload.localFile.absolutePath) {
@@ -225,8 +239,48 @@ private fun FullScreenVideoPlayerContent(
                 }
             }
         }
-        ambientColors = extractAmbientColors(payload.localFile)
+        ambientColors = extractInitialAmbientColors(payload.localFile)
     }
+
+    // Real-time ambient color syncing from the live video frame (PixelCopy on API 26+, retriever fallback)
+    LaunchedEffect(ambientModeEnabled, isPrepared, isPlaying, isInPipMode, surfaceViewRef, payload.localFile.absolutePath) {
+        if (!ambientModeEnabled || !isPrepared || isInPipMode) return@LaunchedEffect
+        val sampleHandler = Handler(Looper.getMainLooper())
+        while (ambientModeEnabled && isPrepared && !isInPipMode) {
+            val liveSample = sampleLiveAmbientColors(
+                surfaceView = surfaceViewRef,
+                videoFile = payload.localFile,
+                positionMs = positionMs.toLong(),
+                handler = sampleHandler
+            )
+            if (liveSample != null) {
+                ambientColors = liveSample
+            }
+            delay(if (isPlaying) 380L else 950L)
+        }
+    }
+
+    val animSpec = tween<Color>(durationMillis = 620, easing = FastOutSlowInEasing)
+    val smoothAmbientLeft by animateColorAsState(
+        targetValue = ambientColors?.left ?: Color.Transparent,
+        animationSpec = animSpec,
+        label = "ambient_left"
+    )
+    val smoothAmbientRight by animateColorAsState(
+        targetValue = ambientColors?.right ?: Color.Transparent,
+        animationSpec = animSpec,
+        label = "ambient_right"
+    )
+    val smoothAmbientTop by animateColorAsState(
+        targetValue = ambientColors?.top ?: Color.Transparent,
+        animationSpec = animSpec,
+        label = "ambient_top"
+    )
+    val smoothAmbientBottom by animateColorAsState(
+        targetValue = ambientColors?.bottom ?: Color.Transparent,
+        animationSpec = animSpec,
+        label = "ambient_bottom"
+    )
 
     val naturalAspectRatio = if (videoWidth > 0 && videoHeight > 0) {
         (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.45f, 2.35f)
@@ -454,31 +508,75 @@ private fun FullScreenVideoPlayerContent(
             }
             .testTag("fullscreen_video_player")
     ) {
-        // Ambient Mode glowing soft aura extracted from the video frame
+        // Ambient Mode glowing soft aura synced in real time to video colors on both left/right & top/bottom sides
         if (ambientModeEnabled && ambientColors != null && !isInPipMode) {
-            val (topAura, bottomAura) = ambientColors!!
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(topAura.copy(alpha = 0.42f), Color.Transparent),
-                            center = Offset(0.35f * 1000f, 0.28f * 1000f),
-                            radius = 950f
-                        )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val maxDim = maxOf(w, h)
+
+                // Soft edge washes on left & right sides (vivid in both portrait & landscape letterbox bars)
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            smoothAmbientLeft.copy(alpha = 0.56f),
+                            smoothAmbientLeft.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        startX = 0f,
+                        endX = w * 0.58f
                     )
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(bottomAura.copy(alpha = 0.36f), Color.Transparent),
-                            center = Offset(0.65f * 1000f, 0.78f * 1000f),
-                            radius = 950f
-                        )
+                )
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            smoothAmbientRight.copy(alpha = 0.16f),
+                            smoothAmbientRight.copy(alpha = 0.56f)
+                        ),
+                        startX = w * 0.42f,
+                        endX = w
                     )
-            )
+                )
+
+                // Deep radial side blooms anchored accurately to screen bounds
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothAmbientLeft.copy(alpha = 0.48f), Color.Transparent),
+                        center = Offset(0f, h * 0.5f),
+                        radius = maxDim * 0.65f
+                    ),
+                    center = Offset(0f, h * 0.5f),
+                    radius = maxDim * 0.65f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothAmbientRight.copy(alpha = 0.48f), Color.Transparent),
+                        center = Offset(w, h * 0.5f),
+                        radius = maxDim * 0.65f
+                    ),
+                    center = Offset(w, h * 0.5f),
+                    radius = maxDim * 0.65f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothAmbientTop.copy(alpha = 0.44f), Color.Transparent),
+                        center = Offset(w * 0.5f, 0f),
+                        radius = maxDim * 0.62f
+                    ),
+                    center = Offset(w * 0.5f, 0f),
+                    radius = maxDim * 0.62f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothAmbientBottom.copy(alpha = 0.44f), Color.Transparent),
+                        center = Offset(w * 0.5f, h),
+                        radius = maxDim * 0.62f
+                    ),
+                    center = Offset(w * 0.5f, h),
+                    radius = maxDim * 0.62f
+                )
+            }
         }
 
         // Video surface sized strictly to its upright aspect ratio (never stretches or rotates sideways)
@@ -881,29 +979,33 @@ private fun FullScreenVideoPlayerContent(
             }
         }
 
-        // Translucent dark playback Settings sheet/overlay (Ambient, Loop, Stable Audio, PiP)
+        // Translucent dark playback Settings sheet/overlay — scrollable so it fits cleanly in landscape fullscreen
         AnimatedVisibility(
             visible = showSettingsSheet && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.48f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { showSettingsSheet = false },
                 contentAlignment = Alignment.BottomCenter
             ) {
+                val maxSheetHeight = (maxHeight * 0.88f).coerceAtLeast(220.dp)
+                val sheetScrollState = rememberScrollState()
                 Surface(
                     color = Color(0xFF161C22),
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = 540.dp)
+                        .statusBarsPadding()
+                        .heightIn(max = maxSheetHeight)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -913,13 +1015,14 @@ private fun FullScreenVideoPlayerContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = safeBottomDp + 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .navigationBarsPadding()
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = (if (isLandscapeFullscreen) 12.dp else safeBottomDp + 16.dp))
                     ) {
+                        // Pinned header row (always visible even when scrolling in landscape)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp),
+                                .padding(bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -940,62 +1043,72 @@ private fun FullScreenVideoPlayerContent(
                                 )
                             }
                         }
-                        PlayerSettingToggleRow(
-                            icon = Icons.Filled.AutoAwesome,
-                            title = "Ambient mode",
-                            subtitle = "Soft glowing backdrop matched to video colors",
-                            checked = ambientModeEnabled,
-                            testTag = "video_setting_ambient",
-                            onCheckedChange = { VideoTransferManager.setAmbientModeEnabled(context, it) }
-                        )
-                        PlayerSettingToggleRow(
-                            icon = Icons.Filled.Repeat,
-                            title = "Loop video",
-                            subtitle = "Replay automatically when finished",
-                            checked = loopVideoEnabled,
-                            testTag = "video_setting_loop",
-                            onCheckedChange = { VideoTransferManager.setLoopVideoEnabled(context, it) }
-                        )
-                        PlayerSettingToggleRow(
-                            icon = Icons.Filled.GraphicEq,
-                            title = "Stable audio",
-                            subtitle = "Balance quieter and louder sounds smoothly",
-                            checked = stableAudioEnabled,
-                            testTag = "video_setting_stable_audio",
-                            onCheckedChange = { VideoTransferManager.setStableAudioEnabled(context, it) }
-                        )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.12f),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                        Row(
+
+                        // Scrollable options list for short landscape screens
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { enterPip() }
-                                .padding(vertical = 12.dp, horizontal = 4.dp)
-                                .testTag("video_setting_pip"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                .weight(1f, fill = false)
+                                .verticalScroll(sheetScrollState),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.PictureInPictureAlt,
-                                contentDescription = null,
-                                tint = Color(0xFF25D366),
-                                modifier = Modifier.size(24.dp)
+                            PlayerSettingToggleRow(
+                                icon = Icons.Filled.AutoAwesome,
+                                title = "Ambient mode",
+                                subtitle = "Live glowing colors synced on both sides of the video",
+                                checked = ambientModeEnabled,
+                                testTag = "video_setting_ambient",
+                                onCheckedChange = { VideoTransferManager.setAmbientModeEnabled(context, it) }
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Picture-in-picture",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Medium
+                            PlayerSettingToggleRow(
+                                icon = Icons.Filled.Repeat,
+                                title = "Loop video",
+                                subtitle = "Replay automatically when finished",
+                                checked = loopVideoEnabled,
+                                testTag = "video_setting_loop",
+                                onCheckedChange = { VideoTransferManager.setLoopVideoEnabled(context, it) }
+                            )
+                            PlayerSettingToggleRow(
+                                icon = Icons.Filled.GraphicEq,
+                                title = "Stable audio",
+                                subtitle = "Balance quieter and louder sounds smoothly",
+                                checked = stableAudioEnabled,
+                                testTag = "video_setting_stable_audio",
+                                onCheckedChange = { VideoTransferManager.setStableAudioEnabled(context, it) }
+                            )
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { enterPip() }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp)
+                                    .testTag("video_setting_pip"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PictureInPictureAlt,
+                                    contentDescription = null,
+                                    tint = Color(0xFF25D366),
+                                    modifier = Modifier.size(24.dp)
                                 )
-                                Text(
-                                    text = "Keep watching in a floating mini player",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.68f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Picture-in-picture",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Keep watching in a floating mini player",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.68f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1185,27 +1298,139 @@ private fun formatSpeedLabel(speed: Float): String {
     }
 }
 
-private suspend fun extractAmbientColors(videoFile: File): Pair<Color, Color>? = withContext(Dispatchers.IO) {
+private data class AmbientEdgeColors(
+    val left: Color,
+    val right: Color,
+    val top: Color,
+    val bottom: Color
+)
+
+private suspend fun extractInitialAmbientColors(videoFile: File): AmbientEdgeColors? = withContext(Dispatchers.IO) {
     val thumbFile = VideoMediaHelper.thumbnailFileForVideo(videoFile)
-    if (!thumbFile.exists() || thumbFile.length() <= 0L) return@withContext null
-    runCatching {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 16 }
-        val bmp = BitmapFactory.decodeFile(thumbFile.absolutePath, opts) ?: return@withContext null
-        try {
-            val w = bmp.width
-            val h = bmp.height
-            if (w <= 0 || h <= 0) return@withContext null
-            val topSample = averageRegionColor(bmp, 0, 0, w, (h / 2).coerceAtLeast(1))
-            val bottomSample = averageRegionColor(bmp, 0, (h / 2).coerceAtMost(h - 1), w, h)
-            topSample to bottomSample
-        } finally {
-            bmp.recycle()
-        }
+    if (thumbFile.exists() && thumbFile.length() > 0L) {
+        val fromThumb = runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+            val bmp = BitmapFactory.decodeFile(thumbFile.absolutePath, opts) ?: return@runCatching null
+            try {
+                sampleAmbientEdgesFromBitmap(bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }.getOrNull()
+        if (fromThumb != null) return@withContext fromThumb
+    }
+    extractFrameAmbientColors(videoFile, 0L)
+}
+
+private suspend fun sampleLiveAmbientColors(
+    surfaceView: SurfaceView?,
+    videoFile: File,
+    positionMs: Long,
+    handler: Handler
+): AmbientEdgeColors? {
+    // 1. Zero-jank live frame capture directly from SurfaceView via PixelCopy (API 26+)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView != null &&
+        surfaceView.isAttachedToWindow && surfaceView.width > 0 && surfaceView.height > 0 &&
+        surfaceView.holder.surface?.isValid == true
+    ) {
+        val fromSurface = captureAmbientFromSurface(surfaceView, handler)
+        if (fromSurface != null) return fromSurface
+    }
+    // 2. Fallback: extract nearest video frame at current playback timestamp
+    return extractFrameAmbientColors(videoFile, positionMs)
+}
+
+private suspend fun captureAmbientFromSurface(
+    surfaceView: SurfaceView,
+    handler: Handler
+): AmbientEdgeColors? = suspendCancellableCoroutine { cont ->
+    val bmp = runCatching {
+        Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
     }.getOrNull()
+    if (bmp == null) {
+        if (cont.isActive) cont.resume(null)
+        return@suspendCancellableCoroutine
+    }
+    val started = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PixelCopy.request(
+                surfaceView,
+                bmp,
+                { result ->
+                    val parsed = if (result == PixelCopy.SUCCESS) {
+                        runCatching { sampleAmbientEdgesFromBitmap(bmp) }.getOrNull()
+                    } else null
+                    runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    if (cont.isActive) cont.resume(parsed)
+                },
+                handler
+            )
+            true
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+    if (!started) {
+        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+        if (cont.isActive) cont.resume(null)
+    }
+}
+
+private suspend fun extractFrameAmbientColors(
+    videoFile: File,
+    positionMs: Long
+): AmbientEdgeColors? = withContext(Dispatchers.IO) {
+    if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
+    val retriever = MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(videoFile.absolutePath)
+        val timeUs = positionMs.coerceAtLeast(0L) * 1000L
+        val frame = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 36, 36)
+            } else {
+                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+        }.getOrNull() ?: return@withContext null
+        try {
+            sampleAmbientEdgesFromBitmap(frame)
+        } finally {
+            runCatching { if (!frame.isRecycled) frame.recycle() }
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+private fun sampleAmbientEdgesFromBitmap(bmp: Bitmap): AmbientEdgeColors? {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return null
+    val left = boostAmbientColor(averageRegionColor(bmp, 0, 0, (w / 3).coerceAtLeast(1), h))
+    val right = boostAmbientColor(averageRegionColor(bmp, ((w * 2) / 3).coerceAtMost(w - 1), 0, w, h))
+    val top = boostAmbientColor(averageRegionColor(bmp, 0, 0, w, (h / 3).coerceAtLeast(1)))
+    val bottom = boostAmbientColor(averageRegionColor(bmp, 0, ((h * 2) / 3).coerceAtMost(h - 1), w, h))
+    return AmbientEdgeColors(left = left, right = right, top = top, bottom = bottom)
+}
+
+private fun boostAmbientColor(raw: Color): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV(
+        (raw.red * 255f).toInt().coerceIn(0, 255),
+        (raw.green * 255f).toInt().coerceIn(0, 255),
+        (raw.blue * 255f).toInt().coerceIn(0, 255),
+        hsv
+    )
+    // Lift saturation gently and avoid completely dead black glows while preserving natural hue
+    hsv[1] = (hsv[1] * 1.28f).coerceIn(0.18f, 0.92f)
+    hsv[2] = hsv[2].coerceIn(0.28f, 0.88f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
 private fun averageRegionColor(
-    bmp: android.graphics.Bitmap,
+    bmp: Bitmap,
     xStart: Int,
     yStart: Int,
     xEnd: Int,

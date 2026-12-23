@@ -86,6 +86,22 @@ import kotlin.math.roundToInt
 
 private const val MIN_TRIM_DURATION_MS = 1_000L
 private const val MAX_TRIM_DURATION_MS = AttachmentPolicy.MAX_VIDEO_DURATION_MS // 3 minutes (180_000 ms)
+private const val STRICT_VIDEO_MAX_BYTES = AttachmentPolicy.MAX_VIDEO_BYTES // Strictly 100 MB
+private const val TRIM_SIZE_SAFETY_FACTOR = 0.94 // Target ~94 MB so keyframe-aligned lossless trim stays <= 100 MB
+
+private fun computeEffectiveMaxTrimMs(totalDurationMs: Long, sizeBytes: Long): Long {
+    if (totalDurationMs <= 0L) return MAX_TRIM_DURATION_MS
+    val safeMin = MIN_TRIM_DURATION_MS.coerceAtMost(totalDurationMs)
+    val sizeBasedMaxMs = if (sizeBytes > STRICT_VIDEO_MAX_BYTES) {
+        val safeTargetBytes = (STRICT_VIDEO_MAX_BYTES.toDouble() * TRIM_SIZE_SAFETY_FACTOR)
+        ((totalDurationMs.toDouble() * safeTargetBytes) / sizeBytes.toDouble())
+            .toLong()
+            .coerceIn(safeMin, totalDurationMs)
+    } else {
+        totalDurationMs
+    }
+    return minOf(MAX_TRIM_DURATION_MS, sizeBasedMaxMs).coerceIn(safeMin, totalDurationMs)
+}
 
 /**
  * Activity-root controller for the full-screen Video Preview & 3-Minute Trimmer so pure black
@@ -182,7 +198,7 @@ private fun VideoPreviewTrimmerContent(
 
     BackHandler(enabled = true) { onDismiss() }
 
-    // Inspect full original video metadata
+    // Inspect full original video metadata & auto-clamp initial trim window to <= 100 MB (and <= 3 min)
     LaunchedEffect(videoUri) {
         val meta = VideoMediaHelper.inspectVideo(context, videoUri)
         if (meta != null && meta.durationMs > 0L) {
@@ -191,7 +207,7 @@ private fun VideoPreviewTrimmerContent(
             uprightWidth = meta.width
             uprightHeight = meta.height
             trimStartMs = 0L
-            trimEndMs = meta.durationMs.coerceAtMost(MAX_TRIM_DURATION_MS)
+            trimEndMs = computeEffectiveMaxTrimMs(meta.durationMs, meta.sizeBytes)
             currentPosMs = 0L
         }
     }
@@ -300,12 +316,16 @@ private fun VideoPreviewTrimmerContent(
     } else {
         9f / 16f
     }
+    val effectiveMaxTrimMs = remember(totalDurationMs, sizeBytes) {
+        computeEffectiveMaxTrimMs(totalDurationMs, sizeBytes)
+    }
     val selectedDurationMs = (trimEndMs - trimStartMs).coerceAtLeast(0L)
     val estimatedBytes = if (totalDurationMs > 0L && sizeBytes > 0L) {
         ((sizeBytes.toDouble() * selectedDurationMs.toDouble()) / totalDurationMs.toDouble()).toLong()
     } else sizeBytes
-    val isOverSizeLimit = estimatedBytes > AttachmentPolicy.MAX_VIDEO_BYTES && selectedDurationMs == totalDurationMs
-    val needsTrimInfo = totalDurationMs > MAX_TRIM_DURATION_MS
+    val isSourceOver100Mb = sizeBytes > STRICT_VIDEO_MAX_BYTES
+    val isOverSizeLimit = estimatedBytes > STRICT_VIDEO_MAX_BYTES
+    val needsTrimInfo = totalDurationMs > MAX_TRIM_DURATION_MS || isSourceOver100Mb
 
     Box(
         modifier = Modifier
@@ -345,7 +365,11 @@ private fun VideoPreviewTrimmerContent(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (needsTrimInfo) "Trim to 3 min max" else "Preview video",
+                            text = when {
+                                isSourceOver100Mb -> "Trim to 100 MB max"
+                                needsTrimInfo -> "Trim to 3 min max"
+                                else -> "Preview video"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
@@ -364,10 +388,14 @@ private fun VideoPreviewTrimmerContent(
                                 if (sizeLabel.isNotBlank()) {
                                     append(" • ~")
                                     append(sizeLabel)
+                                    append(" / 100 MB")
+                                }
+                                if (isOverSizeLimit) {
+                                    append(" (shorten clip)")
                                 }
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isOverSizeLimit) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.76f)
+                            color = if (isOverSizeLimit) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.78f)
                         )
                     }
                 }
@@ -422,7 +450,7 @@ private fun VideoPreviewTrimmerContent(
                                                     mediaPlayerRef = p
                                                     if (totalDurationMs <= 0L) {
                                                         totalDurationMs = p.duration.toLong().coerceAtLeast(1_000L)
-                                                        trimEndMs = totalDurationMs.coerceAtMost(MAX_TRIM_DURATION_MS)
+                                                        trimEndMs = computeEffectiveMaxTrimMs(totalDurationMs, sizeBytes)
                                                     }
                                                     isPrepared = true
                                                     p.seekTo(trimStartMs.toInt())
@@ -498,6 +526,7 @@ private fun VideoPreviewTrimmerContent(
                 if (totalDurationMs > 0L) {
                     VideoTrimTimelineBar(
                         totalDurationMs = totalDurationMs,
+                        maxTrimDurationMs = effectiveMaxTrimMs,
                         trimStartMs = trimStartMs,
                         trimEndMs = trimEndMs,
                         currentPosMs = currentPosMs,
@@ -643,6 +672,7 @@ private fun VideoPreviewTrimmerContent(
 @Composable
 private fun VideoTrimTimelineBar(
     totalDurationMs: Long,
+    maxTrimDurationMs: Long,
     trimStartMs: Long,
     trimEndMs: Long,
     currentPosMs: Long,
@@ -652,8 +682,10 @@ private fun VideoTrimTimelineBar(
 ) {
     val density = LocalDensity.current
     val safeTotal = totalDurationMs.coerceAtLeast(MIN_TRIM_DURATION_MS)
+    val safeMaxTrim = maxTrimDurationMs.coerceIn(MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal), safeTotal)
     val latestStart by rememberUpdatedState(trimStartMs)
     val latestEnd by rememberUpdatedState(trimEndMs)
+    val latestMaxTrim by rememberUpdatedState(safeMaxTrim)
     val latestOnChange by rememberUpdatedState(onRangeChange)
     val midSec = ((safeTotal / 2L) + 500L) / 1000L
     val totalSec = (safeTotal + 500L) / 1000L
@@ -762,18 +794,18 @@ private fun VideoTrimTimelineBar(
                 .background(Color.White.copy(alpha = 0.92f))
         )
 
-        // Selected 3-minute max draggable trimmer window
+        // Selected <=100 MB (and <=3 min) draggable trimmer window
         Box(
             modifier = Modifier
                 .offset { IntOffset(startPx.roundToInt(), 0) }
                 .width(with(density) { windowWidthPx.toDp() })
                 .fillMaxHeight()
                 .border(2.5.dp, Color(0xFF25D366), RoundedCornerShape(8.dp))
-                .pointerInput(safeTotal, totalWidthPx) {
+                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
                         val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val span = (latestEnd - latestStart).coerceIn(MIN_TRIM_DURATION_MS, MAX_TRIM_DURATION_MS)
+                        val span = (latestEnd - latestStart).coerceIn(MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal), latestMaxTrim)
                         val newStart = (latestStart + deltaMs).coerceIn(0L, (safeTotal - span).coerceAtLeast(0L))
                         val newEnd = (newStart + span).coerceAtMost(safeTotal)
                         latestOnChange(newStart, newEnd, newStart)
@@ -789,12 +821,12 @@ private fun VideoTrimTimelineBar(
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
                 .background(Color(0xFF25D366))
-                .pointerInput(safeTotal, totalWidthPx) {
+                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
                         val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val minStart = (latestEnd - MAX_TRIM_DURATION_MS).coerceAtLeast(0L)
-                        val maxStart = (latestEnd - MIN_TRIM_DURATION_MS).coerceAtLeast(minStart)
+                        val minStart = (latestEnd - latestMaxTrim).coerceAtLeast(0L)
+                        val maxStart = (latestEnd - MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal)).coerceAtLeast(minStart)
                         val newStart = (latestStart + deltaMs).coerceIn(minStart, maxStart)
                         latestOnChange(newStart, latestEnd, newStart)
                     }
@@ -818,12 +850,12 @@ private fun VideoTrimTimelineBar(
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
                 .background(Color(0xFF25D366))
-                .pointerInput(safeTotal, totalWidthPx) {
+                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
                         val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val minEnd = (latestStart + MIN_TRIM_DURATION_MS).coerceAtMost(safeTotal)
-                        val maxEnd = (latestStart + MAX_TRIM_DURATION_MS).coerceAtMost(safeTotal)
+                        val minEnd = (latestStart + MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal)).coerceAtMost(safeTotal)
+                        val maxEnd = (latestStart + latestMaxTrim).coerceAtMost(safeTotal)
                         val newEnd = (latestEnd + deltaMs).coerceIn(minEnd, maxEnd)
                         latestOnChange(latestStart, newEnd, (newEnd - 250L).coerceAtLeast(latestStart))
                     }
