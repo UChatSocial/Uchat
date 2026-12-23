@@ -16,12 +16,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,6 +82,7 @@ import androidx.core.view.WindowCompat
 import com.example.media.AttachmentPolicy
 import com.example.media.VideoMediaHelper
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val MIN_TRIM_DURATION_MS = 1_000L
@@ -93,7 +94,7 @@ private fun computeEffectiveMaxTrimMs(totalDurationMs: Long, sizeBytes: Long): L
     if (totalDurationMs <= 0L) return MAX_TRIM_DURATION_MS
     val safeMin = MIN_TRIM_DURATION_MS.coerceAtMost(totalDurationMs)
     val sizeBasedMaxMs = if (sizeBytes > STRICT_VIDEO_MAX_BYTES) {
-        val safeTargetBytes = (STRICT_VIDEO_MAX_BYTES.toDouble() * TRIM_SIZE_SAFETY_FACTOR)
+        val safeTargetBytes = STRICT_VIDEO_MAX_BYTES.toDouble() * TRIM_SIZE_SAFETY_FACTOR
         ((totalDurationMs.toDouble() * safeTargetBytes) / sizeBytes.toDouble())
             .toLong()
             .coerceIn(safeMin, totalDurationMs)
@@ -104,7 +105,30 @@ private fun computeEffectiveMaxTrimMs(totalDurationMs: Long, sizeBytes: Long): L
 }
 
 /**
- * Activity-root controller for the full-screen Video Preview & 3-Minute Trimmer so pure black
+ * Exact frame-accurate seek helper so trimming always lands precisely on the user's chosen
+ * millisecond instead of snapping backward to an earlier GOP keyframe.
+ */
+private fun MediaPlayer.seekExact(targetMs: Long) {
+    val safeMs = targetMs.coerceAtLeast(0L)
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            seekTo(safeMs, MediaPlayer.SEEK_CLOSEST)
+        } else {
+            seekTo(safeMs.toInt())
+        }
+    }
+}
+
+private enum class TrimDragMode {
+    NONE,
+    LEFT_HANDLE,
+    RIGHT_HANDLE,
+    MOVE_WINDOW,
+    SCRUB_PLAYHEAD
+}
+
+/**
+ * Activity-root controller for the full-screen Video Preview & Trimmer so pure black
  * spans 100% edge-to-edge behind permanent 3-button wire navigation bars on all Android ROMs.
  */
 object VideoPreviewTrimmerController {
@@ -183,6 +207,8 @@ private fun VideoPreviewTrimmerContent(
     var caption by remember { mutableStateOf("") }
     var isPrepared by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isDraggingTrim by remember { mutableStateOf(false) }
+    var resumeAfterDrag by remember { mutableStateOf(true) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
 
     var totalDurationMs by remember(videoUri) { mutableLongStateOf(0L) }
@@ -192,11 +218,33 @@ private fun VideoPreviewTrimmerContent(
     var trimStartMs by remember(videoUri) { mutableLongStateOf(0L) }
     var trimEndMs by remember(videoUri) { mutableLongStateOf(0L) }
     var currentPosMs by remember(videoUri) { mutableLongStateOf(0L) }
+    var lastLiveSeekMs by remember(videoUri) { mutableLongStateOf(0L) }
+    var isSeekInFlight by remember(videoUri) { mutableStateOf(false) }
+    var pendingSeekTargetMs by remember(videoUri) { mutableLongStateOf(-1L) }
+
     val filmstripFrames = remember(videoUri) { mutableStateListOf<Bitmap>() }
     var isLoadingFilmstrip by remember(videoUri) { mutableStateOf(true) }
     var loadError by remember(videoUri) { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = true) { onDismiss() }
+
+    // Safe non-stuttering seek helper that waits for decoder seekComplete before issuing another scrub seek
+    fun requestPlayerSeek(targetMs: Long, force: Boolean = false) {
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        val clamped = targetMs.coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+        currentPosMs = clamped
+        val now = System.currentTimeMillis()
+        val staleInFlight = isSeekInFlight && (now - lastLiveSeekMs > 450L)
+        if (!force && ((isSeekInFlight && !staleInFlight) || now - lastLiveSeekMs < 65L)) {
+            pendingSeekTargetMs = clamped
+            return
+        }
+        lastLiveSeekMs = now
+        isSeekInFlight = true
+        pendingSeekTargetMs = -1L
+        mp.seekExact(clamped)
+    }
 
     // Inspect full original video metadata & auto-clamp initial trim window to <= 100 MB (and <= 3 min)
     LaunchedEffect(videoUri) {
@@ -292,20 +340,23 @@ private fun VideoPreviewTrimmerContent(
         }
     }
 
-    // Keep preview playback looping smoothly strictly inside [trimStartMs, trimEndMs]
-    LaunchedEffect(isPrepared, isPlaying, trimStartMs, trimEndMs) {
-        while (isPrepared && isPlaying && trimEndMs > trimStartMs) {
-            mediaPlayerRef?.let { mp ->
+    // Smooth playback loop strictly constrained inside [trimStartMs, trimEndMs]
+    LaunchedEffect(isPrepared, isPlaying, isDraggingTrim, trimStartMs, trimEndMs) {
+        while (isPrepared && isPlaying && !isDraggingTrim && trimEndMs > trimStartMs) {
+            val mp = mediaPlayerRef
+            if (mp != null && !isSeekInFlight) {
                 runCatching {
                     val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
-                    currentPosMs = pos
-                    if (pos >= trimEndMs || pos < trimStartMs - 400L) {
-                        mp.seekTo(trimStartMs.toInt())
-                        currentPosMs = trimStartMs
+                    if (pos >= trimEndMs - 30L) {
+                        requestPlayerSeek(trimStartMs, force = true)
+                    } else if (pos < trimStartMs - 600L) {
+                        requestPlayerSeek(trimStartMs, force = true)
+                    } else {
+                        currentPosMs = pos
                     }
                 }
             }
-            delay(100L)
+            delay(55L)
         }
     }
 
@@ -326,6 +377,24 @@ private fun VideoPreviewTrimmerContent(
     val isSourceOver100Mb = sizeBytes > STRICT_VIDEO_MAX_BYTES
     val isOverSizeLimit = estimatedBytes > STRICT_VIDEO_MAX_BYTES
     val needsTrimInfo = totalDurationMs > MAX_TRIM_DURATION_MS || isSourceOver100Mb
+    val canSend = loadError == null && totalDurationMs > 0L && !isOverSizeLimit && !isDraggingTrim
+
+    fun togglePlayPause() {
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                isPlaying = false
+            } else {
+                if (currentPosMs < trimStartMs || currentPosMs >= trimEndMs - 120L) {
+                    requestPlayerSeek(trimStartMs, force = true)
+                }
+                mp.start()
+                isPlaying = true
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -335,7 +404,7 @@ private fun VideoPreviewTrimmerContent(
             .testTag("video_preview_trimmer_overlay")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar with Close button & duration/size readout
+            // Top bar with Close button & live size/duration readout
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -380,9 +449,9 @@ private fun VideoPreviewTrimmerContent(
                     if (totalDurationMs > 0L) {
                         Text(
                             text = buildString {
-                                append("Selected ")
+                                append("Clip ")
                                 append(VideoMediaHelper.formatVideoDuration((selectedDurationMs + 500L) / 1000L))
-                                append(" of ")
+                                append(" / ")
                                 append(VideoMediaHelper.formatVideoDuration((totalDurationMs + 500L) / 1000L))
                                 val sizeLabel = VideoMediaHelper.formatCompactSizeMb(estimatedBytes)
                                 if (sizeLabel.isNotBlank()) {
@@ -406,22 +475,7 @@ private fun VideoPreviewTrimmerContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clickable {
-                        val mp = mediaPlayerRef ?: return@clickable
-                        runCatching {
-                            if (mp.isPlaying) {
-                                mp.pause()
-                                isPlaying = false
-                            } else {
-                                if (currentPosMs < trimStartMs || currentPosMs >= trimEndMs - 150L) {
-                                    mp.seekTo(trimStartMs.toInt())
-                                    currentPosMs = trimStartMs
-                                }
-                                mp.start()
-                                isPlaying = true
-                            }
-                        }
-                    },
+                    .clickable { togglePlayPause() },
                 contentAlignment = Alignment.Center
             ) {
                 if (loadError != null) {
@@ -437,8 +491,9 @@ private fun VideoPreviewTrimmerContent(
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
-                                        if (mediaPlayerRef != null) {
-                                            runCatching { mediaPlayerRef?.setDisplay(holder) }
+                                        val existing = mediaPlayerRef
+                                        if (existing != null) {
+                                            runCatching { existing.setDisplay(holder) }
                                             return
                                         }
                                         runCatching {
@@ -446,27 +501,49 @@ private fun VideoPreviewTrimmerContent(
                                                 setDataSource(ctx, videoUri)
                                                 setDisplay(holder)
                                                 setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                                                setOnSeekCompleteListener { p ->
+                                                    isSeekInFlight = false
+                                                    val queued = pendingSeekTargetMs
+                                                    if (queued >= 0L) {
+                                                        pendingSeekTargetMs = -1L
+                                                        lastLiveSeekMs = System.currentTimeMillis()
+                                                        isSeekInFlight = true
+                                                        p.seekExact(queued)
+                                                    } else {
+                                                        runCatching { currentPosMs = p.currentPosition.toLong().coerceAtLeast(0L) }
+                                                    }
+                                                }
                                                 setOnPreparedListener { p ->
                                                     mediaPlayerRef = p
                                                     if (totalDurationMs <= 0L) {
                                                         totalDurationMs = p.duration.toLong().coerceAtLeast(1_000L)
                                                         trimEndMs = computeEffectiveMaxTrimMs(totalDurationMs, sizeBytes)
                                                     }
+                                                    if (uprightWidth <= 0 || uprightHeight <= 0) {
+                                                        if (p.videoWidth > 0 && p.videoHeight > 0) {
+                                                            uprightWidth = p.videoWidth
+                                                            uprightHeight = p.videoHeight
+                                                        }
+                                                    }
                                                     isPrepared = true
-                                                    p.seekTo(trimStartMs.toInt())
+                                                    p.seekExact(trimStartMs)
                                                     p.start()
                                                     isPlaying = true
                                                 }
                                                 setOnCompletionListener {
-                                                    if (isPrepared) {
+                                                    if (isPrepared && !isDraggingTrim) {
+                                                        requestPlayerSeek(trimStartMs, force = true)
                                                         runCatching {
-                                                            seekTo(trimStartMs.toInt())
                                                             start()
+                                                            isPlaying = true
                                                         }
                                                     }
                                                 }
                                                 setOnErrorListener { _, _, _ ->
                                                     loadError = "Unable to preview this video format."
+                                                    isPrepared = false
+                                                    isPlaying = false
+                                                    isSeekInFlight = false
                                                     true
                                                 }
                                                 prepareAsync()
@@ -496,7 +573,7 @@ private fun VideoPreviewTrimmerContent(
                             strokeWidth = 2.5.dp,
                             modifier = Modifier.size(38.dp)
                         )
-                    } else if (!isPlaying) {
+                    } else if (!isPlaying && !isDraggingTrim) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.56f),
                             shape = CircleShape,
@@ -520,7 +597,7 @@ private fun VideoPreviewTrimmerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = safeBottomDp + 12.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = safeBottomDp + 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (totalDurationMs > 0L) {
@@ -532,11 +609,35 @@ private fun VideoPreviewTrimmerContent(
                         currentPosMs = currentPosMs,
                         frames = filmstripFrames,
                         isLoadingFrames = isLoadingFilmstrip,
+                        isDragging = isDraggingTrim,
+                        onDragStart = { mode ->
+                            resumeAfterDrag = if (mode == TrimDragMode.SCRUB_PLAYHEAD) isPlaying else true
+                            isDraggingTrim = true
+                            runCatching { mediaPlayerRef?.pause() }
+                            isPlaying = false
+                        },
                         onRangeChange = { newStart, newEnd, seekToMs ->
                             trimStartMs = newStart
                             trimEndMs = newEnd
-                            currentPosMs = seekToMs
-                            runCatching { mediaPlayerRef?.seekTo(seekToMs.toInt()) }
+                            requestPlayerSeek(seekToMs, force = false)
+                        },
+                        onDragEnd = { mode ->
+                            isDraggingTrim = false
+                            val finalSeekMs = when (mode) {
+                                TrimDragMode.SCRUB_PLAYHEAD -> currentPosMs.coerceIn(trimStartMs, trimEndMs)
+                                // Always jump cleanly to trimStartMs and play that exact trimmed part!
+                                TrimDragMode.LEFT_HANDLE,
+                                TrimDragMode.MOVE_WINDOW,
+                                TrimDragMode.RIGHT_HANDLE,
+                                TrimDragMode.NONE -> trimStartMs
+                            }
+                            requestPlayerSeek(finalSeekMs, force = true)
+                            if (resumeAfterDrag && isPrepared) {
+                                runCatching {
+                                    mediaPlayerRef?.start()
+                                    isPlaying = true
+                                }
+                            }
                         }
                     )
                 }
@@ -576,7 +677,7 @@ private fun VideoPreviewTrimmerContent(
                     }
                 }
 
-                // Recipient badge + range info + circular Send button
+                // Recipient badge + range info + Play/Pause + Send
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -614,21 +715,7 @@ private fun VideoPreviewTrimmerContent(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         IconButton(
-                            onClick = {
-                                val mp = mediaPlayerRef ?: return@IconButton
-                                runCatching {
-                                    if (mp.isPlaying) {
-                                        mp.pause()
-                                        isPlaying = false
-                                    } else {
-                                        if (currentPosMs < trimStartMs || currentPosMs >= trimEndMs - 150L) {
-                                            mp.seekTo(trimStartMs.toInt())
-                                        }
-                                        mp.start()
-                                        isPlaying = true
-                                    }
-                                }
-                            },
+                            onClick = { togglePlayPause() },
                             modifier = Modifier.testTag("video_trimmer_play_toggle")
                         ) {
                             Icon(
@@ -639,14 +726,14 @@ private fun VideoPreviewTrimmerContent(
                         }
 
                         Surface(
-                            color = if (loadError == null && totalDurationMs > 0L && !isOverSizeLimit) {
-                                Color(0xFF25D366)
-                            } else Color(0xFF2E383D),
+                            color = if (canSend) Color(0xFF25D366) else Color(0xFF2E383D),
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = loadError == null && totalDurationMs > 0L && !isOverSizeLimit) {
+                                .clickable(enabled = canSend) {
+                                    runCatching { mediaPlayerRef?.pause() }
+                                    isPlaying = false
                                     onSend(caption.trim(), trimStartMs, trimEndMs)
                                 }
                                 .testTag("video_trimmer_send_button")
@@ -655,9 +742,7 @@ private fun VideoPreviewTrimmerContent(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Send video",
-                                    tint = if (loadError == null && totalDurationMs > 0L && !isOverSizeLimit) {
-                                        Color(0xFF0A1410)
-                                    } else Color.White.copy(alpha = 0.45f),
+                                    tint = if (canSend) Color(0xFF0A1410) else Color.White.copy(alpha = 0.45f),
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -669,6 +754,11 @@ private fun VideoPreviewTrimmerContent(
     }
 }
 
+/**
+ * Silky-smooth unified timeline trimmer:
+ * Uses ONE stationary pointerInput gesture detector on the outer box so dragging handles never
+ * shifts its own coordinate space, eliminating jitter, rubber-banding, and dropped touches.
+ */
 @Composable
 private fun VideoTrimTimelineBar(
     totalDurationMs: Long,
@@ -678,231 +768,338 @@ private fun VideoTrimTimelineBar(
     currentPosMs: Long,
     frames: List<Bitmap>,
     isLoadingFrames: Boolean,
-    onRangeChange: (newStartMs: Long, newEndMs: Long, seekToMs: Long) -> Unit
+    isDragging: Boolean,
+    onDragStart: (TrimDragMode) -> Unit,
+    onRangeChange: (newStartMs: Long, newEndMs: Long, seekToMs: Long) -> Unit,
+    onDragEnd: (TrimDragMode) -> Unit
 ) {
     val density = LocalDensity.current
     val safeTotal = totalDurationMs.coerceAtLeast(MIN_TRIM_DURATION_MS)
-    val safeMaxTrim = maxTrimDurationMs.coerceIn(MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal), safeTotal)
+    val safeMin = MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal)
+    val safeMaxTrim = maxTrimDurationMs.coerceIn(safeMin, safeTotal)
+
     val latestStart by rememberUpdatedState(trimStartMs)
     val latestEnd by rememberUpdatedState(trimEndMs)
     val latestMaxTrim by rememberUpdatedState(safeMaxTrim)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
     val latestOnChange by rememberUpdatedState(onRangeChange)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    val startLabel = VideoMediaHelper.formatVideoDuration((trimStartMs + 500L) / 1000L)
+    val endLabel = VideoMediaHelper.formatVideoDuration((trimEndMs + 500L) / 1000L)
+    val selectedLabel = VideoMediaHelper.formatVideoDuration(((trimEndMs - trimStartMs).coerceAtLeast(0L) + 500L) / 1000L)
     val midSec = ((safeTotal / 2L) + 500L) / 1000L
     val totalSec = (safeTotal + 500L) / 1000L
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(60.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF141A1F))
-            .testTag("video_trimmer_timeline")
-    ) {
-        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val handleWidthDp = 16.dp
-        val handleWidthPx = with(density) { handleWidthDp.toPx() }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        // Active start / selected duration / end time pills directly above the timeline
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = startLabel,
+                color = if (isDragging) Color(0xFF25D366) else Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Surface(
+                color = if (isDragging) Color(0xFF25D366).copy(alpha = 0.22f) else Color(0xFF1F272B),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = "$selectedLabel selected",
+                    color = if (isDragging) Color(0xFF25D366) else Color.White.copy(alpha = 0.88f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                )
+            }
+            Text(
+                text = endLabel,
+                color = if (isDragging) Color(0xFF25D366) else Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
-        val startFrac = (trimStartMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-        val endFrac = (trimEndMs.toFloat() / safeTotal.toFloat()).coerceIn(startFrac, 1f)
-        val playFrac = (currentPosMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF141A1F))
+                .testTag("video_trimmer_timeline")
+        ) {
+            val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val handleWidthDp = 16.dp
+            val handleWidthPx = with(density) { handleWidthDp.toPx() }
+            val hitZonePx = with(density) { 30.dp.toPx() }
 
-        val startPx = startFrac * totalWidthPx
-        val endPx = endFrac * totalWidthPx
-        val windowWidthPx = (endPx - startPx).coerceAtLeast(handleWidthPx * 2.2f)
+            val startFrac = (trimStartMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+            val endFrac = (trimEndMs.toFloat() / safeTotal.toFloat()).coerceIn(startFrac, 1f)
+            val playFrac = (currentPosMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
 
-        // Full original-duration video shots filmstrip (fills left-to-right with thin dividers)
-        Row(modifier = Modifier.fillMaxSize()) {
-            val validFrames = frames.filter { !it.isRecycled }
-            if (validFrames.isNotEmpty()) {
-                validFrames.forEachIndexed { idx, bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Video shot ${idx + 1}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                    if (idx < validFrames.lastIndex) {
-                        Box(
+            val startPx = startFrac * totalWidthPx
+            val endPx = endFrac * totalWidthPx
+            val windowWidthPx = (endPx - startPx).coerceAtLeast(handleWidthPx * 2.2f)
+
+            // Full original-duration video shots filmstrip (fills edge-to-edge with crisp dividers)
+            Row(modifier = Modifier.fillMaxSize()) {
+                val validFrames = frames.filter { !it.isRecycled }
+                if (validFrames.isNotEmpty()) {
+                    validFrames.forEachIndexed { idx, bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Video shot ${idx + 1}",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .width(0.5.dp)
+                                .weight(1f)
                                 .fillMaxHeight()
-                                .background(Color.Black.copy(alpha = 0.45f))
                         )
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF1A232B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        repeat(10) {
+                        if (idx < validFrames.lastIndex) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(0.5.dp)
                                     .fillMaxHeight()
-                                    .background(Color(0xFF232F39))
+                                    .background(Color.Black.copy(alpha = 0.45f))
                             )
                         }
                     }
-                    if (isLoadingFrames) {
-                        Text(
-                            text = "Loading video shots…",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1A232B)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            repeat(10) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .background(Color(0xFF232F39))
+                                )
+                            }
+                        }
+                        if (isLoadingFrames) {
+                            Text(
+                                text = "Loading video shots…",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Dimmed masks outside selected range
-        if (startPx > 0f) {
+            // Dimmed masks outside selected range
+            if (startPx > 0f) {
+                Box(
+                    modifier = Modifier
+                        .width(with(density) { startPx.toDp() })
+                        .fillMaxHeight()
+                        .background(Color.Black.copy(alpha = 0.68f))
+                )
+            }
+            val rightMaskWidthPx = (totalWidthPx - endPx).coerceAtLeast(0f)
+            if (rightMaskWidthPx > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(with(density) { rightMaskWidthPx.toDp() })
+                        .fillMaxHeight()
+                        .background(Color.Black.copy(alpha = 0.68f))
+                )
+            }
+
+            // Selected <=100 MB / <=3 min bracket border (visual only; gestures handled on outer box)
             Box(
                 modifier = Modifier
-                    .width(with(density) { startPx.toDp() })
+                    .offset { IntOffset(startPx.roundToInt(), 0) }
+                    .width(with(density) { windowWidthPx.toDp() })
                     .fillMaxHeight()
-                    .background(Color.Black.copy(alpha = 0.66f))
+                    .border(2.5.dp, Color(0xFF25D366), RoundedCornerShape(8.dp))
             )
-        }
-        val rightMaskWidthPx = (totalWidthPx - endPx).coerceAtLeast(0f)
-        if (rightMaskWidthPx > 0f) {
+
+            // Playhead line with subtle top/bottom anchor dots
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(with(density) { rightMaskWidthPx.toDp() })
+                    .offset { IntOffset((playFrac * totalWidthPx).roundToInt(), 0) }
+                    .width(2.5.dp)
                     .fillMaxHeight()
-                    .background(Color.Black.copy(alpha = 0.66f))
+                    .background(Color.White.copy(alpha = 0.95f))
             )
-        }
 
-        // Playhead indicator line
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((playFrac * totalWidthPx).roundToInt(), 0) }
-                .width(2.dp)
-                .fillMaxHeight()
-                .background(Color.White.copy(alpha = 0.92f))
-        )
-
-        // Selected <=100 MB (and <=3 min) draggable trimmer window
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(startPx.roundToInt(), 0) }
-                .width(with(density) { windowWidthPx.toDp() })
-                .fillMaxHeight()
-                .border(2.5.dp, Color(0xFF25D366), RoundedCornerShape(8.dp))
-                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
-                    detectHorizontalDragGestures { change, dragAmount ->
-                        change.consume()
-                        val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val span = (latestEnd - latestStart).coerceIn(MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal), latestMaxTrim)
-                        val newStart = (latestStart + deltaMs).coerceIn(0L, (safeTotal - span).coerceAtLeast(0L))
-                        val newEnd = (newStart + span).coerceAtMost(safeTotal)
-                        latestOnChange(newStart, newEnd, newStart)
-                    }
-                }
-        )
-
-        // Left trim handle
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((startPx).roundToInt(), 0) }
-                .width(handleWidthDp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                .background(Color(0xFF25D366))
-                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
-                    detectHorizontalDragGestures { change, dragAmount ->
-                        change.consume()
-                        val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val minStart = (latestEnd - latestMaxTrim).coerceAtLeast(0L)
-                        val maxStart = (latestEnd - MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal)).coerceAtLeast(minStart)
-                        val newStart = (latestStart + deltaMs).coerceIn(minStart, maxStart)
-                        latestOnChange(newStart, latestEnd, newStart)
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
+            // Left trim handle (visual capsule)
             Box(
                 modifier = Modifier
-                    .width(2.5.dp)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF0A1410))
-            )
-        }
+                    .offset { IntOffset(startPx.roundToInt(), 0) }
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .background(Color(0xFF25D366)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF0A1410))
+                )
+            }
 
-        // Right trim handle
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((endPx - handleWidthPx).coerceAtLeast(0f).roundToInt(), 0) }
-                .width(handleWidthDp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                .background(Color(0xFF25D366))
-                .pointerInput(safeTotal, totalWidthPx, safeMaxTrim) {
-                    detectHorizontalDragGestures { change, dragAmount ->
-                        change.consume()
-                        val deltaMs = ((dragAmount / totalWidthPx) * safeTotal).roundToLong()
-                        val minEnd = (latestStart + MIN_TRIM_DURATION_MS.coerceAtMost(safeTotal)).coerceAtMost(safeTotal)
-                        val maxEnd = (latestStart + latestMaxTrim).coerceAtMost(safeTotal)
-                        val newEnd = (latestEnd + deltaMs).coerceIn(minEnd, maxEnd)
-                        latestOnChange(latestStart, newEnd, (newEnd - 250L).coerceAtLeast(latestStart))
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
+            // Right trim handle (visual capsule)
             Box(
                 modifier = Modifier
-                    .width(2.5.dp)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF0A1410))
+                    .offset { IntOffset((endPx - handleWidthPx).coerceAtLeast(0f).roundToInt(), 0) }
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                    .background(Color(0xFF25D366)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF0A1410))
+                )
+            }
+
+            // Single stationary gesture layer covering the entire timeline (zero coordinate drift!)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(safeTotal, totalWidthPx) {
+                        var activeMode = TrimDragMode.NONE
+                        var dragStartX = 0f
+                        var initStartMs = 0L
+                        var initEndMs = 0L
+
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                dragStartX = offset.x
+                                initStartMs = latestStart
+                                initEndMs = latestEnd
+                                val sPx = (initStartMs.toFloat() / safeTotal.toFloat()) * totalWidthPx
+                                val ePx = (initEndMs.toFloat() / safeTotal.toFloat()) * totalWidthPx
+                                val distLeft = abs(offset.x - sPx)
+                                val distRight = abs(offset.x - ePx)
+
+                                activeMode = when {
+                                    distLeft <= hitZonePx && distLeft <= distRight -> TrimDragMode.LEFT_HANDLE
+                                    distRight <= hitZonePx -> TrimDragMode.RIGHT_HANDLE
+                                    offset.x in sPx..ePx && (initEndMs - initStartMs) < safeTotal - 100L -> TrimDragMode.MOVE_WINDOW
+                                    offset.x in sPx..ePx -> TrimDragMode.SCRUB_PLAYHEAD
+                                    else -> TrimDragMode.MOVE_WINDOW
+                                }
+                                latestOnDragStart(activeMode)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val totalDeltaX = change.position.x - dragStartX
+                                val deltaMs = ((totalDeltaX / totalWidthPx) * safeTotal).toLong()
+                                val maxTrim = latestMaxTrim
+
+                                when (activeMode) {
+                                    TrimDragMode.LEFT_HANDLE -> {
+                                        val minStart = (initEndMs - maxTrim).coerceAtLeast(0L)
+                                        val maxStart = (initEndMs - safeMin).coerceAtLeast(minStart)
+                                        val newStart = (initStartMs + deltaMs).coerceIn(minStart, maxStart)
+                                        latestOnChange(newStart, initEndMs, newStart)
+                                    }
+                                    TrimDragMode.RIGHT_HANDLE -> {
+                                        val minEnd = (initStartMs + safeMin).coerceAtMost(safeTotal)
+                                        val maxEnd = (initStartMs + maxTrim).coerceAtMost(safeTotal)
+                                        val newEnd = (initEndMs + deltaMs).coerceIn(minEnd, maxEnd)
+                                        latestOnChange(initStartMs, newEnd, (newEnd - 120L).coerceAtLeast(initStartMs))
+                                    }
+                                    TrimDragMode.MOVE_WINDOW -> {
+                                        val span = (initEndMs - initStartMs).coerceIn(safeMin, maxTrim)
+                                        val newStart = (initStartMs + deltaMs).coerceIn(0L, (safeTotal - span).coerceAtLeast(0L))
+                                        val newEnd = (newStart + span).coerceAtMost(safeTotal)
+                                        latestOnChange(newStart, newEnd, newStart)
+                                    }
+                                    TrimDragMode.SCRUB_PLAYHEAD -> {
+                                        val targetMs = ((change.position.x / totalWidthPx) * safeTotal).toLong()
+                                            .coerceIn(initStartMs, initEndMs)
+                                        latestOnChange(initStartMs, initEndMs, targetMs)
+                                    }
+                                    TrimDragMode.NONE -> Unit
+                                }
+                            },
+                            onDragEnd = {
+                                val finishedMode = activeMode
+                                activeMode = TrimDragMode.NONE
+                                latestOnDragEnd(finishedMode)
+                            },
+                            onDragCancel = {
+                                val finishedMode = activeMode
+                                activeMode = TrimDragMode.NONE
+                                latestOnDragEnd(finishedMode)
+                            }
+                        )
+                    }
+                    .pointerInput(safeTotal, totalWidthPx) {
+                        detectTapGestures { offset ->
+                            val tappedMs = ((offset.x / totalWidthPx) * safeTotal).toLong().coerceIn(0L, safeTotal)
+                            if (tappedMs in latestStart..latestEnd) {
+                                latestOnChange(latestStart, latestEnd, tappedMs)
+                            } else {
+                                // Tap outside window shifts the trimmed segment smoothly to start right there
+                                val span = (latestEnd - latestStart).coerceIn(safeMin, latestMaxTrim)
+                                val newStart = tappedMs.coerceIn(0L, (safeTotal - span).coerceAtLeast(0L))
+                                val newEnd = (newStart + span).coerceAtMost(safeTotal)
+                                latestOnDragStart(TrimDragMode.MOVE_WINDOW)
+                                latestOnChange(newStart, newEnd, newStart)
+                                latestOnDragEnd(TrimDragMode.MOVE_WINDOW)
+                            }
+                        }
+                    }
             )
         }
-    }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = "0:00",
-            color = Color.White.copy(alpha = 0.56f),
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 10.sp
-        )
-        if (totalSec >= 4L) {
+        // Clean duration ruler underneath the video shots filmstrip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                text = VideoMediaHelper.formatVideoDuration(midSec),
-                color = Color.White.copy(alpha = 0.45f),
+                text = "0:00",
+                color = Color.White.copy(alpha = 0.56f),
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp
+            )
+            if (totalSec >= 4L) {
+                Text(
+                    text = VideoMediaHelper.formatVideoDuration(midSec),
+                    color = Color.White.copy(alpha = 0.45f),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp
+                )
+            }
+            Text(
+                text = VideoMediaHelper.formatVideoDuration(totalSec),
+                color = Color.White.copy(alpha = 0.56f),
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.sp
             )
         }
-        Text(
-            text = VideoMediaHelper.formatVideoDuration(totalSec),
-            color = Color.White.copy(alpha = 0.56f),
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 10.sp
-        )
-    }
     }
 }
-
-private fun Float.roundToLong(): Long = kotlin.math.round(this).toLong()
 
 private tailrec fun Context.findTrimmerActivityWindow(): android.view.Window? = when (this) {
     is Activity -> window

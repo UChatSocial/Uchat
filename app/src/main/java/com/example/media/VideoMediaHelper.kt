@@ -530,14 +530,20 @@ object VideoMediaHelper {
             }
 
             val indexMap = HashMap<Int, Int>()
-            var maxBufferSize = 256 * 1024
+            val trackIsVideo = HashMap<Int, Boolean>()
+            var maxBufferSize = 1024 * 1024 // 1 MB floor so 1080p/4K keyframes never truncate
+            var hasVideoTrack = false
             for (i in 0 until trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                val isVideo = mime.startsWith("video/")
+                val isAudio = mime.startsWith("audio/")
+                if (isVideo || isAudio) {
                     extractor.selectTrack(i)
                     val dstTrack = runCatching { muxer.addTrack(format) }.getOrNull() ?: continue
                     indexMap[i] = dstTrack
+                    trackIsVideo[i] = isVideo
+                    if (isVideo) hasVideoTrack = true
                     if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         val sz = runCatching { format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0)
                         if (sz > maxBufferSize) maxBufferSize = sz
@@ -552,27 +558,61 @@ object VideoMediaHelper {
             val startUs = (startMs * 1000L).coerceAtLeast(0L)
             val endUs = endMs * 1000L
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val firstSampleTimeUs = extractor.sampleTime.takeIf { it >= 0L } ?: startUs
 
-            val buffer = ByteBuffer.allocate(maxBufferSize.coerceAtLeast(128 * 1024))
+            val buffer = ByteBuffer.allocate(maxBufferSize.coerceAtLeast(512 * 1024))
             val info = MediaCodec.BufferInfo()
+            val lastPtsByDstTrack = HashMap<Int, Long>()
             var wroteAnySample = false
+            var baseTimeUs = -1L
+            var sawVideoKeyframe = !hasVideoTrack
+            var pastEndVideo = false
+            var pastEndAudio = !indexMap.keys.any { trackIsVideo[it] == false }
 
             while (true) {
                 info.offset = 0
                 info.size = extractor.readSampleData(buffer, 0)
                 if (info.size < 0) break
                 val sampleTimeUs = extractor.sampleTime
-                if (sampleTimeUs > endUs) break
                 val srcTrack = extractor.sampleTrackIndex
                 val dstTrack = indexMap[srcTrack]
+                val isVideo = trackIsVideo[srcTrack] == true
+
                 if (dstTrack != null) {
-                    info.presentationTimeUs = (sampleTimeUs - firstSampleTimeUs).coerceAtLeast(0L)
-                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                        MediaCodec.BUFFER_FLAG_KEY_FRAME
-                    } else 0
-                    muxer.writeSampleData(dstTrack, buffer, info)
-                    wroteAnySample = true
+                    if (sampleTimeUs > endUs) {
+                        if (isVideo) pastEndVideo = true else pastEndAudio = true
+                        if (pastEndVideo && pastEndAudio) break
+                        extractor.advance()
+                        continue
+                    }
+
+                    val isKeyFrame = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    if (!sawVideoKeyframe) {
+                        if (isVideo && isKeyFrame) {
+                            sawVideoKeyframe = true
+                            baseTimeUs = sampleTimeUs
+                        } else {
+                            // Skip leading delta frames / pre-roll audio until first clean video keyframe
+                            extractor.advance()
+                            continue
+                        }
+                    } else if (baseTimeUs < 0L) {
+                        baseTimeUs = sampleTimeUs
+                    }
+
+                    if (sampleTimeUs >= baseTimeUs) {
+                        var ptsUs = sampleTimeUs - baseTimeUs
+                        val prevPts = lastPtsByDstTrack[dstTrack]
+                        if (prevPts != null && ptsUs <= prevPts) {
+                            ptsUs = prevPts + 1L
+                        }
+                        lastPtsByDstTrack[dstTrack] = ptsUs
+                        info.presentationTimeUs = ptsUs
+                        info.flags = if (isKeyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        runCatching {
+                            muxer.writeSampleData(dstTrack, buffer, info)
+                            wroteAnySample = true
+                        }
+                    }
                 }
                 extractor.advance()
             }

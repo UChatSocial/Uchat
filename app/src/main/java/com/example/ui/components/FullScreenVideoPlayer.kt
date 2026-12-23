@@ -213,7 +213,7 @@ private fun FullScreenVideoPlayerContent(
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var loudnessEnhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
-    // Live 4-edge Ambient Mode colors (Left, Right, Top, Bottom) synced continuously to the playing video
+    // Live 4-quadrant Ambient Mode colors synced naturally to the video's outer edges
     var ambientColors by remember(payload.localFile.absolutePath) {
         mutableStateOf<AmbientEdgeColors?>(null)
     }
@@ -242,7 +242,7 @@ private fun FullScreenVideoPlayerContent(
         ambientColors = extractInitialAmbientColors(payload.localFile)
     }
 
-    // Real-time ambient color syncing from the live video frame (PixelCopy on API 26+, retriever fallback)
+    // Real-time ambient color syncing from the live video frame with gentle temporal smoothing
     LaunchedEffect(ambientModeEnabled, isPrepared, isPlaying, isInPipMode, surfaceViewRef, payload.localFile.absolutePath) {
         if (!ambientModeEnabled || !isPrepared || isInPipMode) return@LaunchedEffect
         val sampleHandler = Handler(Looper.getMainLooper())
@@ -254,32 +254,32 @@ private fun FullScreenVideoPlayerContent(
                 handler = sampleHandler
             )
             if (liveSample != null) {
-                ambientColors = liveSample
+                ambientColors = blendAmbientColors(ambientColors, liveSample, factor = 0.42f)
             }
-            delay(if (isPlaying) 380L else 950L)
+            delay(if (isPlaying) 320L else 900L)
         }
     }
 
-    val animSpec = tween<Color>(durationMillis = 620, easing = FastOutSlowInEasing)
-    val smoothAmbientLeft by animateColorAsState(
-        targetValue = ambientColors?.left ?: Color.Transparent,
+    val animSpec = tween<Color>(durationMillis = 720, easing = FastOutSlowInEasing)
+    val smoothLeftTop by animateColorAsState(
+        targetValue = ambientColors?.leftTop ?: Color.Black,
         animationSpec = animSpec,
-        label = "ambient_left"
+        label = "ambient_left_top"
     )
-    val smoothAmbientRight by animateColorAsState(
-        targetValue = ambientColors?.right ?: Color.Transparent,
+    val smoothLeftBottom by animateColorAsState(
+        targetValue = ambientColors?.leftBottom ?: Color.Black,
         animationSpec = animSpec,
-        label = "ambient_right"
+        label = "ambient_left_bottom"
     )
-    val smoothAmbientTop by animateColorAsState(
-        targetValue = ambientColors?.top ?: Color.Transparent,
+    val smoothRightTop by animateColorAsState(
+        targetValue = ambientColors?.rightTop ?: Color.Black,
         animationSpec = animSpec,
-        label = "ambient_top"
+        label = "ambient_right_top"
     )
-    val smoothAmbientBottom by animateColorAsState(
-        targetValue = ambientColors?.bottom ?: Color.Transparent,
+    val smoothRightBottom by animateColorAsState(
+        targetValue = ambientColors?.rightBottom ?: Color.Black,
         animationSpec = animSpec,
-        label = "ambient_bottom"
+        label = "ambient_right_bottom"
     )
 
     val naturalAspectRatio = if (videoWidth > 0 && videoHeight > 0) {
@@ -508,73 +508,61 @@ private fun FullScreenVideoPlayerContent(
             }
             .testTag("fullscreen_video_player")
     ) {
-        // Ambient Mode glowing soft aura synced in real time to video colors on both left/right & top/bottom sides
+        // Subtle, true-to-video cinema Ambient Mode matched to all 4 outer video edge quadrants
         if (ambientModeEnabled && ambientColors != null && !isInPipMode) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
-                val maxDim = maxOf(w, h)
+                val radius = maxOf(w, h) * 0.56f
 
-                // Soft edge washes on left & right sides (vivid in both portrait & landscape letterbox bars)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            smoothAmbientLeft.copy(alpha = 0.56f),
-                            smoothAmbientLeft.copy(alpha = 0.16f),
-                            Color.Transparent
-                        ),
-                        startX = 0f,
-                        endX = w * 0.58f
-                    )
+                // 4 balanced quadrant radial blooms (no heavy stacked wash — stays deep, rich, and accurate)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothLeftTop.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(w * 0.08f, h * 0.24f),
+                        radius = radius
+                    ),
+                    center = Offset(w * 0.08f, h * 0.24f),
+                    radius = radius
                 )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothLeftBottom.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(w * 0.08f, h * 0.76f),
+                        radius = radius
+                    ),
+                    center = Offset(w * 0.08f, h * 0.76f),
+                    radius = radius
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothRightTop.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(w * 0.92f, h * 0.24f),
+                        radius = radius
+                    ),
+                    center = Offset(w * 0.92f, h * 0.24f),
+                    radius = radius
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(smoothRightBottom.copy(alpha = 0.34f), Color.Transparent),
+                        center = Offset(w * 0.92f, h * 0.76f),
+                        radius = radius
+                    ),
+                    center = Offset(w * 0.92f, h * 0.76f),
+                    radius = radius
+                )
+
+                // Soft dark outer vignette so corners stay moody and video stays crisp
                 drawRect(
-                    brush = Brush.horizontalGradient(
+                    brush = Brush.radialGradient(
                         colors = listOf(
                             Color.Transparent,
-                            smoothAmbientRight.copy(alpha = 0.16f),
-                            smoothAmbientRight.copy(alpha = 0.56f)
+                            Color.Black.copy(alpha = 0.36f)
                         ),
-                        startX = w * 0.42f,
-                        endX = w
+                        center = Offset(w * 0.5f, h * 0.5f),
+                        radius = maxOf(w, h) * 0.72f
                     )
-                )
-
-                // Deep radial side blooms anchored accurately to screen bounds
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(smoothAmbientLeft.copy(alpha = 0.48f), Color.Transparent),
-                        center = Offset(0f, h * 0.5f),
-                        radius = maxDim * 0.65f
-                    ),
-                    center = Offset(0f, h * 0.5f),
-                    radius = maxDim * 0.65f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(smoothAmbientRight.copy(alpha = 0.48f), Color.Transparent),
-                        center = Offset(w, h * 0.5f),
-                        radius = maxDim * 0.65f
-                    ),
-                    center = Offset(w, h * 0.5f),
-                    radius = maxDim * 0.65f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(smoothAmbientTop.copy(alpha = 0.44f), Color.Transparent),
-                        center = Offset(w * 0.5f, 0f),
-                        radius = maxDim * 0.62f
-                    ),
-                    center = Offset(w * 0.5f, 0f),
-                    radius = maxDim * 0.62f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(smoothAmbientBottom.copy(alpha = 0.44f), Color.Transparent),
-                        center = Offset(w * 0.5f, h),
-                        radius = maxDim * 0.62f
-                    ),
-                    center = Offset(w * 0.5f, h),
-                    radius = maxDim * 0.62f
                 )
             }
         }
@@ -1299,11 +1287,32 @@ private fun formatSpeedLabel(speed: Float): String {
 }
 
 private data class AmbientEdgeColors(
-    val left: Color,
-    val right: Color,
-    val top: Color,
-    val bottom: Color
+    val leftTop: Color,
+    val leftBottom: Color,
+    val rightTop: Color,
+    val rightBottom: Color
 )
+
+private fun blendAmbientColors(
+    previous: AmbientEdgeColors?,
+    next: AmbientEdgeColors,
+    factor: Float
+): AmbientEdgeColors {
+    if (previous == null) return next
+    val t = factor.coerceIn(0.05f, 1f)
+    fun lerp(a: Color, b: Color): Color = Color(
+        red = a.red + (b.red - a.red) * t,
+        green = a.green + (b.green - a.green) * t,
+        blue = a.blue + (b.blue - a.blue) * t,
+        alpha = 1f
+    )
+    return AmbientEdgeColors(
+        leftTop = lerp(previous.leftTop, next.leftTop),
+        leftBottom = lerp(previous.leftBottom, next.leftBottom),
+        rightTop = lerp(previous.rightTop, next.rightTop),
+        rightBottom = lerp(previous.rightBottom, next.rightBottom)
+    )
+}
 
 private suspend fun extractInitialAmbientColors(videoFile: File): AmbientEdgeColors? = withContext(Dispatchers.IO) {
     val thumbFile = VideoMediaHelper.thumbnailFileForVideo(videoFile)
@@ -1328,7 +1337,6 @@ private suspend fun sampleLiveAmbientColors(
     positionMs: Long,
     handler: Handler
 ): AmbientEdgeColors? {
-    // 1. Zero-jank live frame capture directly from SurfaceView via PixelCopy (API 26+)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && surfaceView != null &&
         surfaceView.isAttachedToWindow && surfaceView.width > 0 && surfaceView.height > 0 &&
         surfaceView.holder.surface?.isValid == true
@@ -1336,7 +1344,6 @@ private suspend fun sampleLiveAmbientColors(
         val fromSurface = captureAmbientFromSurface(surfaceView, handler)
         if (fromSurface != null) return fromSurface
     }
-    // 2. Fallback: extract nearest video frame at current playback timestamp
     return extractFrameAmbientColors(videoFile, positionMs)
 }
 
@@ -1408,14 +1415,23 @@ private fun sampleAmbientEdgesFromBitmap(bmp: Bitmap): AmbientEdgeColors? {
     val w = bmp.width
     val h = bmp.height
     if (w <= 0 || h <= 0) return null
-    val left = boostAmbientColor(averageRegionColor(bmp, 0, 0, (w / 3).coerceAtLeast(1), h))
-    val right = boostAmbientColor(averageRegionColor(bmp, ((w * 2) / 3).coerceAtMost(w - 1), 0, w, h))
-    val top = boostAmbientColor(averageRegionColor(bmp, 0, 0, w, (h / 3).coerceAtLeast(1)))
-    val bottom = boostAmbientColor(averageRegionColor(bmp, 0, ((h * 2) / 3).coerceAtMost(h - 1), w, h))
-    return AmbientEdgeColors(left = left, right = right, top = top, bottom = bottom)
+    // Sample strictly the outer 22% borders so ambient glow matches real edge pixels accurately
+    val sideStrip = (w * 0.22f).toInt().coerceAtLeast(1)
+    val midY = (h / 2).coerceAtLeast(1)
+    val leftTop = deepenAmbientColor(averageRegionColor(bmp, 0, 0, sideStrip, midY))
+    val leftBottom = deepenAmbientColor(averageRegionColor(bmp, 0, midY.coerceAtMost(h - 1), sideStrip, h))
+    val rightStart = (w - sideStrip).coerceIn(0, w - 1)
+    val rightTop = deepenAmbientColor(averageRegionColor(bmp, rightStart, 0, w, midY))
+    val rightBottom = deepenAmbientColor(averageRegionColor(bmp, rightStart, midY.coerceAtMost(h - 1), w, h))
+    return AmbientEdgeColors(
+        leftTop = leftTop,
+        leftBottom = leftBottom,
+        rightTop = rightTop,
+        rightBottom = rightBottom
+    )
 }
 
-private fun boostAmbientColor(raw: Color): Color {
+private fun deepenAmbientColor(raw: Color): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.RGBToHSV(
         (raw.red * 255f).toInt().coerceIn(0, 255),
@@ -1423,9 +1439,9 @@ private fun boostAmbientColor(raw: Color): Color {
         (raw.blue * 255f).toInt().coerceIn(0, 255),
         hsv
     )
-    // Lift saturation gently and avoid completely dead black glows while preserving natural hue
-    hsv[1] = (hsv[1] * 1.28f).coerceIn(0.18f, 0.92f)
-    hsv[2] = hsv[2].coerceIn(0.28f, 0.88f)
+    // Stay true to actual video hue & saturation; gently deepen brightness (never force neon on dark scenes)
+    hsv[1] = (hsv[1] * 1.06f).coerceIn(0f, 0.85f)
+    hsv[2] = (hsv[2] * 0.62f).coerceIn(0f, 0.58f)
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
