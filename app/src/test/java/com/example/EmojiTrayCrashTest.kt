@@ -144,4 +144,16 @@ class EmojiTrayCrashTest {
         val unicodes = group0?.emojis?.map { it.unicode }.orEmpty()
         assertEquals(unicodes.distinct().size, unicodes.size)
     }
+
+    @Test
+    fun defaultCatalogHasAllNineCategoriesWithoutDuplicates() {
+        val cats = com.example.ui.components.DefaultEmojiCatalog.categories
+        assertEquals(listOf(0, 1, 3, 4, 5, 6, 7, 8, 9), cats.map { it.id })
+        val allNormalized = cats.flatMap { it.emojis }.map { it.unicode.replace("\uFE0F", "") }
+        assertEquals(allNormalized.distinct().size, allNormalized.size)
+        org.junit.Assert.assertTrue(allNormalized.size >= 700)
+        org.junit.Assert.assertNotNull(SpecialEmojiCatalog.findById("fl_a"))
+        org.junit.Assert.assertNotNull(SpecialEmojiCatalog.findById("ne_b"))
+        org.junit.Assert.assertNotNull(SpecialEmojiCatalog.findById("bd_2"))
+    }
 }

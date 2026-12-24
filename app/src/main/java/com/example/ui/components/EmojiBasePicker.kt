@@ -37,9 +37,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.EmojiFoodBeverage
+import androidx.compose.material.icons.filled.EmojiNature
+import androidx.compose.material.icons.filled.EmojiObjects
+import androidx.compose.material.icons.filled.EmojiPeople
+import androidx.compose.material.icons.filled.EmojiSymbols
+import androidx.compose.material.icons.filled.EmojiTransportation
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -122,16 +132,29 @@ private data class EmojiCategorySpec(
 )
 
 private val EMOJI_CATEGORY_SPECS = listOf(
-    EmojiCategorySpec(0, "Smileys and emotions", "😀"),
-    EmojiCategorySpec(1, "People", "👋"),
-    EmojiCategorySpec(3, "Animals and nature", "🐶"),
-    EmojiCategorySpec(4, "Food and drink", "🍔"),
-    EmojiCategorySpec(5, "Travel and places", "✈️"),
+    EmojiCategorySpec(0, "Smileys & Emotion", "😀"),
+    EmojiCategorySpec(1, "People & Body", "👋"),
+    EmojiCategorySpec(3, "Animals & Nature", "🐶"),
+    EmojiCategorySpec(4, "Food & Drink", "🍔"),
+    EmojiCategorySpec(5, "Travel & Places", "✈️"),
     EmojiCategorySpec(6, "Activities", "⚽"),
     EmojiCategorySpec(7, "Objects", "💡"),
     EmojiCategorySpec(8, "Symbols", "❤️"),
-    EmojiCategorySpec(9, "Flags", "🏁")
+    EmojiCategorySpec(9, "Country Flags", "🏳️")
 )
+
+private fun gboardCategoryIcon(categoryId: Int): ImageVector = when (categoryId) {
+    0 -> Icons.Filled.EmojiEmotions
+    1 -> Icons.Filled.EmojiPeople
+    3 -> Icons.Filled.EmojiNature
+    4 -> Icons.Filled.EmojiFoodBeverage
+    5 -> Icons.Filled.EmojiTransportation
+    6 -> Icons.Filled.EmojiEvents
+    7 -> Icons.Filled.EmojiObjects
+    8 -> Icons.Filled.EmojiSymbols
+    9 -> Icons.Filled.Flag
+    else -> Icons.Filled.EmojiEmotions
+}
 
 private val EMOJIBASE_CDN_URLS = listOf(
     "https://cdn.jsdelivr.net/npm/emojibase-data@18.0.0/en/compact.json",
@@ -157,42 +180,61 @@ sealed interface EmojiCatalogState {
 }
 
 /**
- * Instant starter emojis displayed in <1ms on a brand-new install while the full Emojibase
- * catalog downloads once in the background and caches to disk.
+ * Merges the bundled Gboard-style DefaultEmojiCatalog with online Emojibase metadata so:
+ * - Every curated Gboard emoji appears immediately offline in exact order with skin tones.
+ * - Emojibase search labels/tags enrich matching emojis and extra renderable emojis are appended.
+ * - Zero duplicates exist within or across categories.
  */
-private fun buildStarterCategories(): List<EmojiCategory> = listOf(
-    EmojiCategory(
-        id = 0,
-        title = "Smileys and emotions",
-        iconEmoji = "😀",
-        emojis = listOf(
-            "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂",
-            "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
-            "😘", "😗", "😚", "😙", "😋", "😛", "😜", "🤪",
-            "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨",
-            "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😌",
-            "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢",
-            "🤮", "🤧", "🥵", "🥶", "🥴", "😵", "🤯", "🤠",
-            "🥳", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮",
-            "😯", "😲", "😳", "🥺", "😦", "😧", "😨", "😰",
-            "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓",
-            "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈"
-        ).map { EmojiEntry(unicode = it) }
-    ),
-    EmojiCategory(
-        id = 8,
-        title = "Symbols",
-        iconEmoji = "❤️",
-        emojis = listOf(
-            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
-            "💖", "💗", "💓", "💞", "💕", "💘", "💝", "🔥",
-            "✨", "🎉", "🎊", "💯", "👍", "👎", "👏", "🙏"
-        ).map { EmojiEntry(unicode = it) }
-    )
-)
+private fun mergeWithDefaultCatalog(onlineCategories: List<EmojiCategory>): List<EmojiCategory> {
+    if (onlineCategories.isEmpty()) return DefaultEmojiCatalog.categories
+    val onlineLookup = HashMap<String, EmojiEntry>()
+    val onlineByGroup = HashMap<Int, List<EmojiEntry>>()
+    for (cat in onlineCategories) {
+        onlineByGroup[cat.id] = cat.emojis
+        for (entry in cat.emojis) {
+            val normKey = entry.unicode.replace("\uFE0F", "")
+            onlineLookup.putIfAbsent(normKey, entry)
+        }
+    }
+    val globalSeen = HashSet<String>()
+    return DefaultEmojiCatalog.categories.map { baseCat ->
+        val merged = ArrayList<EmojiEntry>(baseCat.emojis.size + 64)
+        for (baseEntry in baseCat.emojis) {
+            val normKey = baseEntry.unicode.replace("\uFE0F", "")
+            if (!globalSeen.add(normKey)) continue
+            val online = onlineLookup[normKey]
+            val combinedSearch = buildString {
+                if (online != null && online.searchText.isNotBlank()) {
+                    append(online.searchText)
+                    append(' ')
+                }
+                append(baseEntry.searchText)
+            }.trim()
+            val skins = when {
+                !baseEntry.skins.isNullOrEmpty() -> baseEntry.skins
+                online != null && !online.skins.isNullOrEmpty() -> online.skins
+                else -> null
+            }
+            merged.add(
+                baseEntry.copy(
+                    skins = skins,
+                    searchText = combinedSearch
+                )
+            )
+        }
+        val extras = onlineByGroup[baseCat.id].orEmpty()
+        for (extra in extras) {
+            val normKey = extra.unicode.replace("\uFE0F", "")
+            if (globalSeen.add(normKey)) {
+                merged.add(extra)
+            }
+        }
+        baseCat.copy(emojis = merged)
+    }
+}
 
 object EmojiBaseRepository {
-    private val _state = MutableStateFlow<EmojiCatalogState>(EmojiCatalogState.Ready(buildStarterCategories()))
+    private val _state = MutableStateFlow<EmojiCatalogState>(EmojiCatalogState.Ready(DefaultEmojiCatalog.categories))
     val state: StateFlow<EmojiCatalogState> = _state.asStateFlow()
 
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
@@ -264,7 +306,7 @@ object EmojiBaseRepository {
                         val parsed = parseCompactJson(cacheFile.readText())
                         if (parsed.isNotEmpty()) {
                             fullCatalogLoaded = true
-                            return@withContext parsed
+                            return@withContext mergeWithDefaultCatalog(parsed)
                         }
                     }
                 }
@@ -274,7 +316,7 @@ object EmojiBaseRepository {
                     runCatching {
                         val parsedLegacy = parseCompactJson(legacyFile.readText())
                         if (parsedLegacy.isNotEmpty()) {
-                            _state.value = EmojiCatalogState.Ready(parsedLegacy)
+                            _state.value = EmojiCatalogState.Ready(mergeWithDefaultCatalog(parsedLegacy))
                         }
                     }
                 }
@@ -284,13 +326,14 @@ object EmojiBaseRepository {
                     if (!parsed.isNullOrEmpty()) {
                         runCatching { cacheFile.writeText(json) }
                         fullCatalogLoaded = true
-                        return@withContext parsed
+                        return@withContext mergeWithDefaultCatalog(parsed)
                     }
                 }
                 if (cacheFile.exists() && cacheFile.length() > 0L) {
                     runCatching { parseCompactJson(cacheFile.readText()) }
                         .getOrNull()
                         ?.takeIf { it.isNotEmpty() }
+                        ?.let { mergeWithDefaultCatalog(it) }
                 } else {
                     null
                 }
@@ -631,23 +674,27 @@ fun EmojiBasePicker(
                 map[SECTION_RECENT] = idx
                 idx += 1 + safeRecents.size
             }
+            for (cat in loadedCategories) {
+                map[cat.id] = idx
+                idx += 1 + cat.emojis.size
+            }
             map[SECTION_FLASH] = idx
             idx += 1 + SpecialEmojiCatalog.flashLetters.size
             map[SECTION_NEON] = idx
             idx += 1 + SpecialEmojiCatalog.neonLetters.size
             map[SECTION_BIRTHDAY] = idx
             idx += 1 + birthdayAll.size
-            for (cat in loadedCategories) {
-                map[cat.id] = idx
-                idx += 1 + cat.emojis.size
-            }
             map to idx
         }
 
-        val activeSectionId by remember(safeRecents, headerIndices) {
+        val activeSectionId by remember(safeRecents, headerIndices, loadedCategories) {
             derivedStateOf {
                 val firstVisible = gridState.firstVisibleItemIndex
-                var activeId = if (safeRecents.isNotEmpty()) SECTION_RECENT else SECTION_FLASH
+                var activeId = when {
+                    safeRecents.isNotEmpty() -> SECTION_RECENT
+                    loadedCategories.isNotEmpty() -> loadedCategories.first().id
+                    else -> SECTION_FLASH
+                }
                 for ((secId, hIdx) in headerIndices) {
                     if (firstVisible >= hIdx) activeId = secId else break
                 }
@@ -655,7 +702,7 @@ fun EmojiBasePicker(
             }
         }
 
-        // Sleek compact top action bar: [←] [🔍 Search] [🕒] ⚡ ✨ 🎂 😀 👋 ...
+        // Gboard-style top bar: [←] [🔍 Search] [🕒] [9 monochrome icons] [Flash A] [Neon A] [Birthday 2]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -785,29 +832,6 @@ fun EmojiBasePicker(
                         )
                     }
 
-                    listOf(
-                        Triple(SECTION_FLASH, "⚡", "Flash Letters"),
-                        Triple(SECTION_NEON, "✨", "Glowing Neon Letters"),
-                        Triple(SECTION_BIRTHDAY, "🎂", "Birthday Collection")
-                    ).forEach { (secId, icon, label) ->
-                        val selected = activeSectionId == secId
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) activeChipBg else Color.Transparent)
-                                .clickable(role = Role.Button, onClickLabel = label) {
-                                    activeSkinPopupKey = null
-                                    val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
-                                    scope.launch { runCatching { gridState.scrollToItem(target) } }
-                                }
-                                .testTag("emoji_cat_tab_special_$secId")
-                        ) {
-                            Text(text = icon, fontSize = 17.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-
                     loadedCategories.forEach { cat ->
                         val selected = cat.id == activeSectionId
                         Box(
@@ -823,7 +847,43 @@ fun EmojiBasePicker(
                                 }
                                 .testTag("emoji_cat_tab_${cat.id}")
                         ) {
-                            Text(text = cat.iconEmoji, fontSize = 17.sp, maxLines = 1, softWrap = false)
+                            Icon(
+                                imageVector = gboardCategoryIcon(cat.id),
+                                contentDescription = cat.title,
+                                tint = if (selected) activeChipTint else inactiveIconTint,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    // Special animated emoji section previews: A (Flash), B (Neon), 2 (Birthday)
+                    val specialTabSpecs = remember {
+                        listOfNotNull(
+                            SpecialEmojiCatalog.findById("fl_a")?.let { Triple(SECTION_FLASH, it, "Flash Letters") },
+                            SpecialEmojiCatalog.findById("ne_b")?.let { Triple(SECTION_NEON, it, "Glowing Neon Letters") },
+                            SpecialEmojiCatalog.findById("bd_2")?.let { Triple(SECTION_BIRTHDAY, it, "Birthday Collection") }
+                        )
+                    }
+                    specialTabSpecs.forEach { (secId, previewDef, label) ->
+                        val selected = activeSectionId == secId
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) activeChipBg else Color.Transparent)
+                                .clickable(role = Role.Button, onClickLabel = label) {
+                                    activeSkinPopupKey = null
+                                    val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
+                                    scope.launch { runCatching { gridState.scrollToItem(target) } }
+                                }
+                                .testTag("emoji_cat_tab_special_$secId")
+                        ) {
+                            SpecialAnimatedEmoji(
+                                def = previewDef,
+                                timeSecProvider = clockProvider,
+                                size = 24.dp
+                            )
                         }
                     }
                 }
@@ -951,76 +1011,7 @@ fun EmojiBasePicker(
                 }
             }
 
-            // 2. Flash Letters (A–Z, 0–9, +, -, =)
-            if (filteredFlash.isNotEmpty()) {
-                item(
-                    key = "header_flash",
-                    span = { GridItemSpan(maxLineSpan) }
-                ) {
-                    SectionHeaderLabel("Flash Letters (A–Z)")
-                }
-                items(
-                    items = filteredFlash,
-                    key = { "fl_${it.id}" }
-                ) { def ->
-                    SpecialEmojiCell(
-                        def = def,
-                        timeSecProvider = clockProvider,
-                        onClick = {
-                            activeSkinPopupKey = null
-                            emitEmoji(def.token)
-                        }
-                    )
-                }
-            }
-
-            // 3. Glowing Neon Letters (A–Z, 0–9, symbols)
-            if (filteredNeon.isNotEmpty()) {
-                item(
-                    key = "header_neon",
-                    span = { GridItemSpan(maxLineSpan) }
-                ) {
-                    SectionHeaderLabel("Glowing Neon Letters (A–Z)")
-                }
-                items(
-                    items = filteredNeon,
-                    key = { "ne_${it.id}" }
-                ) { def ->
-                    SpecialEmojiCell(
-                        def = def,
-                        timeSecProvider = clockProvider,
-                        onClick = {
-                            activeSkinPopupKey = null
-                            emitEmoji(def.token)
-                        }
-                    )
-                }
-            }
-
-            // 4. Birthday Collection (3D Candles + 32 Animated Icons)
-            if (filteredBirthday.isNotEmpty()) {
-                item(
-                    key = "header_birthday",
-                    span = { GridItemSpan(maxLineSpan) }
-                ) {
-                    SectionHeaderLabel("Birthday Collection")
-                }
-                items(
-                    items = filteredBirthday,
-                    key = { "bd_${it.id}" }
-                ) { def ->
-                    SpecialEmojiCell(
-                        def = def,
-                        timeSecProvider = clockProvider,
-                        onClick = {
-                            activeSkinPopupKey = null
-                            emitEmoji(def.token)
-                        }
-                    )
-                }
-            }
-
-            // 5. All Emojibase v18 Unicode categories
+            // 2. All 9 Gboard-style Unicode categories (Smileys & Emotion through Country Flags)
             when (val state = catalogState) {
                 is EmojiCatalogState.Loading -> {
                     item(key = "unicode_loading", span = { GridItemSpan(maxLineSpan) }) {
@@ -1204,6 +1195,73 @@ fun EmojiBasePicker(
                             }
                         }
                     }
+                }
+            }
+
+            // 3. Special animated emojis placed below Country Flags: Flash Letters, Glowing Neon, Birthday Collection
+            if (filteredFlash.isNotEmpty()) {
+                item(
+                    key = "header_flash",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    SectionHeaderLabel("Flash Letters (A–Z)")
+                }
+                items(
+                    items = filteredFlash,
+                    key = { "fl_${it.id}" }
+                ) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        timeSecProvider = clockProvider,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
+                }
+            }
+
+            if (filteredNeon.isNotEmpty()) {
+                item(
+                    key = "header_neon",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    SectionHeaderLabel("Glowing Neon Letters (A–Z)")
+                }
+                items(
+                    items = filteredNeon,
+                    key = { "ne_${it.id}" }
+                ) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        timeSecProvider = clockProvider,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
+                }
+            }
+
+            if (filteredBirthday.isNotEmpty()) {
+                item(
+                    key = "header_birthday",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    SectionHeaderLabel("Birthday Collection")
+                }
+                items(
+                    items = filteredBirthday,
+                    key = { "bd_${it.id}" }
+                ) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        timeSecProvider = clockProvider,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
                 }
             }
 
