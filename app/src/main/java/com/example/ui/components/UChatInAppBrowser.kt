@@ -1,17 +1,26 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
+import android.os.Message
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -21,6 +30,8 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -32,10 +43,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,7 +79,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,20 +89,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+private val AUTO_DESKTOP_HOSTS = setOf(
+    "web.whatsapp.com",
+    "web.telegram.org"
+)
 
 private const val JS_UNLOCK_MOBILE_VIEWPORT = """
 (function() {
@@ -112,22 +137,57 @@ private const val JS_APPLY_DESKTOP_VIEWPORT = """
   try {
     var head = document.head || document.getElementsByTagName('head')[0];
     var meta = document.querySelector('meta[name="viewport"]');
-    var desired = 'width=1280, initial-scale=0.35, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes';
+    var sw = Math.max(320, Math.min(window.screen.width || 412, window.screen.height || 915));
+    var scale = Math.max(0.28, Math.min(1.0, (sw / 1280).toFixed(3)));
+    var desired = 'width=1280, initial-scale=' + scale + ', minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes';
     if (!meta && head) {
       meta = document.createElement('meta');
       meta.setAttribute('name', 'viewport');
       head.appendChild(meta);
     }
     if (meta) meta.setAttribute('content', desired);
-    if (document.documentElement) {
-      document.documentElement.style.touchAction = 'auto';
-    }
-    if (document.body) {
-      document.body.style.touchAction = 'auto';
-    }
   } catch (e) {}
 })();
 """
+
+private const val JS_IS_VIEWPORT_LOCKED = """
+(function() {
+  try {
+    var docEl = document.documentElement;
+    var body = document.body;
+    if (!docEl || !body) return false;
+    var bStyle = window.getComputedStyle(body);
+    var dStyle = window.getComputedStyle(docEl);
+    var lockedOverflow = bStyle.overflowY === 'hidden' || dStyle.overflowY === 'hidden';
+    var fitsScreen = docEl.scrollHeight <= window.innerHeight + 6;
+    return lockedOverflow || fitsScreen;
+  } catch (e) {
+    return false;
+  }
+})();
+"""
+
+private fun sanitizeMobileChromeUa(rawUa: String): String {
+    if (rawUa.isBlank()) return rawUa
+    return rawUa
+        .replace("; wv", "")
+        .replace(Regex("""\bVersion/\d+(\.\d+)?\s*"""), "")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+}
+
+private fun shouldAutoDesktop(rawUrl: String): Boolean {
+    val host = runCatching { Uri.parse(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+    return host in AUTO_DESKTOP_HOSTS
+}
+
+private fun extractIntentFallbackUrl(intentUri: String): String? {
+    return runCatching {
+        val intent = Intent.parseUri(intentUri, Intent.URI_INTENT_SCHEME)
+        intent.getStringExtra("browser_fallback_url")
+            ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }.getOrNull()
+}
 
 object UChatBrowserController {
     private val _activeUrl = MutableStateFlow<String?>(null)
@@ -202,9 +262,9 @@ object UChatBrowserController {
         android.util.Patterns.EMAIL_ADDRESS.matcher(value.trim()).matches()
 }
 
-private fun applyViewportMode(webView: WebView, desktopMode: Boolean, defaultMobileUa: String) {
+private fun applyViewportMode(webView: WebView, desktopMode: Boolean, cleanMobileUa: String) {
     webView.settings.apply {
-        userAgentString = if (desktopMode) DESKTOP_USER_AGENT else defaultMobileUa
+        userAgentString = if (desktopMode) DESKTOP_USER_AGENT else cleanMobileUa
         useWideViewPort = true
         loadWithOverviewMode = true
         setSupportZoom(true)
@@ -222,7 +282,12 @@ fun UChatInAppBrowserDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+
+    val initialDesktop = remember(initialUrl) { shouldAutoDesktop(initialUrl) }
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var lastRequestedUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var pageTitle by remember(initialUrl) {
         mutableStateOf(runCatching { Uri.parse(initialUrl).host }.getOrNull().orEmpty())
     }
@@ -230,20 +295,47 @@ fun UChatInAppBrowserDialog(
     var isLoading by remember { mutableStateOf(true) }
     var pageVisualReady by remember(initialUrl) { mutableStateOf(false) }
     var errorMessage by remember(initialUrl) { mutableStateOf<String?>(null) }
-    var desktopMode by remember { mutableStateOf(false) }
+    var desktopMode by remember(initialUrl) { mutableStateOf(initialDesktop) }
     var showMenu by remember { mutableStateOf(false) }
     var showPageInfo by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isViewportLockedSpa by remember(initialUrl) { mutableStateOf(initialDesktop) }
 
-    val defaultMobileUa = remember(context) {
-        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+    // Pull-to-refresh state
+    val refreshTriggerPx = remember(density) { with(density) { 68.dp.toPx() } }
+    val maxPullPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val touchSlopPx = remember(context) { ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
+    var pullDistancePx by remember { mutableFloatStateOf(0f) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+
+    val cleanMobileUa = remember(context) {
+        sanitizeMobileChromeUa(runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty())
     }
 
     val hostLabel = remember(currentUrl) {
         runCatching { Uri.parse(currentUrl).host }.getOrNull()?.ifBlank { currentUrl } ?: currentUrl
     }
     val isHttps = remember(currentUrl) { currentUrl.startsWith("https://", ignoreCase = true) }
+
+    // Ensure the full-screen loading cover never traps heavy SPAs like WhatsApp Web or UChat Web
+    LaunchedEffect(currentUrl, pageVisualReady, errorMessage) {
+        if (!pageVisualReady && errorMessage == null) {
+            delay(2500L)
+            pageVisualReady = true
+        }
+    }
+
+    // Automatically stop the pull-to-refresh spinner once loading finishes (with safety timeout)
+    LaunchedEffect(isPullRefreshing, isLoading) {
+        if (isPullRefreshing && !isLoading) {
+            delay(180L)
+            isPullRefreshing = false
+        } else if (isPullRefreshing) {
+            delay(10000L)
+            isPullRefreshing = false
+        }
+    }
 
     BackHandler {
         val wv = webViewRef
@@ -252,6 +344,15 @@ fun UChatInAppBrowserDialog(
         } else {
             onDismiss()
         }
+    }
+
+    fun triggerRefresh() {
+        val wv = webViewRef ?: return
+        errorMessage = null
+        isPullRefreshing = true
+        isLoading = true
+        progress = 10
+        wv.reload()
     }
 
     // Apply safeNavigationBarsPadding ONCE on the outer container so WebView sits flush
@@ -337,8 +438,7 @@ fun UChatInAppBrowserDialog(
                                 leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
-                                    errorMessage = null
-                                    webViewRef?.reload()
+                                    triggerRefresh()
                                 }
                             )
                             DropdownMenuItem(
@@ -376,8 +476,18 @@ fun UChatInAppBrowserDialog(
                                     errorMessage = null
                                     pageVisualReady = false
                                     webViewRef?.let { wv ->
-                                        applyViewportMode(wv, nextDesktop, defaultMobileUa)
-                                        val targetUrl = wv.url?.takeIf { it.startsWith("http") } ?: currentUrl
+                                        applyViewportMode(wv, nextDesktop, cleanMobileUa)
+                                        // If a site redirected a mobile UA to a /download page, reload the requested URL.
+                                        val liveUrl = wv.url.orEmpty()
+                                        val targetUrl = if (
+                                            nextDesktop &&
+                                            liveUrl.contains("/download", ignoreCase = true) &&
+                                            lastRequestedUrl.startsWith("http")
+                                        ) {
+                                            lastRequestedUrl
+                                        } else {
+                                            liveUrl.takeIf { it.startsWith("http") } ?: currentUrl
+                                        }
                                         wv.loadUrl(targetUrl, mapOf("Cache-Control" to "no-cache"))
                                     }
                                 }
@@ -441,7 +551,6 @@ fun UChatInAppBrowserDialog(
             }
         }
 
-        // No duplicate navigation bar padding here — WebView fills all remaining height cleanly.
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -460,17 +569,85 @@ fun UChatInAppBrowserDialog(
                         overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
                         isNestedScrollingEnabled = false
 
-                        // Ensure Compose ancestors never steal scroll or pinch-to-zoom gestures.
+                        // Smart swipe-down-to-refresh + uninterrupted scroll & pinch-to-zoom handler.
+                        var pullStartX = 0f
+                        var pullStartY = 0f
+                        var pullArmed = false
+                        var pullActive = false
+                        var crossedThresholdHaptic = false
+
                         setOnTouchListener { view, event ->
                             when (event.actionMasked) {
-                                MotionEvent.ACTION_DOWN,
-                                MotionEvent.ACTION_POINTER_DOWN,
+                                MotionEvent.ACTION_DOWN -> {
+                                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                                    pullStartX = event.x
+                                    pullStartY = event.y
+                                    pullActive = false
+                                    crossedThresholdHaptic = false
+                                    val inHeaderZone = event.y <= view.height * 0.24f
+                                    pullArmed = !isPullRefreshing &&
+                                        !view.canScrollVertically(-1) &&
+                                        (!isViewportLockedSpa || inHeaderZone)
+                                }
+                                MotionEvent.ACTION_POINTER_DOWN -> {
+                                    // Multi-touch started (pinch-to-zoom) — immediately cancel pull-to-refresh.
+                                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                                    pullArmed = false
+                                    if (pullActive) {
+                                        pullActive = false
+                                        pullDistancePx = 0f
+                                    }
+                                }
                                 MotionEvent.ACTION_MOVE -> {
                                     view.parent?.requestDisallowInterceptTouchEvent(true)
+                                    if (event.pointerCount > 1) {
+                                        pullArmed = false
+                                        if (pullActive) {
+                                            pullActive = false
+                                            pullDistancePx = 0f
+                                        }
+                                        return@setOnTouchListener false
+                                    }
+                                    if (pullArmed) {
+                                        val dx = event.x - pullStartX
+                                        val dy = event.y - pullStartY
+                                        if (!pullActive) {
+                                            if (dy > touchSlopPx * 1.6f && dy > abs(dx) * 1.6f && !view.canScrollVertically(-1)) {
+                                                pullActive = true
+                                            } else if (dy < -touchSlopPx || abs(dx) > touchSlopPx * 1.8f) {
+                                                pullArmed = false
+                                            }
+                                        }
+                                        if (pullActive) {
+                                            if (dy <= 0f) {
+                                                pullDistancePx = 0f
+                                                pullActive = false
+                                            } else {
+                                                val damped = (dy * 0.52f).coerceIn(0f, maxPullPx)
+                                                pullDistancePx = damped
+                                                if (damped >= refreshTriggerPx && !crossedThresholdHaptic) {
+                                                    crossedThresholdHaptic = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                } else if (damped < refreshTriggerPx) {
+                                                    crossedThresholdHaptic = false
+                                                }
+                                                return@setOnTouchListener true
+                                            }
+                                        }
+                                    }
                                 }
-                                MotionEvent.ACTION_UP,
-                                MotionEvent.ACTION_CANCEL -> {
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                     view.parent?.requestDisallowInterceptTouchEvent(false)
+                                    val shouldTrigger = pullActive && pullDistancePx >= refreshTriggerPx &&
+                                        event.actionMasked == MotionEvent.ACTION_UP
+                                    pullArmed = false
+                                    pullActive = false
+                                    crossedThresholdHaptic = false
+                                    pullDistancePx = 0f
+                                    if (shouldTrigger) {
+                                        triggerRefresh()
+                                        return@setOnTouchListener true
+                                    }
                                 }
                             }
                             false
@@ -493,23 +670,24 @@ fun UChatInAppBrowserDialog(
                             databaseEnabled = true
                             cacheMode = WebSettings.LOAD_DEFAULT
                             loadsImagesAutomatically = true
-                            javaScriptCanOpenWindowsAutomatically = false
+                            mediaPlaybackRequiresUserGesture = false
+                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportMultipleWindows(true)
                             allowFileAccess = false
                             allowContentAccess = false
                             @Suppress("DEPRECATION")
                             allowFileAccessFromFileURLs = false
                             @Suppress("DEPRECATION")
                             allowUniversalAccessFromFileURLs = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            setSupportMultipleWindows(false)
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         }
-                        applyViewportMode(this, desktopMode, defaultMobileUa)
+                        applyViewportMode(this, desktopMode, cleanMobileUa)
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress
                                 isLoading = newProgress < 100
-                                if (newProgress >= 45 && errorMessage == null) {
+                                if (newProgress >= 25 && errorMessage == null) {
                                     pageVisualReady = true
                                 }
                             }
@@ -517,34 +695,106 @@ fun UChatInAppBrowserDialog(
                             override fun onReceivedTitle(view: WebView?, title: String?) {
                                 if (!title.isNullOrBlank()) pageTitle = title
                             }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                val tempView = WebView(ctx).apply {
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            popupView: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val popupUrl = request?.url?.toString().orEmpty()
+                                            if (popupUrl.startsWith("http://", true) || popupUrl.startsWith("https://", true)) {
+                                                currentWebView.loadUrl(popupUrl)
+                                            } else if (popupUrl.startsWith("mailto:", true)) {
+                                                UChatBrowserController.openEmailApp(ctx, popupUrl)
+                                            }
+                                            popupView?.destroy()
+                                            return true
+                                        }
+                                    }
+                                }
+                                transport.webView = tempView
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                if (request == null) return
+                                val allowedResources = mutableListOf<String>()
+                                request.resources.forEach { res ->
+                                    when (res) {
+                                        PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> allowedResources.add(res)
+                                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
+                                                PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                allowedResources.add(res)
+                                            }
+                                        }
+                                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                                                PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                allowedResources.add(res)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (allowedResources.isNotEmpty()) {
+                                    request.grant(allowedResources.toTypedArray())
+                                } else {
+                                    request.deny()
+                                }
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: GeolocationPermissions.Callback?
+                            ) {
+                                callback?.invoke(origin, false, false)
+                            }
                         }
 
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
                                 errorMessage = null
-                                if (!url.isNullOrBlank()) currentUrl = url
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    currentUrl = url
+                                }
                             }
 
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
                                 super.onPageCommitVisible(view, url)
                                 pageVisualReady = true
-                                view?.evaluateJavascript(
-                                    if (desktopMode) JS_APPLY_DESKTOP_VIEWPORT else JS_UNLOCK_MOBILE_VIEWPORT,
-                                    null
-                                )
+                                if (desktopMode) {
+                                    view?.evaluateJavascript(JS_APPLY_DESKTOP_VIEWPORT, null)
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
                                 pageVisualReady = true
-                                if (!url.isNullOrBlank()) currentUrl = url
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    currentUrl = url
+                                }
                                 val t = view?.title
                                 if (!t.isNullOrBlank()) pageTitle = t
                                 view?.evaluateJavascript(
                                     if (desktopMode) JS_APPLY_DESKTOP_VIEWPORT else JS_UNLOCK_MOBILE_VIEWPORT,
                                     null
                                 )
+                                view?.evaluateJavascript(JS_IS_VIEWPORT_LOCKED) { result ->
+                                    isViewportLockedSpa = result?.trim() == "true"
+                                }
+                                runCatching { CookieManager.getInstance().flush() }
                             }
 
                             override fun onReceivedError(
@@ -552,12 +802,48 @@ fun UChatInAppBrowserDialog(
                                 request: WebResourceRequest?,
                                 error: WebResourceError?
                             ) {
-                                if (request?.isForMainFrame == true) {
-                                    isLoading = false
-                                    pageVisualReady = true
-                                    errorMessage = error?.description?.toString()?.ifBlank { null }
-                                        ?: "Unable to load this page. Check your internet connection."
+                                if (request?.isForMainFrame != true) return
+                                val desc = error?.description?.toString().orEmpty()
+                                // Ignore benign aborted/cancelled redirects triggered by modern SPAs.
+                                if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
+                                    desc.contains("ERR_CACHE_MISS", ignoreCase = true)
+                                ) {
+                                    return
                                 }
+                                isLoading = false
+                                isPullRefreshing = false
+                                pageVisualReady = true
+                                errorMessage = desc.ifBlank {
+                                    "Unable to load this page. Check your internet connection."
+                                }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?
+                            ) {
+                                // Never bypass SSL errors; cancel safely and show a clear message.
+                                handler?.cancel()
+                                val errHost = runCatching { Uri.parse(error?.url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                val curHost = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+                                if (errHost.isBlank() || errHost.equals(curHost, ignoreCase = true)) {
+                                    isLoading = false
+                                    isPullRefreshing = false
+                                    pageVisualReady = true
+                                    errorMessage = "Secure connection (SSL) could not be verified for this site."
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                isLoading = false
+                                isPullRefreshing = false
+                                pageVisualReady = true
+                                errorMessage = "This page closed to free up memory. Tap Retry to reload."
+                                return true
                             }
 
                             override fun shouldOverrideUrlLoading(
@@ -566,14 +852,44 @@ fun UChatInAppBrowserDialog(
                             ): Boolean {
                                 val uri = request?.url ?: return false
                                 val scheme = uri.scheme?.lowercase().orEmpty()
-                                if (scheme == "mailto") {
-                                    UChatBrowserController.openEmailApp(ctx, uri.toString())
-                                    return true
+                                return when (scheme) {
+                                    "http", "https", "about", "blob", "data" -> {
+                                        if (request.isForMainFrame && (scheme == "http" || scheme == "https")) {
+                                            lastRequestedUrl = uri.toString()
+                                            if (shouldAutoDesktop(uri.toString()) && !desktopMode) {
+                                                desktopMode = true
+                                                view?.let { wv ->
+                                                    applyViewportMode(wv, true, cleanMobileUa)
+                                                    wv.loadUrl(uri.toString())
+                                                }
+                                                return true
+                                            }
+                                        }
+                                        false
+                                    }
+                                    "mailto" -> {
+                                        UChatBrowserController.openEmailApp(ctx, uri.toString())
+                                        true
+                                    }
+                                    "tel", "sms" -> {
+                                        runCatching {
+                                            ctx.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        }
+                                        true
+                                    }
+                                    "intent" -> {
+                                        val fallback = extractIntentFallbackUrl(uri.toString())
+                                        if (fallback != null) {
+                                            view?.loadUrl(fallback)
+                                        }
+                                        true
+                                    }
+                                    else -> true
                                 }
-                                if (scheme == "http" || scheme == "https") {
-                                    return false
-                                }
-                                return true
                             }
                         }
                         loadUrl(initialUrl)
@@ -581,6 +897,54 @@ fun UChatInAppBrowserDialog(
                 },
                 update = { /* keep live navigation state intact */ }
             )
+
+            // Smooth swipe-down-to-refresh indicator badge
+            val targetOffsetDp = when {
+                isPullRefreshing -> 16.dp
+                pullDistancePx > 0f -> with(density) { (pullDistancePx - 36.dp.toPx()).toDp() }
+                else -> (-52).dp
+            }
+            val animatedOffsetY by animateDpAsState(
+                targetValue = targetOffsetDp,
+                animationSpec = if (pullDistancePx > 0f) tween(durationMillis = 0) else spring(stiffness = 500f),
+                label = "browser_pull_refresh_offset"
+            )
+            if (isPullRefreshing || pullDistancePx > 0f) {
+                val pullFraction = (pullDistancePx / refreshTriggerPx).coerceIn(0f, 1f)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = animatedOffsetY)
+                        .size(40.dp)
+                        .testTag("browser_pull_refresh_indicator")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isPullRefreshing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Pull to refresh",
+                                tint = if (pullFraction >= 1f) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .rotate(pullFraction * 270f)
+                            )
+                        }
+                    }
+                }
+            }
 
             // Crisp loading surface prevents any black screen while DNS/HTML/CSS initialize.
             androidx.compose.animation.AnimatedVisibility(
