@@ -260,6 +260,7 @@ class MainActivity : ComponentActivity() {
             NotificationHelper.ensureChannels(this@MainActivity)
             AppIconManager.syncFromPackageManager(this@MainActivity)
             com.example.data.klipy.KlipyClient.warmUpAsync(this@MainActivity)
+            com.example.ui.components.EmojiBaseRepository.ensureLoaded(this@MainActivity)
         }
         applyCallLockscreenFlags(intent)
         captureIncomingIntent(intent)

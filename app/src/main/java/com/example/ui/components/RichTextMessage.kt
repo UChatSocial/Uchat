@@ -351,26 +351,28 @@ fun ExpandableLinkableText(
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     val inlineContent: Map<String, InlineTextContent> = if (hasSpecialEmojis) {
-        val sharedClockSec = rememberSpecialEmojiClockSec()
+        val clockState = rememberSpecialEmojiClockState()
         val baseFontSp = if (style.fontSize.value.isNaN() || style.fontSize.value <= 0f) 15f else style.fontSize.value
         val placeholderSp = if (isOnlySpecialBig) 48.sp else maxOf(26f, baseFontSp * 1.48f).sp
         val drawDp = if (isOnlySpecialBig) 46.dp else maxOf(24f, baseFontSp * 1.40f).dp
-        specialIds.mapNotNull { id ->
-            val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
-            "ue:$id" to InlineTextContent(
-                placeholder = Placeholder(
-                    width = placeholderSp,
-                    height = placeholderSp,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
-                )
-            ) {
-                SpecialAnimatedEmoji(
-                    def = def,
-                    size = drawDp,
-                    sharedTimeSec = sharedClockSec
-                )
-            }
-        }.toMap()
+        remember(specialIds, placeholderSp, drawDp) {
+            specialIds.mapNotNull { id ->
+                val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
+                "ue:$id" to InlineTextContent(
+                    placeholder = Placeholder(
+                        width = placeholderSp,
+                        height = placeholderSp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                    )
+                ) {
+                    SpecialAnimatedEmoji(
+                        def = def,
+                        timeSecProvider = { clockState.value },
+                        size = drawDp
+                    )
+                }
+            }.toMap()
+        }
     } else {
         emptyMap()
     }

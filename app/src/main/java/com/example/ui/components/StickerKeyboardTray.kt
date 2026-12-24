@@ -1,393 +1,275 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.EmojiEmotions
-import androidx.compose.material.icons.filled.GifBox
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.outlined.StickyNote2
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
-import com.example.R
 import com.example.data.klipy.KlipyMediaItem
 import com.example.data.klipy.KlipyMediaKind
 import com.example.ui.theme.LocalUChatColors
+import kotlinx.coroutines.launch
 
-private enum class TrayTab { STICKERS, GIFS, EMOJIS }
-private const val PACK_KLIPY_STICKERS = "klipy_online_stickers"
+private enum class TrayPage(val label: String, val testTag: String) {
+    EMOJI("Emoji", "tray_tab_emojis"),
+    GIFS("GIFs", "tray_tab_gifs"),
+    STICKERS("Stickers", "tray_tab_stickers")
+}
 
 /**
- * Keyboard-height sticker, GIF, and animated-emoji picker tray docked directly beneath
- * the chat composer like WhatsApp and Telegram, with top pack switchers, KLIPY online
- * GIFs & Stickers, and a bottom Stickers / GIFs / Emojis tab strip.
+ * Telegram-style frosted-glass, swipeable media tray extending edge-to-edge behind the
+ * transparent system navigation bar so emojis, GIFs, and stickers remain visible underneath.
+ *
+ * Tab order: Emoji -> GIFs -> Stickers (swipe horizontally or tap the floating glass pill).
+ * Stickers open directly into KLIPY search & packs without legacy UChat Original / Online tags.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StickerKeyboardTray(
     customerId: String,
-    onSelectSticker: (ChatSticker) -> Unit,
     onSelectEmoji: (String) -> Unit,
     onBackspaceEmoji: () -> Unit,
-    onSelectAnimatedEmoji: (AnimatedEmojiItem) -> Unit = {},
     onSelectKlipyGif: (KlipyMediaItem) -> Unit,
     onSelectKlipySticker: (KlipyMediaItem) -> Unit,
     onSwitchToKeyboard: () -> Unit,
+    onSelectSticker: (ChatSticker) -> Unit = {},
+    onSelectAnimatedEmoji: (AnimatedEmojiItem) -> Unit = {},
+    navBarBottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
-    var activeTab by remember { mutableStateOf(TrayTab.STICKERS) }
-    var selectedStickerPackId by remember { mutableStateOf(UChatStickerPack.packs.first().id) }
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val pages = remember { TrayPage.entries }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pages.size })
+    val scope = rememberCoroutineScope()
 
-    val activeStickerPack = remember(selectedStickerPackId) {
-        UChatStickerPack.packs.firstOrNull { it.id == selectedStickerPackId }
-            ?: UChatStickerPack.packs.first()
+    val trayShape = remember { RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) }
+    val trayBrush = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xF0181B20),
+                    0.55f to Color(0xE813161A),
+                    1.00f to Color(0xD90E1013)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xF2F7F9FC),
+                    0.55f to Color(0xEBF2F5F9),
+                    1.00f to Color(0xDFECEFF4)
+                )
+            )
+        }
     }
+    val topRimColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f)
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
+    // Extra padding inside scrollable grids so the last row clears the floating glass pill AND nav bar
+    val gridBottomPadding = navBarBottomPadding + 74.dp
+
+    val glassPillBg = if (isDark) Color(0xCC24292E) else Color(0xDDEEF2F7)
+    val glassPillBorder = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.09f)
+    val activeSegBg = if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.92f)
+    val activeTextColor = if (isDark) Color.White else Color(0xFF111827)
+    val inactiveTextColor = if (isDark) Color.White.copy(alpha = 0.68f) else Color(0xFF4B5563)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(324.dp)
+            .height(324.dp + navBarBottomPadding)
+            .clip(trayShape)
+            .background(trayBrush)
+            .border(width = 0.75.dp, color = topRimColor, shape = trayShape)
             .testTag("sticker_keyboard_tray")
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            HorizontalDivider(color = LocalUChatColors.current.divider)
-
-            // Top Pack Switcher Bar (for Stickers and Emojis tabs; GIFs uses search + category bar inside KlipyMediaTrayContent)
-            when (activeTab) {
-                TrayTab.STICKERS -> {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                            .padding(vertical = 6.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        items(UChatStickerPack.packs, key = { it.id }) { pack ->
-                            val selected = selectedStickerPackId == pack.id
-                            Surface(
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else LocalUChatColors.current.divider,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable { selectedStickerPackId = pack.id }
-                                    .testTag("sticker_pack_tab_${pack.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (pack.tabDrawableRes != null) {
-                                        Image(
-                                            painter = painterResource(id = pack.tabDrawableRes),
-                                            contentDescription = pack.title,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    } else {
-                                        Text(text = pack.tabIconEmoji, fontSize = 16.sp)
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = pack.title,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-
-                        // Online KLIPY Stickers pack tab
-                        item(key = PACK_KLIPY_STICKERS) {
-                            val selected = selectedStickerPackId == PACK_KLIPY_STICKERS
-                            Surface(
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else LocalUChatColors.current.divider,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable { selectedStickerPackId = PACK_KLIPY_STICKERS }
-                                    .testTag("sticker_pack_tab_$PACK_KLIPY_STICKERS")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(text = "✨", fontSize = 16.sp)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Online Stickers",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
-                }
-                TrayTab.EMOJIS, TrayTab.GIFS -> Unit
-            }
-
-            // Main Grid Content
-            when {
-                activeTab == TrayTab.GIFS -> {
-                    KlipyMediaTrayContent(
-                        kind = KlipyMediaKind.GIFS,
-                        customerId = customerId,
-                        onSelectItem = onSelectKlipyGif,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                activeTab == TrayTab.STICKERS && selectedStickerPackId == PACK_KLIPY_STICKERS -> {
-                    KlipyMediaTrayContent(
-                        kind = KlipyMediaKind.STICKERS,
-                        customerId = customerId,
-                        onSelectItem = onSelectKlipySticker,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                activeTab == TrayTab.STICKERS -> {
-                    val isOriginalPack = activeStickerPack.id == UChatStickerPack.PACK_UCHAT_ORIGINAL
-                    val gridColumns = if (isOriginalPack) 3 else 4
-                    var lastBurstStickerId by remember(activeStickerPack.id) { mutableStateOf<String?>(null) }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(gridColumns),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("sticker_pack_grid"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(activeStickerPack.stickers, key = { it.id }) { sticker ->
-                            val isPineapple = sticker is ChatSticker.AnimatedPineappleSticker
-                            var burstTick by remember(sticker.id) { mutableIntStateOf(0) }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .zIndex(if (isPineapple && lastBurstStickerId == sticker.id) 10f else 0f)
-                                    .then(
-                                        if (isPineapple) {
-                                            Modifier.graphicsLayer { clip = false }
-                                        } else {
-                                            Modifier.clip(RoundedCornerShape(14.dp))
-                                        }
-                                    )
-                                    .clickable(onClickLabel = "Send ${sticker.label} sticker") {
-                                        if (isPineapple) {
-                                            burstTick++
-                                            lastBurstStickerId = sticker.id
-                                        }
-                                        onSelectSticker(sticker)
-                                    }
-                                    .padding(3.dp)
-                                    .testTag("sticker_item_${sticker.id}")
-                            ) {
-                                StickerArtwork(
-                                    sticker = sticker,
-                                    burstSignal = burstTick,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                    }
-                }
-                else -> {
+        // Swipeable full-bleed pages extending behind both the floating glass pill and transparent nav bar
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("sticker_tray_pager")
+        ) { pageIdx ->
+            when (pages[pageIdx]) {
+                TrayPage.EMOJI -> {
                     EmojiBasePicker(
                         onEmojiSelected = onSelectEmoji,
                         onBackspace = onBackspaceEmoji,
                         onBackClick = onSwitchToKeyboard,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                        contentBottomPadding = gridBottomPadding,
+                        showBackspaceInTopBar = false,
+                        transparentBackground = true,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-            }
-
-            HorizontalDivider(color = LocalUChatColors.current.divider)
-
-            // Bottom Tab Bar: Stickers | GIFs | Emojis + Keyboard toggle (like Telegram & WhatsApp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    TrayBottomTabPill(
-                        label = stringResource(R.string.tray_tab_stickers),
-                        selected = activeTab == TrayTab.STICKERS,
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Outlined.StickyNote2,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        },
-                        onClick = { activeTab = TrayTab.STICKERS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tray_tab_stickers")
-                    )
-                    TrayBottomTabPill(
-                        label = stringResource(R.string.tray_tab_gifs),
-                        selected = activeTab == TrayTab.GIFS,
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Filled.GifBox,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        },
-                        onClick = { activeTab = TrayTab.GIFS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tray_tab_gifs")
-                    )
-                    TrayBottomTabPill(
-                        label = stringResource(R.string.tray_tab_emojis),
-                        selected = activeTab == TrayTab.EMOJIS,
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Filled.EmojiEmotions,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        },
-                        onClick = { activeTab = TrayTab.EMOJIS },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tray_tab_emojis")
+                TrayPage.GIFS -> {
+                    KlipyMediaTrayContent(
+                        kind = KlipyMediaKind.GIFS,
+                        customerId = customerId,
+                        onSelectItem = onSelectKlipyGif,
+                        contentBottomPadding = gridBottomPadding,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-
-                Spacer(Modifier.width(6.dp))
-
-                IconButton(
-                    onClick = onSwitchToKeyboard,
-                    modifier = Modifier.testTag("sticker_tray_keyboard_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Keyboard,
-                        contentDescription = "Switch to keyboard",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                TrayPage.STICKERS -> {
+                    KlipyMediaTrayContent(
+                        kind = KlipyMediaKind.STICKERS,
+                        customerId = customerId,
+                        onSelectItem = onSelectKlipySticker,
+                        contentBottomPadding = gridBottomPadding,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun TrayBottomTabPill(
-    label: String,
-    selected: Boolean,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        },
-        contentColor = if (selected) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        shape = RoundedCornerShape(50),
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        // Subtle soft bottom scrim so 3-button nav icons remain legible while emojis shine clearly through
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(navBarBottomPadding + 28.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            if (isDark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.28f)
+                        )
+                    )
+                )
+        )
+
+        // Floating Telegram-style frosted glass bottom bar: [ Emoji | GIFs | Stickers ] + [⌫]
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 10.dp, bottom = navBarBottomPadding + 10.dp)
         ) {
-            icon()
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
+            Surface(
+                color = glassPillBg,
+                shape = RoundedCornerShape(50),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .border(0.75.dp, glassPillBorder, RoundedCornerShape(50))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(4.dp)
+                ) {
+                    pages.forEachIndexed { idx, page ->
+                        val selected = pagerState.currentPage == idx
+                        val pillColor by animateColorAsState(
+                            targetValue = if (selected) activeSegBg else Color.Transparent,
+                            label = "tray_tab_pill_bg"
+                        )
+                        val labelColor by animateColorAsState(
+                            targetValue = if (selected) activeTextColor else inactiveTextColor,
+                            label = "tray_tab_pill_fg"
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pillColor)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Tab
+                                ) {
+                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                }
+                                .padding(horizontal = 16.dp)
+                                .testTag(page.testTag)
+                        ) {
+                            Text(
+                                text = page.label,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = labelColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating circular frosted-glass Backspace button on Emoji tab (matches Telegram screenshot)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = pagerState.currentPage == 0,
+                enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                exit = fadeOut() + scaleOut(targetScale = 0.8f),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Delete") { onBackspaceEmoji() }
+                        .testTag("emoji_floating_backspace_btn")
+                ) {
+                    Surface(
+                        color = glassPillBg,
+                        shape = CircleShape,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .border(0.75.dp, glassPillBorder, CircleShape)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                contentDescription = "Delete",
+                                tint = activeTextColor.copy(alpha = 0.9f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

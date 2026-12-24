@@ -61,6 +61,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -109,6 +110,7 @@ fun KlipyMediaTrayContent(
     kind: KlipyMediaKind,
     customerId: String,
     onSelectItem: (KlipyMediaItem) -> Unit,
+    contentBottomPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -321,13 +323,13 @@ fun KlipyMediaTrayContent(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isDarkTray = LocalUChatColors.current.isDarkTheme
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                color = if (isDarkTray) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.06f),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(38.dp)
-                    .border(1.dp, LocalUChatColors.current.divider, RoundedCornerShape(50))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -506,7 +508,12 @@ fun KlipyMediaTrayContent(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("klipy_grid_${kind.pathSegment}"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(
+                            start = 10.dp,
+                            end = 10.dp,
+                            top = 6.dp,
+                            bottom = contentBottomPadding
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {

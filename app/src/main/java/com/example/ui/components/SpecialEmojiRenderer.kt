@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -39,9 +40,9 @@ import kotlin.math.sin
 private const val SHARED_CLOCK_DURATION_MS = 62_400
 
 @Composable
-fun rememberSpecialEmojiClockSec(): Float {
+fun rememberSpecialEmojiClockState(): State<Float> {
     val transition = rememberInfiniteTransition(label = "uchat_special_emoji_clock")
-    val t by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0f,
         targetValue = 62.4f,
         animationSpec = infiniteRepeatable(
@@ -50,6 +51,11 @@ fun rememberSpecialEmojiClockSec(): Float {
         ),
         label = "special_emoji_time_sec"
     )
+}
+
+@Composable
+fun rememberSpecialEmojiClockSec(): Float {
+    val t by rememberSpecialEmojiClockState()
     return t
 }
 
@@ -93,7 +99,35 @@ fun SpecialAnimatedEmoji(
     sharedTimeSec: Float? = null,
     modifier: Modifier = Modifier
 ) {
-    val timeSec = sharedTimeSec ?: rememberSpecialEmojiClockSec()
+    if (sharedTimeSec != null) {
+        SpecialAnimatedEmoji(
+            def = def,
+            timeSecProvider = { sharedTimeSec },
+            size = size,
+            modifier = modifier
+        )
+    } else {
+        val clockState = rememberSpecialEmojiClockState()
+        SpecialAnimatedEmoji(
+            def = def,
+            timeSecProvider = { clockState.value },
+            size = size,
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * Draw-phase-only animated emoji renderer: reads [timeSecProvider] strictly inside `Canvas`
+ * so enclosing grids, pickers, and chat bubbles perform ZERO recompositions per animation frame.
+ */
+@Composable
+fun SpecialAnimatedEmoji(
+    def: SpecialEmojiDef,
+    timeSecProvider: () -> Float,
+    size: Dp = 34.dp,
+    modifier: Modifier = Modifier
+) {
     val strokePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -112,6 +146,7 @@ fun SpecialAnimatedEmoji(
     }
 
     Canvas(modifier = modifier.size(size)) {
+        val timeSec = timeSecProvider()
         val unit = minOf(this.size.width, this.size.height) / 100f
         if (unit <= 0f) return@Canvas
         withTransform({

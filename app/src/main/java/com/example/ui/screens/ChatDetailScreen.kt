@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -1098,14 +1099,20 @@ fun ChatDetailScreen(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.00f to Color.Transparent,
-                                0.22f to bottomFadeBase.copy(alpha = 0.42f),
-                                0.56f to bottomFadeBase.copy(alpha = 0.80f),
-                                0.86f to bottomFadeBase.copy(alpha = 0.96f),
-                                1.00f to bottomFadeBase
+                                0.22f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.16f else 0.42f),
+                                0.56f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.24f else 0.80f),
+                                0.86f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.28f else 0.96f),
+                                1.00f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.30f else 1f)
                             )
                         )
                     )
             )
+
+            val imeBottomOnlyDp = with(densityLocal) {
+                androidx.compose.foundation.layout.WindowInsets.ime.getBottom(this).toDp()
+            }
+            val navAndImeBottomDp = com.example.ui.components.rememberSafeNavAndImeBottomDp()
+            val composerBottomPadDp = if (showStickerTray) imeBottomOnlyDp else navAndImeBottomDp
 
             // Floating Telegram-style Reply Banner + Single Floating Message Pill over Doodle Wallpaper & Messages
             Column(
@@ -1118,7 +1125,7 @@ fun ChatDetailScreen(
                             composerOverlayHeightDp = hDp
                         }
                     }
-                    .safeNavAndImePadding()
+                    .padding(bottom = composerBottomPadDp)
             ) {
             replyTarget?.let { target ->
                 Surface(
@@ -1323,9 +1330,9 @@ fun ChatDetailScreen(
                         }
                         val isDark = LocalUChatColors.current.isDarkTheme
                         val pillContainer = if (isDark) {
-                            Color(0xFF1A1F26)
+                            if (showStickerTray) Color(0xDC1A1F26) else Color(0xFF1A1F26)
                         } else {
-                            Color.White
+                            if (showStickerTray) Color(0xECFFFFFF) else Color.White
                         }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -1608,7 +1615,8 @@ fun ChatDetailScreen(
                                     showStickerTray = false
                                     composerFocusRequester.requestFocus()
                                     keyboardController?.show()
-                                }
+                                },
+                                navBarBottomPadding = if (imeBottomOnlyDp > 0.dp) 0.dp else navBottomSafeDp
                             )
                         }
                     }
