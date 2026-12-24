@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -148,7 +149,7 @@ fun SpecialAnimatedEmoji(
     Canvas(modifier = modifier.size(size)) {
         val timeSec = timeSecProvider()
         val unit = minOf(this.size.width, this.size.height) / 100f
-        if (unit <= 0f) return@Canvas
+        if (!unit.isFinite() || unit <= 0f) return@Canvas
         withTransform({
             scale(unit, unit, pivot = Offset.Zero)
         }) {
@@ -313,29 +314,26 @@ private fun DrawScope.drawFlashLetter(
         fillPaint.color = Color.White.toArgb()
         nc.drawText(ch, tx, ty, fillPaint)
 
-        // Animated diagonal flash sweep clipped cleanly to letter glyph path
-        if (sweepAlpha > 0.05f) {
+        // Animated diagonal flash sweep clipped cleanly to letter glyph path using Compose clipPath
+        if (sweepAlpha > 0.05f && ch.isNotEmpty()) {
             val androidPath = android.graphics.Path()
-            fillPaint.getTextPath(ch, 0, ch.length, tx, ty, androidPath)
-            val clipPathObj = Path().apply {
-                // Use native canvas clipPath for crisp letter-masked sheen
+            runCatching { fillPaint.getTextPath(ch, 0, ch.length, tx, ty, androidPath) }
+            if (!androidPath.isEmpty) {
+                val sheenAlpha = (0.88f * sweepAlpha).coerceIn(0f, 1f)
+                clipPath(androidPath.asComposePath()) {
+                    val sheenBrush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0f),
+                            Color.White.copy(alpha = sheenAlpha),
+                            Color(0xFFCCF4FF).copy(alpha = sheenAlpha),
+                            Color.White.copy(alpha = 0f)
+                        ),
+                        start = Offset(sweepX, 0f),
+                        end = Offset(sweepX + 44f, 100f)
+                    )
+                    drawRect(brush = sheenBrush, topLeft = Offset(0f, 0f), size = Size(100f, 100f))
+                }
             }
-            nc.save()
-            nc.clipPath(androidPath)
-            val sheenBrush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0f),
-                    Color.White.copy(alpha = 0.88f * sweepAlpha),
-                    Color(0xFFCCF4FF).copy(alpha = 0.88f * sweepAlpha),
-                    Color.White.copy(alpha = 0f)
-                ),
-                start = Offset(sweepX, 0f),
-                end = Offset(sweepX + 44f, 100f)
-            )
-            drawRect(brush = sheenBrush, topLeft = Offset(0f, 0f), size = Size(100f, 100f))
-            nc.restore()
-            @Suppress("UNUSED_VARIABLE")
-            val unused = clipPathObj
         }
 
         // Corner flash star glint
@@ -496,16 +494,19 @@ private fun DrawScope.drawCandleNumber(
         fillPaint.color = Color.White.toArgb()
         nc.drawText(label, 48f, 82f, fillPaint)
 
-        // Sprinkles clipped inside the front number face
-        val maskPath = android.graphics.Path()
-        fillPaint.getTextPath(label, 0, label.length, 48f, 82f, maskPath)
-        nc.save()
-        nc.clipPath(maskPath)
-        CANDLE_DOT_COORDS.forEachIndexed { i, (cx, cy) ->
-            val col = SpecialEmojiCatalog.DOT_COLORS[(i + def.phaseIndex * 2) % SpecialEmojiCatalog.DOT_COLORS.size]
-            drawCircle(color = col, radius = 3.1f, center = Offset(cx, cy))
+        // Sprinkles clipped inside the front number face using Compose clipPath
+        if (label.isNotEmpty()) {
+            val maskPath = android.graphics.Path()
+            runCatching { fillPaint.getTextPath(label, 0, label.length, 48f, 82f, maskPath) }
+            if (!maskPath.isEmpty) {
+                clipPath(maskPath.asComposePath()) {
+                    CANDLE_DOT_COORDS.forEachIndexed { i, (cx, cy) ->
+                        val col = SpecialEmojiCatalog.DOT_COLORS[(i + def.phaseIndex * 2) % SpecialEmojiCatalog.DOT_COLORS.size]
+                        drawCircle(color = col, radius = 3.1f, center = Offset(cx, cy))
+                    }
+                    drawRect(color = Color.White.copy(alpha = 0.28f), topLeft = Offset(16f, 24f), size = Size(68f, 14f))
+                }
+            }
         }
-        drawRect(color = Color.White.copy(alpha = 0.28f), topLeft = Offset(16f, 24f), size = Size(68f, 14f))
-        nc.restore()
     }
 }

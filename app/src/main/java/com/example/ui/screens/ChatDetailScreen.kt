@@ -1109,7 +1109,7 @@ fun ChatDetailScreen(
             )
 
             val imeBottomOnlyDp = with(densityLocal) {
-                androidx.compose.foundation.layout.WindowInsets.ime.getBottom(this).toDp()
+                androidx.compose.foundation.layout.WindowInsets.ime.getBottom(this).toDp().coerceAtLeast(0.dp)
             }
             val navAndImeBottomDp = com.example.ui.components.rememberSafeNavAndImeBottomDp()
             val composerBottomPadDp = if (showStickerTray) imeBottomOnlyDp else navAndImeBottomDp

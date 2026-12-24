@@ -103,8 +103,9 @@ fun StickerKeyboardTray(
     }
     val topRimColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f)
 
+    val safeNavBottom = navBarBottomPadding.coerceAtLeast(0.dp)
     // Extra padding inside scrollable grids so the last row clears the floating glass pill AND nav bar
-    val gridBottomPadding = navBarBottomPadding + 74.dp
+    val gridBottomPadding = safeNavBottom + 74.dp
 
     val glassPillBg = if (isDark) Color(0xCC24292E) else Color(0xDDEEF2F7)
     val glassPillBorder = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.09f)
@@ -115,7 +116,7 @@ fun StickerKeyboardTray(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(324.dp + navBarBottomPadding)
+            .height(324.dp + safeNavBottom)
             .clip(trayShape)
             .background(trayBrush)
             .border(width = 0.75.dp, color = topRimColor, shape = trayShape)
@@ -124,7 +125,7 @@ fun StickerKeyboardTray(
         // Swipeable full-bleed pages extending behind both the floating glass pill and transparent nav bar
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = 0,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("sticker_tray_pager")
@@ -167,7 +168,7 @@ fun StickerKeyboardTray(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(navBarBottomPadding + 28.dp)
+                .height(safeNavBottom + 28.dp)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
@@ -183,7 +184,7 @@ fun StickerKeyboardTray(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 10.dp, bottom = navBarBottomPadding + 10.dp)
+                .padding(start = 14.dp, end = 10.dp, bottom = safeNavBottom + 10.dp)
         ) {
             Surface(
                 color = glassPillBg,

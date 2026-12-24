@@ -100,6 +100,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.BreakIterator
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class EmojiEntry(
     val unicode: String,
@@ -197,8 +198,7 @@ object EmojiBaseRepository {
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
 
-    @Volatile
-    private var isFetching = false
+    private val isFetching = AtomicBoolean(false)
 
     @Volatile
     private var fullCatalogLoaded = false
@@ -225,7 +225,7 @@ object EmojiBaseRepository {
             } else {
                 emptyList()
             }
-            _recentEmojis.value = parsed.take(MAX_RECENT_EMOJIS)
+            _recentEmojis.value = parsed.distinct().take(MAX_RECENT_EMOJIS)
             recentsLoaded = true
         }
     }
@@ -254,8 +254,7 @@ object EmojiBaseRepository {
     suspend fun ensureLoaded(context: Context, forceRetry: Boolean = false) {
         ensureRecentsLoaded(context)
         if (fullCatalogLoaded && !forceRetry) return
-        if (isFetching) return
-        isFetching = true
+        if (!isFetching.compareAndSet(false, true)) return
         try {
             val appCtx = context.applicationContext
             val result = withContext(Dispatchers.IO) {
@@ -300,7 +299,7 @@ object EmojiBaseRepository {
                 _state.value = EmojiCatalogState.Ready(result)
             }
         } finally {
-            isFetching = false
+            isFetching.set(false)
         }
     }
 
@@ -354,27 +353,33 @@ object EmojiBaseRepository {
             idx += Character.charCount(cp)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            // Only reject sequences whose font glyph is missing or splits into multiple glyphs
-            if (!paint.hasGlyph(unicode)) {
+            // Only reject sequences whose font glyph is missing; guard OEM font-table quirks
+            val supported = runCatching { paint.hasGlyph(unicode) }.getOrDefault(true)
+            if (!supported) {
                 return false
             }
         }
         return true
     }
 
+    internal fun parseCompactJsonForTest(rawJson: String): List<EmojiCategory> = parseCompactJson(rawJson)
+
     private fun parseCompactJson(rawJson: String): List<EmojiCategory> {
         val array = JSONArray(rawJson)
         val grouped = LinkedHashMap<Int, MutableList<EmojiEntry>>(EMOJI_CATEGORY_SPECS.size)
+        val seenByGroup = LinkedHashMap<Int, HashSet<String>>(EMOJI_CATEGORY_SPECS.size)
         for (spec in EMOJI_CATEGORY_SPECS) {
             grouped[spec.id] = ArrayList()
+            seenByGroup[spec.id] = HashSet()
         }
         val glyphPaint = Paint().apply { textSize = 48f }
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
             val group = if (item.has("group") && !item.isNull("group")) item.optInt("group", -1) else -1
             val bucket = grouped[group] ?: continue
+            val seen = seenByGroup[group] ?: continue
             val unicode = item.optString("unicode", "")
-            if (unicode.isEmpty() || !isRenderableEmoji(unicode, glyphPaint)) continue
+            if (unicode.isEmpty() || unicode in seen || !isRenderableEmoji(unicode, glyphPaint)) continue
 
             val label = item.optString("label", "")
             val tagsArr = item.optJSONArray("tags")
@@ -405,6 +410,7 @@ object EmojiBaseRepository {
             } else {
                 null
             }
+            seen.add(unicode)
             bucket.add(EmojiEntry(unicode = unicode, skins = skins, searchText = searchText))
         }
         return EMOJI_CATEGORY_SPECS.mapNotNull { spec ->
@@ -615,12 +621,13 @@ fun EmojiBasePicker(
         val loadedCategories = (catalogState as? EmojiCatalogState.Ready)?.categories.orEmpty()
         val birthdayAll = remember { SpecialEmojiCatalog.candleNumbers + SpecialEmojiCatalog.birthdayIcons }
 
-        val headerIndices = remember(recentItems.isNotEmpty(), loadedCategories) {
+        val safeRecents = remember(recentItems) { recentItems.distinct() }
+        val (headerIndices, totalGridItems) = remember(safeRecents, loadedCategories) {
             val map = LinkedHashMap<Int, Int>()
             var idx = 0
-            if (recentItems.isNotEmpty()) {
+            if (safeRecents.isNotEmpty()) {
                 map[SECTION_RECENT] = idx
-                idx += 1 + recentItems.size
+                idx += 1 + safeRecents.size
             }
             map[SECTION_FLASH] = idx
             idx += 1 + SpecialEmojiCatalog.flashLetters.size
@@ -632,13 +639,13 @@ fun EmojiBasePicker(
                 map[cat.id] = idx
                 idx += 1 + cat.emojis.size
             }
-            map
+            map to idx
         }
 
-        val activeSectionId by remember(recentItems.isNotEmpty(), loadedCategories, headerIndices) {
+        val activeSectionId by remember(safeRecents, headerIndices) {
             derivedStateOf {
                 val firstVisible = gridState.firstVisibleItemIndex
-                var activeId = if (recentItems.isNotEmpty()) SECTION_RECENT else SECTION_FLASH
+                var activeId = if (safeRecents.isNotEmpty()) SECTION_RECENT else SECTION_FLASH
                 for ((secId, hIdx) in headerIndices) {
                     if (firstVisible >= hIdx) activeId = secId else break
                 }
@@ -763,8 +770,8 @@ fun EmojiBasePicker(
                             .background(if (recentSelected) activeChipBg else Color.Transparent)
                             .clickable(role = Role.Button, onClickLabel = "Recent emojis") {
                                 activeSkinPopupKey = null
-                                val target = headerIndices[SECTION_RECENT] ?: 0
-                                scope.launch { gridState.scrollToItem(target) }
+                                val target = (headerIndices[SECTION_RECENT] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
+                                scope.launch { runCatching { gridState.scrollToItem(target) } }
                             }
                             .testTag("emoji_cat_tab_recent")
                     ) {
@@ -790,8 +797,8 @@ fun EmojiBasePicker(
                                 .background(if (selected) activeChipBg else Color.Transparent)
                                 .clickable(role = Role.Button, onClickLabel = label) {
                                     activeSkinPopupKey = null
-                                    val target = headerIndices[secId] ?: 0
-                                    scope.launch { gridState.scrollToItem(target) }
+                                    val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
+                                    scope.launch { runCatching { gridState.scrollToItem(target) } }
                                 }
                                 .testTag("emoji_cat_tab_special_$secId")
                         ) {
@@ -809,8 +816,8 @@ fun EmojiBasePicker(
                                 .background(if (selected) activeChipBg else Color.Transparent)
                                 .clickable(role = Role.Button, onClickLabel = cat.title) {
                                     activeSkinPopupKey = null
-                                    val targetIdx = headerIndices[cat.id] ?: 0
-                                    scope.launch { gridState.scrollToItem(targetIdx) }
+                                    val targetIdx = (headerIndices[cat.id] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
+                                    scope.launch { runCatching { gridState.scrollToItem(targetIdx) } }
                                 }
                                 .testTag("emoji_cat_tab_${cat.id}")
                         ) {
@@ -897,7 +904,7 @@ fun EmojiBasePicker(
                 .testTag("emojibase_grid")
         ) {
             // 1. Recently used
-            if (!isSearching && recentItems.isNotEmpty()) {
+            if (!isSearching && safeRecents.isNotEmpty()) {
                 item(
                     key = "header_recent",
                     contentType = "header",
@@ -906,7 +913,7 @@ fun EmojiBasePicker(
                     SectionHeaderLabel("Recently used")
                 }
                 items(
-                    items = recentItems,
+                    items = safeRecents,
                     key = { "recent_$it" },
                     contentType = { if (SpecialEmojiCatalog.isSpecialEmojiToken(it)) "special" else "unicode" }
                 ) { itemValue ->
@@ -1080,8 +1087,9 @@ fun EmojiBasePicker(
                         ) {
                             SectionHeaderLabel(cat.title)
                         }
+                        val uniqueCatEmojis = cat.emojis.distinctBy { it.unicode }
                         items(
-                            items = cat.emojis,
+                            items = uniqueCatEmojis,
                             key = { entry -> "${cat.id}_${entry.unicode}" },
                             contentType = { "unicode" }
                         ) { entry ->

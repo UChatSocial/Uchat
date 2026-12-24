@@ -359,6 +359,7 @@ object KlipyClient {
         }
 
         val items = ArrayList<KlipyMediaItem>(itemsArray.length())
+        val seenIds = HashSet<String>(itemsArray.length())
         for (i in 0 until itemsArray.length()) {
             val obj = itemsArray.optJSONObject(i) ?: continue
             // Skip native ad objects interleaved in feed so media parsing never crashes
@@ -388,9 +389,12 @@ object KlipyClient {
             if (lowerId in blockedIds || lowerSlug in blockedIds) continue
             if (blockedKeywords.any { kw -> lowerTitle.contains(kw) || lowerSlug.contains(kw) }) continue
 
+            val itemId = "${kind.pathSegment}_$rawId"
+            if (!seenIds.add(itemId)) continue
+
             items.add(
                 KlipyMediaItem(
-                    id = "${kind.pathSegment}_$rawId",
+                    id = itemId,
                     slug = slug.ifBlank { rawId },
                     title = title,
                     previewUrl = previewAsset.url,

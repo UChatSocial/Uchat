@@ -502,6 +502,7 @@ fun KlipyMediaTrayContent(
                 else -> {
                     val columns = if (kind == KlipyMediaKind.GIFS) 2 else 3
                     val aspect = if (kind == KlipyMediaKind.GIFS) 1.42f else 1f
+                    val uniqueItems = remember(items) { items.distinctBy { it.id } }
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(columns),
@@ -517,7 +518,7 @@ fun KlipyMediaTrayContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(items, key = { it.id }) { mediaItem ->
+                        items(uniqueItems, key = { it.id }) { mediaItem ->
                             val isGif = kind == KlipyMediaKind.GIFS
                             Box(
                                 contentAlignment = Alignment.Center,
