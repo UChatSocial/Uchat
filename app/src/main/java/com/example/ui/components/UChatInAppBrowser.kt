@@ -108,6 +108,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
+private const val FALLBACK_MOBILE_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -168,12 +171,13 @@ private const val JS_IS_VIEWPORT_LOCKED = """
 """
 
 private fun sanitizeMobileChromeUa(rawUa: String): String {
-    if (rawUa.isBlank()) return rawUa
+    if (rawUa.isBlank()) return FALLBACK_MOBILE_CHROME_UA
     return rawUa
         .replace("; wv", "")
         .replace(Regex("""\bVersion/\d+(\.\d+)?\s*"""), "")
         .replace(Regex("""\s{2,}"""), " ")
         .trim()
+        .ifBlank { FALLBACK_MOBILE_CHROME_UA }
 }
 
 private fun shouldAutoDesktop(rawUrl: String): Boolean {
@@ -301,6 +305,13 @@ fun UChatInAppBrowserDialog(
     var showClearDataDialog by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isViewportLockedSpa by remember(initialUrl) { mutableStateOf(initialDesktop) }
+    val autoDesktopAppliedHosts = remember(initialUrl) {
+        mutableSetOf<String>().apply {
+            if (initialDesktop) {
+                runCatching { Uri.parse(initialUrl).host?.lowercase() }.getOrNull()?.let { add(it) }
+            }
+        }
+    }
 
     // Pull-to-refresh state
     val refreshTriggerPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -674,7 +685,7 @@ fun UChatInAppBrowserDialog(
                             javaScriptCanOpenWindowsAutomatically = true
                             setSupportMultipleWindows(true)
                             allowFileAccess = false
-                            allowContentAccess = false
+                            allowContentAccess = true
                             @Suppress("DEPRECATION")
                             allowFileAccessFromFileURLs = false
                             @Suppress("DEPRECATION")
@@ -715,7 +726,7 @@ fun UChatInAppBrowserDialog(
                                             } else if (popupUrl.startsWith("mailto:", true)) {
                                                 UChatBrowserController.openEmailApp(ctx, popupUrl)
                                             }
-                                            popupView?.destroy()
+                                            popupView?.post { runCatching { popupView.destroy() } }
                                             return true
                                         }
                                     }
@@ -797,6 +808,23 @@ fun UChatInAppBrowserDialog(
                                 runCatching { CookieManager.getInstance().flush() }
                             }
 
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: android.webkit.WebResourceResponse?
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                val status = errorResponse?.statusCode ?: return
+                                if (status >= 400) {
+                                    val reason = errorResponse.reasonPhrase?.ifBlank { null } ?: "Error"
+                                    val failedHost = request.url?.host?.ifBlank { hostLabel } ?: hostLabel
+                                    isLoading = false
+                                    isPullRefreshing = false
+                                    pageVisualReady = true
+                                    errorMessage = "HTTP $status ($reason) from $failedHost. Tap Open externally to check in your phone browser."
+                                }
+                            }
+
                             override fun onReceivedError(
                                 view: WebView?,
                                 request: WebResourceRequest?,
@@ -804,6 +832,7 @@ fun UChatInAppBrowserDialog(
                             ) {
                                 if (request?.isForMainFrame != true) return
                                 val desc = error?.description?.toString().orEmpty()
+                                val code = error?.errorCode ?: 0
                                 // Ignore benign aborted/cancelled redirects triggered by modern SPAs.
                                 if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
                                     desc.contains("ERR_CACHE_MISS", ignoreCase = true)
@@ -813,7 +842,9 @@ fun UChatInAppBrowserDialog(
                                 isLoading = false
                                 isPullRefreshing = false
                                 pageVisualReady = true
-                                errorMessage = desc.ifBlank {
+                                errorMessage = if (desc.isNotBlank()) {
+                                    "$desc ($code)"
+                                } else {
                                     "Unable to load this page. Check your internet connection."
                                 }
                             }
@@ -855,8 +886,13 @@ fun UChatInAppBrowserDialog(
                                 return when (scheme) {
                                     "http", "https", "about", "blob", "data" -> {
                                         if (request.isForMainFrame && (scheme == "http" || scheme == "https")) {
+                                            val hostKey = uri.host?.lowercase().orEmpty()
                                             lastRequestedUrl = uri.toString()
-                                            if (shouldAutoDesktop(uri.toString()) && !desktopMode) {
+                                            if (shouldAutoDesktop(uri.toString()) &&
+                                                !desktopMode &&
+                                                hostKey !in autoDesktopAppliedHosts
+                                            ) {
+                                                autoDesktopAppliedHosts.add(hostKey)
                                                 desktopMode = true
                                                 view?.let { wv ->
                                                     applyViewportMode(wv, true, cleanMobileUa)

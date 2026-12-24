@@ -315,118 +315,45 @@ fun EmojiReactionBar(
 }
 
 /**
- * Dialog that opens the Android system keyboard so the user can enter ANY emoji as a reaction.
+ * Bottom sheet that opens the full Emojibase emoji picker (9 categories + skin tones)
+ * when the user taps "+" on any reaction bar — without opening a text box or keyboard.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CustomEmojiInputDialog(
     onDismiss: () -> Unit,
     onEmojiSelected: (String) -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    LaunchedEffect(Unit) {
-        delay(120L)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
-    }
-
-    fun submitCurrent() {
-        val grapheme = extractFirstGrapheme(input)
-        if (grapheme != null) {
-            keyboardController?.hide()
-            onEmojiSelected(grapheme)
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = {
-            keyboardController?.hide()
-            onDismiss()
-        },
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        title = {
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(440.dp)
+                .safeNavigationBarsPadding()
+                .testTag("reaction_emoji_picker_sheet")
+        ) {
             Text(
-                text = "React with any emoji",
+                text = "React with an emoji",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Tap the emoji key on your keyboard to pick any reaction.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { next ->
-                        val grapheme = extractFirstGrapheme(next)
-                        if (grapheme != null && isLikelyEmoji(grapheme)) {
-                            keyboardController?.hide()
-                            onEmojiSelected(grapheme)
-                        } else {
-                            input = next.take(12)
-                        }
-                    },
-                    placeholder = { Text("Pick an emoji from keyboard...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .testTag("custom_emoji_keyboard_input")
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ExtraQuickPickerEmojis.forEach { emoji ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    keyboardController?.hide()
-                                    onEmojiSelected(emoji)
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(text = emoji, fontSize = 20.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { submitCurrent() },
-                enabled = extractFirstGrapheme(input) != null,
-                modifier = Modifier.testTag("custom_emoji_confirm_button")
-            ) {
-                Text("React")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    keyboardController?.hide()
-                    onDismiss()
-                }
-            ) {
-                Text("Cancel")
-            }
+            EmojiBasePicker(
+                onEmojiSelected = onEmojiSelected,
+                onBackspace = null,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            )
         }
-    )
+    }
 }
 
 /**

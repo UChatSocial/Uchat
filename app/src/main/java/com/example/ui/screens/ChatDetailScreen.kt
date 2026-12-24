@@ -1525,6 +1525,12 @@ fun ChatDetailScreen(
                                     )
                                     replyTarget = null
                                 },
+                                onSelectEmoji = { emoji ->
+                                    composerText = com.example.ui.components.insertEmojiIntoTextField(composerText, emoji)
+                                },
+                                onBackspaceEmoji = {
+                                    composerText = com.example.ui.components.deletePreviousGrapheme(composerText)
+                                },
                                 onSelectAnimatedEmoji = { emojiItem ->
                                     viewModel.sendMessage(
                                         conversation = conversation,

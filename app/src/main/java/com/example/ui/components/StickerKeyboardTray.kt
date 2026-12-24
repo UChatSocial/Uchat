@@ -70,7 +70,9 @@ private const val PACK_KLIPY_STICKERS = "klipy_online_stickers"
 fun StickerKeyboardTray(
     customerId: String,
     onSelectSticker: (ChatSticker) -> Unit,
-    onSelectAnimatedEmoji: (AnimatedEmojiItem) -> Unit,
+    onSelectEmoji: (String) -> Unit,
+    onBackspaceEmoji: () -> Unit,
+    onSelectAnimatedEmoji: (AnimatedEmojiItem) -> Unit = {},
     onSelectKlipyGif: (KlipyMediaItem) -> Unit,
     onSelectKlipySticker: (KlipyMediaItem) -> Unit,
     onSwitchToKeyboard: () -> Unit,
@@ -78,15 +80,10 @@ fun StickerKeyboardTray(
 ) {
     var activeTab by remember { mutableStateOf(TrayTab.STICKERS) }
     var selectedStickerPackId by remember { mutableStateOf(UChatStickerPack.packs.first().id) }
-    var selectedEmojiPackId by remember { mutableStateOf(UChatAnimatedEmojiPacks.packs.first().id) }
 
     val activeStickerPack = remember(selectedStickerPackId) {
         UChatStickerPack.packs.firstOrNull { it.id == selectedStickerPackId }
             ?: UChatStickerPack.packs.first()
-    }
-    val activeEmojiPack = remember(selectedEmojiPackId) {
-        UChatAnimatedEmojiPacks.packs.firstOrNull { it.id == selectedEmojiPackId }
-            ?: UChatAnimatedEmojiPacks.packs.first()
     }
 
     Surface(
@@ -193,60 +190,7 @@ fun StickerKeyboardTray(
                     }
                     HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
                 }
-                TrayTab.EMOJIS -> {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                            .padding(vertical = 6.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        items(UChatAnimatedEmojiPacks.packs, key = { it.id }) { pack ->
-                            val selected = pack.id == activeEmojiPack.id
-                            Surface(
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else LocalUChatColors.current.divider,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable { selectedEmojiPackId = pack.id }
-                                    .testTag("emoji_pack_tab_${pack.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val previewItem = pack.items.firstOrNull()
-                                    if (previewItem != null) {
-                                        AnimatedEmojiGlyph(
-                                            item = previewItem,
-                                            size = 24.dp
-                                        )
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = pack.title,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
-                }
-                TrayTab.GIFS -> Unit
+                TrayTab.EMOJIS, TrayTab.GIFS -> Unit
             }
 
             // Main Grid Content
@@ -316,35 +260,13 @@ fun StickerKeyboardTray(
                     }
                 }
                 else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                    EmojiBasePicker(
+                        onEmojiSelected = onSelectEmoji,
+                        onBackspace = onBackspaceEmoji,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .testTag("animated_emoji_grid"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        itemsIndexed(activeEmojiPack.items, key = { _, item -> item.id }) { _, item ->
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(onClickLabel = "Send ${item.label} GIF emoji") {
-                                        onSelectAnimatedEmoji(item)
-                                    }
-                                    .padding(4.dp)
-                                    .testTag("animated_emoji_item_${item.id}")
-                            ) {
-                                AnimatedEmojiGlyph(
-                                    item = item,
-                                    size = 62.dp
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
             }
 
