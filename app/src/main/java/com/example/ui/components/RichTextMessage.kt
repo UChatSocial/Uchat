@@ -53,7 +53,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -72,11 +76,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalUChatColors
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 private val RICH_TAG_TOKEN_REGEX = Regex(
     """\[(/?)(b|i|u|s|color|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]""",
+    RegexOption.IGNORE_CASE
+)
+private val RICH_OR_SPECIAL_TOKEN_REGEX = Regex(
+    """\[(/?)(b|i|u|s|color|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]|\[ue:([a-z0-9_]+)\]""",
     RegexOption.IGNORE_CASE
 )
 private val EMPTY_RICH_TAG_PAIR_REGEX = Regex(
@@ -159,6 +168,46 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
     val colorStack = ArrayDeque<Color>()
     val linkStack = ArrayDeque<String>()
 
+    fun AnnotatedString.Builder.appendPlainWithSpecialEmojis(plain: String, style: SpanStyle) {
+        if (!plain.contains("[ue:")) {
+            if (style != SpanStyle()) {
+                pushStyle(style)
+                append(plain)
+                pop()
+            } else {
+                append(plain)
+            }
+            return
+        }
+        var c = 0
+        for (m in SpecialEmojiCatalog.TOKEN_REGEX.findAll(plain)) {
+            val id = m.groupValues[1]
+            val def = SpecialEmojiCatalog.findById(id) ?: continue
+            if (m.range.first > c) {
+                val chunk = plain.substring(c, m.range.first)
+                if (style != SpanStyle()) {
+                    pushStyle(style)
+                    append(chunk)
+                    pop()
+                } else {
+                    append(chunk)
+                }
+            }
+            appendInlineContent("ue:$id", def.fallbackText)
+            c = m.range.last + 1
+        }
+        if (c < plain.length) {
+            val tail = plain.substring(c)
+            if (style != SpanStyle()) {
+                pushStyle(style)
+                append(tail)
+                pop()
+            } else {
+                append(tail)
+            }
+        }
+    }
+
     fun AnnotatedString.Builder.appendSegmentWithLinks(segment: String) {
         val activeCustomLink = linkStack.lastOrNull()
         val baseStyle = buildRichSpanStyle(
@@ -170,9 +219,7 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
                 UChatBrowserController.isBareEmail(activeCustomLink)
             val tag = if (isEmail) ANNOTATION_EMAIL_TAG else ANNOTATION_LINK_TAG
             pushStringAnnotation(tag = tag, annotation = activeCustomLink)
-            pushStyle(baseStyle)
-            append(segment)
-            pop()
+            appendPlainWithSpecialEmojis(segment, baseStyle)
             pop()
             return
         }
@@ -183,14 +230,7 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
             val s = m.range.first
             val e = m.range.last + 1
             if (s > localCursor) {
-                val plain = segment.substring(localCursor, s)
-                if (baseStyle != SpanStyle()) {
-                    pushStyle(baseStyle)
-                    append(plain)
-                    pop()
-                } else {
-                    append(plain)
-                }
+                appendPlainWithSpecialEmojis(segment.substring(localCursor, s), baseStyle)
             }
             val token = m.value.trimEnd('.', ',', ';', ')', '!')
             val trailingLen = m.value.length - token.length
@@ -207,26 +247,12 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
             pop()
             pop()
             if (trailingLen > 0) {
-                val trail = m.value.takeLast(trailingLen)
-                if (baseStyle != SpanStyle()) {
-                    pushStyle(baseStyle)
-                    append(trail)
-                    pop()
-                } else {
-                    append(trail)
-                }
+                appendPlainWithSpecialEmojis(m.value.takeLast(trailingLen), baseStyle)
             }
             localCursor = e
         }
         if (localCursor < segment.length) {
-            val tail = segment.substring(localCursor)
-            if (baseStyle != SpanStyle()) {
-                pushStyle(baseStyle)
-                append(tail)
-                pop()
-            } else {
-                append(tail)
-            }
+            appendPlainWithSpecialEmojis(segment.substring(localCursor), baseStyle)
         }
     }
 
@@ -304,12 +330,50 @@ fun ExpandableLinkableText(
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val annotated = remember(rawText) { parseRichMessageAnnotatedString(rawText) }
-    val resolvedStyle = remember(style, textAlign) { style.copy(textAlign = textAlign) }
+    val specialIds = remember(rawText) { SpecialEmojiCatalog.extractTokenIds(rawText) }
+    val hasSpecialEmojis = specialIds.isNotEmpty()
+    val isOnlySpecialBig = remember(rawText, specialIds) {
+        hasSpecialEmojis &&
+            SpecialEmojiCatalog.isOnlySpecialEmojis(rawText) &&
+            SpecialEmojiCatalog.countSpecialEmojiOccurrences(rawText) <= 4
+    }
+    val resolvedStyle = remember(style, textAlign, isOnlySpecialBig) {
+        if (isOnlySpecialBig) {
+            style.copy(textAlign = textAlign, lineHeight = 52.sp)
+        } else {
+            style.copy(textAlign = textAlign)
+        }
+    }
     val plainLen = annotated.text.length
-    val meetsCharThreshold = plainLen > collapseCharThreshold
+    val meetsCharThreshold = !isOnlySpecialBig && plainLen > collapseCharThreshold
 
     var expanded by remember(rawText) { mutableStateOf(false) }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    val inlineContent: Map<String, InlineTextContent> = if (hasSpecialEmojis) {
+        val sharedClockSec = rememberSpecialEmojiClockSec()
+        val baseFontSp = if (style.fontSize.value.isNaN() || style.fontSize.value <= 0f) 15f else style.fontSize.value
+        val placeholderSp = if (isOnlySpecialBig) 48.sp else maxOf(26f, baseFontSp * 1.48f).sp
+        val drawDp = if (isOnlySpecialBig) 46.dp else maxOf(24f, baseFontSp * 1.40f).dp
+        specialIds.mapNotNull { id ->
+            val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
+            "ue:$id" to InlineTextContent(
+                placeholder = Placeholder(
+                    width = placeholderSp,
+                    height = placeholderSp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                SpecialAnimatedEmoji(
+                    def = def,
+                    size = drawDp,
+                    sharedTimeSec = sharedClockSec
+                )
+            }
+        }.toMap()
+    } else {
+        emptyMap()
+    }
 
     BoxWithConstraints(modifier = modifier) {
         val maxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
@@ -355,6 +419,7 @@ fun ExpandableLinkableText(
                 text = annotated,
                 style = resolvedStyle,
                 color = color,
+                inlineContent = inlineContent,
                 maxLines = if (isTruncated) collapsedMaxLines else Int.MAX_VALUE,
                 overflow = if (isTruncated) TextOverflow.Ellipsis else TextOverflow.Clip,
                 onTextLayout = { res ->
@@ -409,7 +474,8 @@ fun ExpandableLinkableText(
 
 /**
  * Live WYSIWYG [VisualTransformation] that hides raw formatting codes ([b], [/b], [i], [u], [s],
- * [color=#RRGGBB], [/color], [link=URL], [/link]) and renders styles directly inside the input box.
+ * [color=#RRGGBB], [/color], [link=URL], [/link]) AND converts special animated emoji tokens
+ * ([ue:<id>]) into crisp readable glyphs inside the editable input box.
  */
 object RichTextVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
@@ -418,7 +484,7 @@ object RichTextVisualTransformation : VisualTransformation {
             return TransformedText(text, OffsetMapping.Identity)
         }
 
-        val matches = RICH_TAG_TOKEN_REGEX.findAll(raw).toList()
+        val matches = RICH_OR_SPECIAL_TOKEN_REGEX.findAll(raw).toList()
         if (matches.isEmpty()) {
             return TransformedText(text, OffsetMapping.Identity)
         }
@@ -460,6 +526,54 @@ object RichTextVisualTransformation : VisualTransformation {
                     } else {
                         append(segment)
                     }
+                }
+
+                val specialId = match.groupValues[4]
+                if (specialId.isNotEmpty()) {
+                    val def = SpecialEmojiCatalog.findById(specialId.lowercase())
+                    if (def != null) {
+                        val replacement = def.fallbackText
+                        val startVis = visLen
+                        val tokenStyle = when (def.kind) {
+                            SpecialEmojiKind.FLASH_LETTER -> SpanStyle(
+                                color = Color(0xFF0084FF),
+                                fontWeight = FontWeight.Bold
+                            )
+                            SpecialEmojiKind.NEON_LETTER -> SpanStyle(
+                                color = def.neonPalette?.outer ?: Color(0xFFFF2E93),
+                                fontWeight = FontWeight.Bold
+                            )
+                            SpecialEmojiKind.CANDLE_NUMBER -> SpanStyle(
+                                color = def.candlePalette?.rim ?: Color(0xFFE84393),
+                                fontWeight = FontWeight.Bold
+                            )
+                            SpecialEmojiKind.BIRTHDAY_ICON -> SpanStyle()
+                        }
+                        for (i in tagStart until tagEnd) {
+                            origToTrans[i] = if (i == tagStart) startVis else startVis + replacement.length
+                        }
+                        for (cIdx in replacement.indices) {
+                            transToOrigList.add(if (cIdx == 0) tagStart else tagEnd)
+                            visLen++
+                        }
+                        if (tokenStyle != SpanStyle()) {
+                            pushStyle(tokenStyle)
+                            append(replacement)
+                            pop()
+                        } else {
+                            append(replacement)
+                        }
+                    } else {
+                        val literal = match.value
+                        for (i in tagStart until tagEnd) {
+                            origToTrans[i] = visLen
+                            transToOrigList.add(i)
+                            visLen++
+                        }
+                        append(literal)
+                    }
+                    rawCursor = tagEnd
+                    continue
                 }
 
                 for (i in tagStart until tagEnd) {
@@ -517,6 +631,7 @@ object RichTextVisualTransformation : VisualTransformation {
         for (i in 0 until matches.lastIndex) {
             val openMatch = matches[i]
             val closeMatch = matches[i + 1]
+            if (openMatch.groupValues[4].isNotEmpty() || closeMatch.groupValues[4].isNotEmpty()) continue
             val openIsOpening = openMatch.groupValues[1].isEmpty()
             val closeIsClosing = closeMatch.groupValues[1] == "/"
             val sameTag = openMatch.groupValues[2].equals(closeMatch.groupValues[2], ignoreCase = true)
@@ -588,7 +703,7 @@ fun cleanupEmptyRichTagsOnDelete(
 
 fun stripRichFormatting(raw: String): String {
     if (raw.isEmpty() || !raw.contains('[')) return raw
-    return RICH_TAG_TOKEN_REGEX.replace(raw, "")
+    return SpecialEmojiCatalog.replaceTokensWithFallback(RICH_TAG_TOKEN_REGEX.replace(raw, ""))
 }
 
 fun applyRichTagToSelection(

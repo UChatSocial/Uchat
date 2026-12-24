@@ -263,6 +263,7 @@ fun StickerKeyboardTray(
                     EmojiBasePicker(
                         onEmojiSelected = onSelectEmoji,
                         onBackspace = onBackspaceEmoji,
+                        onBackClick = onSwitchToKeyboard,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()

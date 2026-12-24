@@ -959,7 +959,15 @@ private fun FullScreenImageViewerContent(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         counts.take(4).forEach { (emoji, _) ->
-                                            Text(text = emoji, fontSize = 17.sp)
+                                            val specialDef = SpecialEmojiCatalog.findByToken(emoji)
+                                            if (specialDef != null) {
+                                                SpecialAnimatedEmoji(
+                                                    def = specialDef,
+                                                    size = 20.dp
+                                                )
+                                            } else {
+                                                Text(text = emoji, fontSize = 17.sp)
+                                            }
                                         }
                                         Spacer(Modifier.width(2.dp))
                                         Text(

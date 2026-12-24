@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1337,6 +1338,44 @@ fun ChatDetailScreen(
                         val actionCircleColor = MaterialTheme.colorScheme.primary
                         val actionCircleContentColor = MaterialTheme.colorScheme.onPrimary
 
+                        // Live animated preview strip when composing special Flash / Neon / Birthday emojis
+                        val hasSpecialInComposer = remember(composerText.text) {
+                            com.example.ui.components.SpecialEmojiCatalog.containsSpecialEmoji(composerText.text)
+                        }
+                        AnimatedVisibility(visible = hasSpecialInComposer) {
+                            val isDarkPreview = LocalUChatColors.current.isDarkTheme
+                            Surface(
+                                color = if (isDarkPreview) Color(0xFF1A1F26) else Color.White,
+                                shape = RoundedCornerShape(14.dp),
+                                shadowElevation = 2.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                                    .border(
+                                        0.75.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .testTag("composer_special_emoji_preview")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    com.example.ui.components.ExpandableLinkableText(
+                                        rawText = composerText.text,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                        color = if (isDarkPreview) Color.White else Color(0xFF111827),
+                                        collapsedMaxLines = 3,
+                                        collapseCharThreshold = 2000
+                                    )
+                                }
+                            }
+                        }
+
                         // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Theme-Colored Mic/Send Circle]
                         Box(
                             modifier = Modifier
@@ -1388,7 +1427,7 @@ fun ChatDetailScreen(
                                                 else next.copy(text = next.text.take(4000))
                                             }
                                         },
-                                        visualTransformation = if (canFormatRichText) {
+                                        visualTransformation = if (canFormatRichText || hasSpecialInComposer) {
                                             RichTextVisualTransformation
                                         } else {
                                             VisualTransformation.None
@@ -3387,13 +3426,33 @@ private fun MessageBubbleItem(
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     grouped.forEach { (emoji, count) ->
-                        Text(
-                            text = if (count > 1) "$emoji $count" else emoji,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        val specialDef = com.example.ui.components.SpecialEmojiCatalog.findByToken(emoji)
+                        if (specialDef != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                com.example.ui.components.SpecialAnimatedEmoji(
+                                    def = specialDef,
+                                    size = 18.dp
+                                )
+                                if (count > 1) {
+                                    Text(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (count > 1) "$emoji $count" else emoji,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }

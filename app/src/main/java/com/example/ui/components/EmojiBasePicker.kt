@@ -2,7 +2,8 @@ package com.example.ui.components
 
 import android.content.Context
 import android.os.Build
-import android.text.TextUtils
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,10 +29,16 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -54,11 +61,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -89,7 +101,8 @@ import java.text.BreakIterator
 
 data class EmojiEntry(
     val unicode: String,
-    val skins: List<String>? = null
+    val skins: List<String>? = null,
+    val searchText: String = ""
 )
 
 data class EmojiCategory(
@@ -122,8 +135,16 @@ private val EMOJIBASE_CDN_URLS = listOf(
     "https://cdn.jsdelivr.net/npm/emojibase-data@latest/en/compact.json"
 )
 
-private const val EMOJI_CACHE_FILE = "emojibase_compact_v18.json"
+private const val EMOJI_CACHE_FILE = "emojibase_compact_v18_search.json"
 private const val EMOJI_SKIN_PREFS = "uchat_emoji_skin_prefs"
+private const val EMOJI_RECENT_PREFS = "uchat_recent_emojis_prefs"
+private const val EMOJI_RECENT_KEY = "recent_items_json"
+private const val MAX_RECENT_EMOJIS = 32
+
+private const val SECTION_RECENT = -100
+private const val SECTION_FLASH = -3
+private const val SECTION_NEON = -2
+private const val SECTION_BIRTHDAY = -1
 
 sealed interface EmojiCatalogState {
     data object Loading : EmojiCatalogState
@@ -135,10 +156,62 @@ object EmojiBaseRepository {
     private val _state = MutableStateFlow<EmojiCatalogState>(EmojiCatalogState.Loading)
     val state: StateFlow<EmojiCatalogState> = _state.asStateFlow()
 
+    private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
+    val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
+
     @Volatile
     private var isFetching = false
 
+    @Volatile
+    private var recentsLoaded = false
+
+    fun ensureRecentsLoaded(context: Context) {
+        if (recentsLoaded) return
+        synchronized(this) {
+            if (recentsLoaded) return
+            val prefs = context.applicationContext.getSharedPreferences(EMOJI_RECENT_PREFS, Context.MODE_PRIVATE)
+            val raw = prefs.getString(EMOJI_RECENT_KEY, null)
+            val parsed = if (!raw.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i, "")
+                            if (item.isNotBlank()) add(item)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            _recentEmojis.value = parsed.take(MAX_RECENT_EMOJIS)
+            recentsLoaded = true
+        }
+    }
+
+    fun recordRecentEmoji(context: Context, value: String) {
+        if (value.isBlank()) return
+        ensureRecentsLoaded(context)
+        val updated = buildList {
+            add(value)
+            for (item in _recentEmojis.value) {
+                if (item != value && size < MAX_RECENT_EMOJIS) {
+                    add(item)
+                }
+            }
+        }
+        _recentEmojis.value = updated
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        context.applicationContext
+            .getSharedPreferences(EMOJI_RECENT_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(EMOJI_RECENT_KEY, arr.toString())
+            .apply()
+    }
+
     suspend fun ensureLoaded(context: Context, forceRetry: Boolean = false) {
+        ensureRecentsLoaded(context)
         val current = _state.value
         if (current is EmojiCatalogState.Ready && current.categories.isNotEmpty() && !forceRetry) return
         if (isFetching) return
@@ -164,7 +237,6 @@ object EmojiBaseRepository {
                         return@withContext parsed
                     }
                 }
-                // Last-resort cache read if retry failed offline
                 if (cacheFile.exists() && cacheFile.length() > 0L) {
                     runCatching { parseCompactJson(cacheFile.readText()) }
                         .getOrNull()
@@ -232,6 +304,20 @@ object EmojiBaseRepository {
             val unicode = item.optString("unicode", "")
             if (unicode.isEmpty()) continue
 
+            val label = item.optString("label", "")
+            val tagsArr = item.optJSONArray("tags")
+            val tagsText = if (tagsArr != null && tagsArr.length() > 0) {
+                buildString {
+                    for (t in 0 until tagsArr.length()) {
+                        if (t > 0) append(' ')
+                        append(tagsArr.optString(t, ""))
+                    }
+                }
+            } else {
+                ""
+            }
+            val searchText = "$label $tagsText".trim().lowercase()
+
             val skinsArr = item.optJSONArray("skins")
             val skins = if (skinsArr != null && skinsArr.length() > 0) {
                 val unique = LinkedHashSet<String>()
@@ -245,7 +331,7 @@ object EmojiBaseRepository {
             } else {
                 null
             }
-            bucket.add(EmojiEntry(unicode = unicode, skins = skins))
+            bucket.add(EmojiEntry(unicode = unicode, skins = skins, searchText = searchText))
         }
         return EMOJI_CATEGORY_SPECS.mapNotNull { spec ->
             val items = grouped[spec.id]
@@ -261,7 +347,7 @@ object EmojiBaseRepository {
 }
 
 /**
- * Inserts a Unicode emoji at the current selection/cursor position inside a [TextFieldValue].
+ * Inserts a Unicode emoji or special animated emoji token (`[ue:<id>]`) at the current cursor.
  */
 fun insertEmojiIntoTextField(value: TextFieldValue, emoji: String, maxLength: Int = 4000): TextFieldValue {
     val text = value.text
@@ -274,8 +360,8 @@ fun insertEmojiIntoTextField(value: TextFieldValue, emoji: String, maxLength: In
 }
 
 /**
- * Deletes the selected range or the single grapheme cluster before the cursor (safely removes
- * compound ZWJ/flag/skin-tone emojis in one tap).
+ * Deletes the selected range, a full `[ue:<id>]` animated emoji token if the cursor sits right
+ * after it, or the single grapheme cluster before the cursor.
  */
 fun deletePreviousGrapheme(value: TextFieldValue): TextFieldValue {
     val text = value.text
@@ -287,6 +373,18 @@ fun deletePreviousGrapheme(value: TextFieldValue): TextFieldValue {
         return TextFieldValue(text = next, selection = TextRange(start))
     }
     if (start == 0) return value
+
+    if (text[start - 1] == ']') {
+        val tokenStart = text.lastIndexOf("[ue:", start - 1)
+        if (tokenStart >= 0) {
+            val candidate = text.substring(tokenStart, start)
+            if (SpecialEmojiCatalog.isSpecialEmojiToken(candidate)) {
+                val next = text.removeRange(tokenStart, start)
+                return TextFieldValue(text = next, selection = TextRange(tokenStart))
+            }
+        }
+    }
+
     val deleteFrom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         val iter = android.icu.text.BreakIterator.getCharacterInstance()
         iter.setText(text)
@@ -324,32 +422,108 @@ private class SkinTonePopupPositionProvider(
     }
 }
 
+@Composable
+private fun SpecialEmojiCell(
+    def: SpecialEmojiDef,
+    sharedClockSec: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val popScale = remember { Animatable(1f) }
+    val popRot = remember { Animatable(0f) }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClickLabel = def.label) {
+                scope.launch {
+                    launch {
+                        popScale.snapTo(1f)
+                        popScale.animateTo(1.28f, tween(130))
+                        popScale.animateTo(0.94f, tween(150))
+                        popScale.animateTo(1f, tween(160))
+                    }
+                    launch {
+                        popRot.snapTo(0f)
+                        popRot.animateTo(-5f, tween(130))
+                        popRot.animateTo(3f, tween(150))
+                        popRot.animateTo(0f, tween(160))
+                    }
+                }
+                onClick()
+            }
+            .testTag("special_emoji_${def.id}")
+    ) {
+        SpecialAnimatedEmoji(
+            def = def,
+            size = 34.dp,
+            sharedTimeSec = sharedClockSec,
+            modifier = Modifier.graphicsLayer {
+                scaleX = popScale.value
+                scaleY = popScale.value
+                rotationZ = popRot.value
+            }
+        )
+    }
+}
+
 /**
- * Full Emojibase v18 Unicode Emoji picker with the 9 categories, 8-column responsive grid,
- * corner triangle indicator on emojis with skin-tone variants, and floating skin-tone selector.
+ * Full Gboard-style Emoji picker featuring:
+ * - Top action bar: `[←]` back/close, `[🔍 Search]` live search pill, circular highlighted `[🕒]` Recent icon,
+ *   special animated pack jumps (⚡ Flash, ✨ Neon, 🎂 Birthday), and all 9 Emojibase category tabs.
+ * - Persisted Recent emojis (both regular Unicode and special animated `[ue:...]` emojis).
+ * - All 129 animated Telegram-style special emojis (Flash Letters, Glowing Neon Letters, 3D Birthday Candles, Birthday Icons).
+ * - All 9 Emojibase v18 Unicode categories with corner triangle markers & floating skin-tone selector.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EmojiBasePicker(
     onEmojiSelected: (String) -> Unit,
     onBackspace: (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val isDark = LocalUChatColors.current.isDarkTheme
     val catalogState by EmojiBaseRepository.state.collectAsState()
+    val recentItems by EmojiBaseRepository.recentEmojis.collectAsState()
     val gridState = rememberLazyGridState()
+    val searchFocusRequester = remember { FocusRequester() }
+    val sharedClockSec = rememberSpecialEmojiClockSec()
+
     val skinPrefs = remember(context) {
         mutableStateMapOf<String, String>().apply {
             putAll(EmojiBaseRepository.loadSkinPrefs(context))
         }
     }
     var activeSkinPopupKey by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val isSearching = trimmedQuery.isNotEmpty()
 
     LaunchedEffect(Unit) {
+        EmojiBaseRepository.ensureRecentsLoaded(context)
         EmojiBaseRepository.ensureLoaded(context)
     }
+
+    val emitEmoji: (String) -> Unit = { value ->
+        EmojiBaseRepository.recordRecentEmoji(context, value)
+        onEmojiSelected(value)
+    }
+
+    val barBg = if (isDark) Color(0xFF14171A) else MaterialTheme.colorScheme.surface
+    val pillBg = if (isDark) Color(0xFF282C30) else MaterialTheme.colorScheme.surfaceVariant
+    val activeChipBg = if (isDark) Color(0xFFC2D7FF) else MaterialTheme.colorScheme.primaryContainer
+    val activeChipTint = if (isDark) Color(0xFF0A2458) else MaterialTheme.colorScheme.onPrimaryContainer
+    val inactiveIconTint = if (isDark) Color(0xFFA8AEB5) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = modifier
@@ -357,176 +531,442 @@ fun EmojiBasePicker(
             .background(MaterialTheme.colorScheme.surface)
             .testTag("emojibase_picker")
     ) {
-        when (val state = catalogState) {
-            is EmojiCatalogState.Loading -> {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Loading emojis...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+        val loadedCategories = (catalogState as? EmojiCatalogState.Ready)?.categories.orEmpty()
+        val birthdayAll = remember { SpecialEmojiCatalog.candleNumbers + SpecialEmojiCatalog.birthdayIcons }
+
+        val headerIndices = remember(recentItems.isNotEmpty(), loadedCategories) {
+            val map = LinkedHashMap<Int, Int>()
+            var idx = 0
+            if (recentItems.isNotEmpty()) {
+                map[SECTION_RECENT] = idx
+                idx += 1 + recentItems.size
             }
-            is EmojiCatalogState.Error -> {
+            map[SECTION_FLASH] = idx
+            idx += 1 + SpecialEmojiCatalog.flashLetters.size
+            map[SECTION_NEON] = idx
+            idx += 1 + SpecialEmojiCatalog.neonLetters.size
+            map[SECTION_BIRTHDAY] = idx
+            idx += 1 + birthdayAll.size
+            for (cat in loadedCategories) {
+                map[cat.id] = idx
+                idx += 1 + cat.emojis.size
+            }
+            map
+        }
+
+        val activeSectionId by remember(recentItems.isNotEmpty(), loadedCategories, headerIndices) {
+            derivedStateOf {
+                val firstVisible = gridState.firstVisibleItemIndex
+                var activeId = if (recentItems.isNotEmpty()) SECTION_RECENT else SECTION_FLASH
+                for ((secId, hIdx) in headerIndices) {
+                    if (firstVisible >= hIdx) activeId = secId else break
+                }
+                activeId
+            }
+        }
+
+        // Gboard-style top action bar: [←] [🔍 Search] [🕒] ⚡ ✨ 🎂 😀 👋 ... [⌫]
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(barBg)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (onBackClick != null || isSearching || searchFocused) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                scope.launch { EmojiBaseRepository.ensureLoaded(context, forceRetry = true) }
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .clickable(role = Role.Button, onClickLabel = "Back") {
+                            activeSkinPopupKey = null
+                            if (isSearching || searchFocused) {
+                                searchQuery = ""
+                                searchFocused = false
+                                focusManager.clearFocus()
+                            } else {
+                                onBackClick?.invoke()
                             }
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
                         }
-                    }
+                        .testTag("emoji_picker_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = if (isDark) Color(0xFFE3E7EC) else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-            is EmojiCatalogState.Ready -> {
-                val categories = state.categories
-                val headerIndices = remember(categories) {
-                    val map = LinkedHashMap<Int, Int>(categories.size)
-                    var idx = 0
-                    for (cat in categories) {
-                        map[cat.id] = idx
-                        idx += 1 + cat.emojis.size
-                    }
-                    map
-                }
 
-                val activeCategoryId by remember(categories, headerIndices) {
-                    derivedStateOf {
-                        val firstVisible = gridState.firstVisibleItemIndex
-                        var activeId = categories.firstOrNull()?.id ?: 0
-                        for (cat in categories) {
-                            val hIdx = headerIndices[cat.id] ?: continue
-                            if (firstVisible >= hIdx) {
-                                activeId = cat.id
-                            } else {
-                                break
-                            }
-                        }
-                        activeId
+            // Rounded search pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .then(
+                        if (searchFocused || isSearching) Modifier.weight(1f)
+                        else Modifier.width(116.dp)
+                    )
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(pillBg)
+                    .padding(horizontal = 12.dp)
+                    .testTag("emoji_picker_search_pill")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Search emojis",
+                    tint = inactiveIconTint,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search",
+                            color = inactiveIconTint,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it.take(40) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .onFocusChanged { searchFocused = it.isFocused }
+                            .testTag("emoji_picker_search_input")
+                    )
                 }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Clear search",
+                        tint = inactiveIconTint,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable { searchQuery = "" }
+                            .testTag("emoji_picker_search_clear")
+                    )
+                }
+            }
 
-                // Compact category jump strip (+ optional backspace button for chat composer)
+            if (!searchFocused && !isSearching) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    // Recent icon button with screenshot-style circular highlight
+                    val recentSelected = activeSectionId == SECTION_RECENT
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        categories.forEach { cat ->
-                            val selected = cat.id == activeCategoryId
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable(onClickLabel = cat.title) {
-                                        activeSkinPopupKey = null
-                                        val targetIdx = headerIndices[cat.id] ?: 0
-                                        scope.launch {
-                                            gridState.scrollToItem(targetIdx)
-                                        }
-                                    }
-                                    .testTag("emoji_cat_tab_${cat.id}")
-                            ) {
-                                Text(
-                                    text = cat.iconEmoji,
-                                    fontSize = 18.sp
-                                )
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (recentSelected) activeChipBg else Color.Transparent)
+                            .clickable(role = Role.Button, onClickLabel = "Recent emojis") {
+                                activeSkinPopupKey = null
+                                val target = headerIndices[SECTION_RECENT] ?: 0
+                                scope.launch { gridState.scrollToItem(target) }
                             }
+                            .testTag("emoji_cat_tab_recent")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Recent emojis",
+                            tint = if (recentSelected) activeChipTint else inactiveIconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+
+                    // Special animated pack icons
+                    listOf(
+                        Triple(SECTION_FLASH, "⚡", "Flash Letters"),
+                        Triple(SECTION_NEON, "✨", "Glowing Neon Letters"),
+                        Triple(SECTION_BIRTHDAY, "🎂", "Birthday Collection")
+                    ).forEach { (secId, icon, label) ->
+                        val selected = activeSectionId == secId
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) activeChipBg else Color.Transparent)
+                                .clickable(role = Role.Button, onClickLabel = label) {
+                                    activeSkinPopupKey = null
+                                    val target = headerIndices[secId] ?: 0
+                                    scope.launch { gridState.scrollToItem(target) }
+                                }
+                                .testTag("emoji_cat_tab_special_$secId")
+                        ) {
+                            Text(text = icon, fontSize = 18.sp)
                         }
                     }
-                    if (onBackspace != null) {
-                        IconButton(
-                            onClick = onBackspace,
-                            modifier = Modifier.testTag("emoji_picker_backspace_btn")
+
+                    // All 9 Emojibase Unicode categories
+                    loadedCategories.forEach { cat ->
+                        val selected = cat.id == activeSectionId
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) activeChipBg else Color.Transparent)
+                                .clickable(role = Role.Button, onClickLabel = cat.title) {
+                                    activeSkinPopupKey = null
+                                    val targetIdx = headerIndices[cat.id] ?: 0
+                                    scope.launch { gridState.scrollToItem(targetIdx) }
+                                }
+                                .testTag("emoji_cat_tab_${cat.id}")
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Delete",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                            Text(text = cat.iconEmoji, fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+
+            if (onBackspace != null && !searchFocused && !isSearching) {
+                IconButton(
+                    onClick = onBackspace,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("emoji_picker_backspace_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Backspace,
+                        contentDescription = "Delete",
+                        tint = inactiveIconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.55f))
+
+        val triangleColor = if (isDark) {
+            Color.White.copy(alpha = 0.34f)
+        } else {
+            Color(0xFFC4C7CC)
+        }
+        val gapPx = remember(density) { with(density) { 8.dp.roundToPx() } }
+        val marginPx = remember(density) { with(density) { 8.dp.roundToPx() } }
+        val popupPositionProvider = remember(gapPx, marginPx) {
+            SkinTonePopupPositionProvider(gapPx = gapPx, marginPx = marginPx)
+        }
+
+        val filteredFlash = remember(trimmedQuery) {
+            if (trimmedQuery.isEmpty()) SpecialEmojiCatalog.flashLetters
+            else SpecialEmojiCatalog.flashLetters.filter {
+                it.label.lowercase().contains(trimmedQuery) ||
+                    it.keywords.lowercase().contains(trimmedQuery) ||
+                    it.fallbackText.lowercase() == trimmedQuery
+            }
+        }
+        val filteredNeon = remember(trimmedQuery) {
+            if (trimmedQuery.isEmpty()) SpecialEmojiCatalog.neonLetters
+            else SpecialEmojiCatalog.neonLetters.filter {
+                it.label.lowercase().contains(trimmedQuery) ||
+                    it.keywords.lowercase().contains(trimmedQuery) ||
+                    it.fallbackText.lowercase() == trimmedQuery
+            }
+        }
+        val filteredBirthday = remember(trimmedQuery, birthdayAll) {
+            if (trimmedQuery.isEmpty()) birthdayAll
+            else birthdayAll.filter {
+                it.label.lowercase().contains(trimmedQuery) ||
+                    it.keywords.lowercase().contains(trimmedQuery) ||
+                    it.fallbackText == trimmedQuery
+            }
+        }
+        val filteredCategories = remember(trimmedQuery, loadedCategories) {
+            if (trimmedQuery.isEmpty()) {
+                loadedCategories
+            } else {
+                loadedCategories.mapNotNull { cat ->
+                    val matches = cat.emojis.filter {
+                        it.searchText.contains(trimmedQuery) || it.unicode == trimmedQuery
+                    }
+                    if (matches.isEmpty()) null else cat.copy(emojis = matches)
+                }
+            }
+        }
+
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(8),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("emojibase_grid")
+        ) {
+            // 1. Recent section (hidden while searching)
+            if (!isSearching && recentItems.isNotEmpty()) {
+                item(key = "header_recent", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeaderLabel("Recently used")
+                }
+                items(items = recentItems, key = { "recent_$it" }) { itemValue ->
+                    val specialDef = SpecialEmojiCatalog.findByToken(itemValue)
+                    if (specialDef != null) {
+                        SpecialEmojiCell(
+                            def = specialDef,
+                            sharedClockSec = sharedClockSec,
+                            onClick = {
+                                activeSkinPopupKey = null
+                                emitEmoji(specialDef.token)
+                            }
+                        )
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) {
+                                    activeSkinPopupKey = null
+                                    emitEmoji(itemValue)
+                                }
+                        ) {
+                            Text(
+                                text = itemValue,
+                                fontSize = 25.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
                 }
-                HorizontalDivider(color = LocalUChatColors.current.divider.copy(alpha = 0.6f))
+            }
 
-                val triangleColor = if (LocalUChatColors.current.isDarkTheme) {
-                    Color.White.copy(alpha = 0.34f)
-                } else {
-                    Color(0xFFC4C7CC)
+            // 2. Flash Letters (A–Z, 0–9, +, -, =)
+            if (filteredFlash.isNotEmpty()) {
+                item(key = "header_flash", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeaderLabel("Flash Letters (A–Z)")
                 }
-                val gapPx = remember(density) { with(density) { 8.dp.roundToPx() } }
-                val marginPx = remember(density) { with(density) { 8.dp.roundToPx() } }
-                val popupPositionProvider = remember(gapPx, marginPx) {
-                    SkinTonePopupPositionProvider(gapPx = gapPx, marginPx = marginPx)
+                items(items = filteredFlash, key = { "fl_${it.id}" }) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        sharedClockSec = sharedClockSec,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
                 }
+            }
 
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(8),
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("emojibase_grid")
-                ) {
-                    categories.forEach { cat ->
+            // 3. Glowing Neon Letters (A–Z, 0–9, symbols)
+            if (filteredNeon.isNotEmpty()) {
+                item(key = "header_neon", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeaderLabel("Glowing Neon Letters (A–Z)")
+                }
+                items(items = filteredNeon, key = { "ne_${it.id}" }) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        sharedClockSec = sharedClockSec,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
+                }
+            }
+
+            // 4. Birthday Collection (3D Candles + 32 Animated Icons)
+            if (filteredBirthday.isNotEmpty()) {
+                item(key = "header_birthday", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeaderLabel("Birthday Collection")
+                }
+                items(items = filteredBirthday, key = { "bd_${it.id}" }) { def ->
+                    SpecialEmojiCell(
+                        def = def,
+                        sharedClockSec = sharedClockSec,
+                        onClick = {
+                            activeSkinPopupKey = null
+                            emitEmoji(def.token)
+                        }
+                    )
+                }
+            }
+
+            // 5. Emojibase v18 Unicode categories / loading / error
+            when (val state = catalogState) {
+                is EmojiCatalogState.Loading -> {
+                    item(key = "unicode_loading", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 22.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Loading all emojis...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                is EmojiCatalogState.Error -> {
+                    item(key = "unicode_error", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 18.dp)
+                        ) {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    scope.launch { EmojiBaseRepository.ensureLoaded(context, forceRetry = true) }
+                                }
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+                is EmojiCatalogState.Ready -> {
+                    filteredCategories.forEach { cat ->
                         item(
                             key = "header_${cat.id}",
                             span = { GridItemSpan(maxLineSpan) }
                         ) {
-                            Text(
-                                text = cat.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 6.dp)
-                            )
+                            SectionHeaderLabel(cat.title)
                         }
                         items(
                             items = cat.emojis,
@@ -566,7 +1006,7 @@ fun EmojiBasePicker(
                                                 activeSkinPopupKey = if (popupOpen) null else itemKey
                                             } else {
                                                 activeSkinPopupKey = null
-                                                onEmojiSelected(displayedChar)
+                                                emitEmoji(displayedChar)
                                             }
                                         },
                                         onLongClick = if (hasSkins) {
@@ -626,7 +1066,7 @@ fun EmojiBasePicker(
                                                                             variant
                                                                         )
                                                                         activeSkinPopupKey = null
-                                                                        onEmojiSelected(variant)
+                                                                        emitEmoji(variant)
                                                                     }
                                                             ) {
                                                                 Text(
@@ -647,6 +1087,33 @@ fun EmojiBasePicker(
                     }
                 }
             }
+
+            if (isSearching && filteredFlash.isEmpty() && filteredNeon.isEmpty() && filteredBirthday.isEmpty() && filteredCategories.isEmpty()) {
+                item(key = "no_search_results", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        text = "No emojis found for \"$searchQuery\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp)
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun SectionHeaderLabel(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 6.dp)
+    )
 }

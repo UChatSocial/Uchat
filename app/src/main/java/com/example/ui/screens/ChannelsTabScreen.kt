@@ -1380,7 +1380,15 @@ private fun ChannelPostBubble(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     reactionCounts.take(4).forEach { (emoji, _) ->
-                        Text(text = emoji, fontSize = 15.sp)
+                        val specialDef = com.example.ui.components.SpecialEmojiCatalog.findByToken(emoji)
+                        if (specialDef != null) {
+                            com.example.ui.components.SpecialAnimatedEmoji(
+                                def = specialDef,
+                                size = 18.dp
+                            )
+                        } else {
+                            Text(text = emoji, fontSize = 15.sp)
+                        }
                     }
                     Spacer(Modifier.width(2.dp))
                     Text(
