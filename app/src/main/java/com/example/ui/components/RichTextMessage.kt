@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -60,10 +66,13 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.LocalUChatColors
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 private val RICH_TAG_TOKEN_REGEX = Regex(
@@ -265,80 +274,135 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
 }
 
 /**
- * Reusable link-clickable + expandable ("Read more" / "Show less") text for chat bubbles,
- * channel captions, and long captions. Web links open inside UChat's in-app browser;
- * email addresses open the external email app (Gmail/Mail).
+ * Reusable link-clickable + WhatsApp-style expandable ("Read more" / "Show less") text for chat
+ * bubbles, channel captions, and long captions.
+ *
+ * Strictly follows WhatsApp behavior:
+ * - Collapsed limit defaults to 8 lines.
+ * - Minimum threshold defaults to 500 visible characters (excluding rich-text markup tags).
+ * - Messages with 500 characters or fewer never display "Read more", even across many newlines.
+ * - Messages over 500 characters that fit within 8 rendered lines display in full with no toggle.
+ * - Messages exceeding both 500 characters and 8 rendered lines truncate cleanly with a green
+ *   "Read more" / "Show less" toggle and smooth expand/collapse animation.
+ *
+ * Web links open inside UChat's in-app browser; email addresses open the external email app.
  */
 @Composable
 fun ExpandableLinkableText(
     rawText: String,
     style: TextStyle,
     color: Color,
-    collapsedMaxLines: Int = 6,
-    collapseCharThreshold: Int = 260,
+    collapsedMaxLines: Int = 8,
+    collapseCharThreshold: Int = 500,
     textAlign: TextAlign = TextAlign.Start,
     onOpenUrl: ((String) -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
-    readMoreColor: Color = MaterialTheme.colorScheme.primary,
+    readMoreColor: Color = if (LocalUChatColors.current.isDarkTheme) Color(0xFF25D366) else Color(0xFF008069),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val annotated = remember(rawText) { parseRichMessageAnnotatedString(rawText) }
+    val resolvedStyle = remember(style, textAlign) { style.copy(textAlign = textAlign) }
     val plainLen = annotated.text.length
+    val meetsCharThreshold = plainLen > collapseCharThreshold
+
     var expanded by remember(rawText) { mutableStateOf(false) }
-    var overflowDetected by remember(rawText) { mutableStateOf(false) }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val canCollapse = overflowDetected || plainLen > collapseCharThreshold || annotated.text.count { it == '\n' } >= collapsedMaxLines
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
 
-    Column(modifier = modifier) {
-        Text(
-            text = annotated,
-            style = style.copy(textAlign = textAlign),
-            color = color,
-            maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { res ->
-                layoutResult = res
-                if (!expanded && res.hasVisualOverflow) {
-                    overflowDetected = true
-                }
-            },
-            modifier = Modifier.pointerInput(annotated, onOpenUrl, onLongPress) {
-                detectTapGestures(
-                    onLongPress = { onLongPress?.invoke() },
-                    onTap = { tapOffset ->
-                        val layout = layoutResult ?: return@detectTapGestures
-                        val charIdx = layout.getOffsetForPosition(tapOffset)
-                        val emailAnn = annotated.getStringAnnotations(ANNOTATION_EMAIL_TAG, charIdx, charIdx).firstOrNull()
-                        if (emailAnn != null) {
-                            UChatBrowserController.openEmailApp(context, emailAnn.item)
-                            return@detectTapGestures
-                        }
-                        val linkAnn = annotated.getStringAnnotations(ANNOTATION_LINK_TAG, charIdx, charIdx).firstOrNull()
-                        if (linkAnn != null) {
-                            val target = linkAnn.item
-                            if (onOpenUrl != null && !target.startsWith("mailto:", ignoreCase = true) && !UChatBrowserController.isBareEmail(target)) {
-                                onOpenUrl(target)
-                            } else {
-                                UChatBrowserController.openSmartLink(context, target)
+        val measuredExceedsLines = remember(
+            annotated,
+            resolvedStyle,
+            maxWidthPx,
+            density.density,
+            density.fontScale,
+            collapsedMaxLines,
+            meetsCharThreshold
+        ) {
+            if (!meetsCharThreshold) {
+                false
+            } else {
+                runCatching {
+                    val measured = textMeasurer.measure(
+                        text = annotated,
+                        style = resolvedStyle,
+                        softWrap = true,
+                        maxLines = collapsedMaxLines + 1,
+                        overflow = TextOverflow.Clip,
+                        constraints = Constraints(maxWidth = maxWidthPx)
+                    )
+                    measured.lineCount > collapsedMaxLines || measured.hasVisualOverflow
+                }.getOrDefault(false)
+            }
+        }
+
+        val canCollapse = meetsCharThreshold && measuredExceedsLines
+        val isTruncated = canCollapse && !expanded
+
+        Column(
+            modifier = Modifier.animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        ) {
+            Text(
+                text = annotated,
+                style = resolvedStyle,
+                color = color,
+                maxLines = if (isTruncated) collapsedMaxLines else Int.MAX_VALUE,
+                overflow = if (isTruncated) TextOverflow.Ellipsis else TextOverflow.Clip,
+                onTextLayout = { res ->
+                    layoutResult = res
+                },
+                modifier = Modifier.pointerInput(annotated, onOpenUrl, onLongPress) {
+                    detectTapGestures(
+                        onLongPress = { onLongPress?.invoke() },
+                        onTap = { tapOffset ->
+                            val layout = layoutResult ?: return@detectTapGestures
+                            val charIdx = layout.getOffsetForPosition(tapOffset)
+                            val emailAnn = annotated.getStringAnnotations(ANNOTATION_EMAIL_TAG, charIdx, charIdx).firstOrNull()
+                            if (emailAnn != null) {
+                                UChatBrowserController.openEmailApp(context, emailAnn.item)
+                                return@detectTapGestures
+                            }
+                            val linkAnn = annotated.getStringAnnotations(ANNOTATION_LINK_TAG, charIdx, charIdx).firstOrNull()
+                            if (linkAnn != null) {
+                                val target = linkAnn.item
+                                if (onOpenUrl != null && !target.startsWith("mailto:", ignoreCase = true) && !UChatBrowserController.isBareEmail(target)) {
+                                    onOpenUrl(target)
+                                } else {
+                                    UChatBrowserController.openSmartLink(context, target)
+                                }
                             }
                         }
-                    }
-                )
-            }
-        )
-        if (canCollapse) {
-            Text(
-                text = if (expanded) "Show less" else "Read more",
-                style = MaterialTheme.typography.labelLarge,
-                color = readMoreColor,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .clickable { expanded = !expanded }
-                    .testTag("caption_read_more_toggle")
+                    )
+                }
             )
+            if (canCollapse) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .padding(horizontal = 2.dp, vertical = 4.dp)
+                        .testTag("caption_read_more_toggle")
+                ) {
+                    Text(
+                        text = if (expanded) "Show less" else "Read more",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = readMoreColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }

@@ -1540,14 +1540,40 @@
     document.title = total > 0 ? `(${total > 99 ? "99+" : total}) UChat Web` : "UChat Web";
   }
 
+  function isPrivateViewMessage(msg) {
+    if (!msg) return false;
+    const msgType = String(msg.message_type || "").trim().toLowerCase();
+    const mediaName = String(msg.media_name || "").trim().toLowerCase();
+    const text = typeof msg.text === "string" ? msg.text.trim() : "";
+    return (
+      msgType === "private_image" ||
+      mediaName === "private_view" ||
+      mediaName === "opened" ||
+      /^\[private_image\]$/i.test(text)
+    );
+  }
+
+  function isPrivateViewOpened(msg) {
+    if (!msg) return false;
+    const msgType = String(msg.message_type || "").trim().toLowerCase();
+    const mediaName = String(msg.media_name || "").trim().toLowerCase();
+    const text = typeof msg.text === "string" ? msg.text.trim() : "";
+    if (mediaName === "opened") return true;
+    if (/^opened(\s+private\s+photo)?$/i.test(text)) return true;
+    if (msgType === "private_image" && !msg.media_url && mediaName !== "" && mediaName !== "private_view") {
+      return true;
+    }
+    return false;
+  }
+
   function maybeShowWebNotification(msg, conv) {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     if (!document.hidden && msg.conversation_id === activeConversationId) return;
     const senderProfile = profilesById.get(msg.sender_id);
     const title = conv ? convTitle(conv) : (senderProfile?.display_name || msg.sender_name || "UChat");
-    const isPvNotif = msg.message_type === "private_image" || msg.media_name === "private_view" || msg.media_name === "opened";
+    const isPvNotif = isPrivateViewMessage(msg);
     const body = isPvNotif
-      ? (msg.media_name === "opened" ? "Opened" : "Open private view in UChat app")
+      ? (isPrivateViewOpened(msg) ? "Opened" : "Access Private view photos from UChat app")
       : (msg.text || (msg.message_type && msg.message_type !== "text" ? `[${msg.message_type}]` : "New message"));
     try {
       const notif = new Notification(title, {
@@ -1569,7 +1595,7 @@
       const [prefRows, recentIncoming] = await Promise.all([
         rest(`chat_prefs?owner_id=eq.${encodeURIComponent(uid)}`).catch(() => []),
         rest(
-          `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,read_by,deleted,created_at&member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&sender_id=neq.${encodeURIComponent(uid)}&read_by=${encodeURIComponent(`not.cs.{"${uid}"}`)}&deleted=eq.false&order=created_at.desc&limit=50`
+          `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,media_name,media_url,read_by,deleted,created_at&member_uids=${encodeURIComponent(`cs.{"${uid}"}`)}&sender_id=neq.${encodeURIComponent(uid)}&read_by=${encodeURIComponent(`not.cs.{"${uid}"}`)}&deleted=eq.false&order=created_at.desc&limit=50`
         ).catch(() => [])
       ]);
 
@@ -1725,9 +1751,15 @@
 
       const pEl = document.createElement("div");
       pEl.className = `conv-preview${unread > 0 ? " unread" : ""}`;
-      if (conv.last_message_type === "private_image") {
-        const openedPrev = typeof conv.last_message_text === "string" && /opened/i.test(conv.last_message_text);
-        pEl.textContent = openedPrev ? "Opened" : "Private View photo — open in UChat app";
+      const lastType = String(conv.last_message_type || "").trim().toLowerCase();
+      const lastText = typeof conv.last_message_text === "string" ? conv.last_message_text.trim() : "";
+      if (lastType === "private_image" || /^\[private_image\]$/i.test(lastText)) {
+        const cachedList = messagesByConv.get(conv.id) || [];
+        const latestMsg = cachedList.length ? cachedList[cachedList.length - 1] : null;
+        const openedPrev =
+          (latestMsg && isPrivateViewMessage(latestMsg) && isPrivateViewOpened(latestMsg)) ||
+          /\bopened\b/i.test(lastText);
+        pEl.textContent = openedPrev ? "Opened" : "Access Private view photos from UChat app";
       } else {
         pEl.textContent = conv.last_message_text ||
           (isServiceProfile(peerUid, peerProfile, conv) ? "Official UChat notification" : "No messages yet");
@@ -1775,16 +1807,10 @@
         bubble.appendChild(sender);
       }
 
-      const isPrivateViewMsg =
-        msg.message_type === "private_image" ||
-        msg.media_name === "private_view" ||
-        msg.media_name === "opened" ||
-        (typeof msg.text === "string" && /^\[private_image\]$/i.test(msg.text.trim()));
+      const isPrivateViewMsg = isPrivateViewMessage(msg);
 
       if (isPrivateViewMsg) {
-        const isOpened =
-          msg.media_name === "opened" ||
-          (!msg.media_url && msg.media_name !== "private_view");
+        const isOpened = isPrivateViewOpened(msg);
         const pvBox = document.createElement("div");
         pvBox.style.display = "flex";
         pvBox.style.alignItems = "center";
@@ -1818,7 +1844,7 @@
         const pvTitle = document.createElement("div");
         pvTitle.style.fontWeight = "600";
         pvTitle.style.fontSize = "14px";
-        pvTitle.textContent = isOpened ? "Opened" : "Open private view in UChat app";
+        pvTitle.textContent = isOpened ? "Opened" : "Access Private view photos from UChat app";
         if (isOpened) {
           pvTitle.style.fontStyle = "italic";
           pvTitle.style.opacity = "0.78";
@@ -1829,7 +1855,7 @@
           const pvSub = document.createElement("div");
           pvSub.style.fontSize = "12px";
           pvSub.style.opacity = "0.82";
-          pvSub.textContent = "Disabled on web to prevent screenshots.";
+          pvSub.textContent = "Protected view-once photo — disabled on web to prevent screenshots.";
           pvCopy.appendChild(pvSub);
         }
 
