@@ -39,3 +39,10 @@
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.**
+
+# Keep Emoji picker models and special emoji types under release R8
+-keep class com.example.ui.components.EmojiEntry { *; }
+-keep class com.example.ui.components.EmojiCategory { *; }
+-keep class com.example.ui.components.SpecialEmojiDef { *; }
+-keep class com.example.ui.components.SpecialEmojiKind { *; }
+-keep class com.example.ui.components.TrayPageSpec { *; }

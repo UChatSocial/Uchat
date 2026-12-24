@@ -42,6 +42,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -204,6 +207,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.util.CrashLogger.install(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Immediately hand off to our single theme-aware UChat splash screen (no double splash)
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
@@ -628,6 +632,72 @@ fun UChatAppRoot(
                 isAppReady = !initializing,
                 onFinished = { showLaunchSplash = false }
             )
+        }
+
+        // One-time diagnostic dialog shown ONLY if the previous session ended with an uncaught crash
+        var pendingCrashReport by remember(context) {
+            mutableStateOf(com.example.util.CrashLogger.getPendingCrash(context))
+        }
+        val crashReportText = pendingCrashReport
+        if (crashReportText != null && !showLaunchSplash) {
+            UChatTheme {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = {
+                        com.example.util.CrashLogger.clearPendingCrash(context)
+                        pendingCrashReport = null
+                    },
+                    title = {
+                        Text(
+                            text = "Crash Report",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = "UChat closed unexpectedly last time. Copy this report to fix it quickly:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(
+                                    text = crashReportText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("UChat Crash Report", crashReportText))
+                                com.example.util.CrashLogger.clearPendingCrash(context)
+                                pendingCrashReport = null
+                            }
+                        ) {
+                            Text("Copy & Dismiss")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                com.example.util.CrashLogger.clearPendingCrash(context)
+                                pendingCrashReport = null
+                            }
+                        ) {
+                            Text("Dismiss")
+                        }
+                    }
+                )
+            }
         }
     }
 }

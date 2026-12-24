@@ -1,25 +1,29 @@
 package com.example
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.example.ui.components.EmojiBasePicker
+import com.example.ui.components.EmojiBaseRepository
 import com.example.ui.components.SpecialAnimatedEmoji
 import com.example.ui.components.SpecialEmojiCatalog
 import com.example.ui.components.StickerKeyboardTray
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.UChatTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,39 +38,59 @@ class EmojiTrayCrashTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun renderStickerKeyboardTrayOpenCloseAndSwitchTabs() {
+    fun renderStickerKeyboardTrayWithFadeVisibilityAndSwitchTabs() {
+        val showTray = mutableStateOf(false)
+        val appCtx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        EmojiBaseRepository.recordRecentEmoji(appCtx, "[ue:fl_a]")
+        EmojiBaseRepository.recordRecentEmoji(appCtx, "😀")
+
         composeTestRule.setContent {
             UChatTheme(themeModeOverride = ThemeMode.DARK) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth())
-                    StickerKeyboardTray(
-                        customerId = "test_uid",
-                        onSelectEmoji = {},
-                        onBackspaceEmoji = {},
-                        onSelectKlipyGif = {},
-                        onSelectKlipySticker = {},
-                        onSwitchToKeyboard = {},
-                        navBarBottomPadding = 48.dp
-                    )
+                    AnimatedVisibility(
+                        visible = showTray.value,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(110))
+                    ) {
+                        StickerKeyboardTray(
+                            customerId = "test_uid",
+                            onSelectEmoji = {},
+                            onBackspaceEmoji = {},
+                            onSelectKlipyGif = {},
+                            onSelectKlipySticker = {},
+                            onSwitchToKeyboard = { showTray.value = false },
+                            navBarBottomPadding = 48.dp
+                        )
+                    }
                 }
             }
         }
         composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle { showTray.value = true }
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("tray_tab_gifs", useUnmergedTree = true).performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tray_tab_stickers", useUnmergedTree = true).performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tray_tab_emojis", useUnmergedTree = true).performClick()
         composeTestRule.waitForIdle()
+
+        composeTestRule.runOnIdle { showTray.value = false }
+        composeTestRule.waitForIdle()
     }
 
     @Test
-    fun renderAllSpecialEmojisAcrossPhases() {
-        composeTestRule.mainClock.autoAdvance = false
+    fun renderAllSpecialEmojisAcrossPhasesAndCheckUniqueIds() {
         val all = SpecialEmojiCatalog.flashLetters +
             SpecialEmojiCatalog.neonLetters +
             SpecialEmojiCatalog.candleNumbers +
             SpecialEmojiCatalog.birthdayIcons
+        assertEquals(all.map { it.id }.distinct().size, all.size)
+
+        composeTestRule.mainClock.autoAdvance = false
+        val phase = mutableStateOf(0f)
 
         composeTestRule.setContent {
             UChatTheme(themeModeOverride = ThemeMode.DARK) {
@@ -74,7 +98,7 @@ class EmojiTrayCrashTest {
                     all.forEach { def ->
                         SpecialAnimatedEmoji(
                             def = def,
-                            timeSecProvider = { 1.3f },
+                            timeSecProvider = { phase.value },
                             size = 33.dp,
                             modifier = Modifier.size(33.dp)
                         )
@@ -82,8 +106,10 @@ class EmojiTrayCrashTest {
                 }
             }
         }
-        repeat(4) { composeTestRule.mainClock.advanceTimeByFrame() }
-        composeTestRule.mainClock.advanceTimeBy(500L)
+        listOf(0f, 0.5f, 1.3f, 2.6f, 62.4f).forEach { t ->
+            phase.value = t
+            composeTestRule.mainClock.advanceTimeByFrame()
+        }
         composeTestRule.waitForIdle()
     }
 
@@ -113,9 +139,9 @@ class EmojiTrayCrashTest {
               {"group":0,"unicode":"😂","label":"tears of joy","tags":["lol"]}
             ]
         """.trimIndent()
-        val cats = com.example.ui.components.EmojiBaseRepository.parseCompactJsonForTest(raw)
+        val cats = EmojiBaseRepository.parseCompactJsonForTest(raw)
         val group0 = cats.firstOrNull { it.id == 0 }
         val unicodes = group0?.emojis?.map { it.unicode }.orEmpty()
-        org.junit.Assert.assertEquals(unicodes.distinct().size, unicodes.size)
+        assertEquals(unicodes.distinct().size, unicodes.size)
     }
 }

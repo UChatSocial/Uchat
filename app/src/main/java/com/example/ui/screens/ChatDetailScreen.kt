@@ -1558,7 +1558,11 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        AnimatedVisibility(visible = showStickerTray) {
+                        AnimatedVisibility(
+                            visible = showStickerTray,
+                            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+                            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110))
+                        ) {
                             StickerKeyboardTray(
                                 customerId = myUid,
                                 onSelectSticker = { sticker ->

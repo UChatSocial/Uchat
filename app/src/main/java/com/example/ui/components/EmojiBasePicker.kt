@@ -618,7 +618,9 @@ fun EmojiBasePicker(
             .background(containerBg)
             .testTag("emojibase_picker")
     ) {
-        val loadedCategories = (catalogState as? EmojiCatalogState.Ready)?.categories.orEmpty()
+        val loadedCategories = remember(catalogState) {
+            (catalogState as? EmojiCatalogState.Ready)?.categories?.distinctBy { it.id }.orEmpty()
+        }
         val birthdayAll = remember { SpecialEmojiCatalog.candleNumbers + SpecialEmojiCatalog.birthdayIcons }
 
         val safeRecents = remember(recentItems) { recentItems.distinct() }
@@ -907,15 +909,13 @@ fun EmojiBasePicker(
             if (!isSearching && safeRecents.isNotEmpty()) {
                 item(
                     key = "header_recent",
-                    contentType = "header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     SectionHeaderLabel("Recently used")
                 }
                 items(
                     items = safeRecents,
-                    key = { "recent_$it" },
-                    contentType = { if (SpecialEmojiCatalog.isSpecialEmojiToken(it)) "special" else "unicode" }
+                    key = { "recent_$it" }
                 ) { itemValue ->
                     val specialDef = SpecialEmojiCatalog.findByToken(itemValue)
                     if (specialDef != null) {
@@ -955,15 +955,13 @@ fun EmojiBasePicker(
             if (filteredFlash.isNotEmpty()) {
                 item(
                     key = "header_flash",
-                    contentType = "header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     SectionHeaderLabel("Flash Letters (A–Z)")
                 }
                 items(
                     items = filteredFlash,
-                    key = { "fl_${it.id}" },
-                    contentType = { "special" }
+                    key = { "fl_${it.id}" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,
@@ -980,15 +978,13 @@ fun EmojiBasePicker(
             if (filteredNeon.isNotEmpty()) {
                 item(
                     key = "header_neon",
-                    contentType = "header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     SectionHeaderLabel("Glowing Neon Letters (A–Z)")
                 }
                 items(
                     items = filteredNeon,
-                    key = { "ne_${it.id}" },
-                    contentType = { "special" }
+                    key = { "ne_${it.id}" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,
@@ -1005,15 +1001,13 @@ fun EmojiBasePicker(
             if (filteredBirthday.isNotEmpty()) {
                 item(
                     key = "header_birthday",
-                    contentType = "header",
                     span = { GridItemSpan(maxLineSpan) }
                 ) {
                     SectionHeaderLabel("Birthday Collection")
                 }
                 items(
                     items = filteredBirthday,
-                    key = { "bd_${it.id}" },
-                    contentType = { "special" }
+                    key = { "bd_${it.id}" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,
@@ -1029,7 +1023,7 @@ fun EmojiBasePicker(
             // 5. All Emojibase v18 Unicode categories
             when (val state = catalogState) {
                 is EmojiCatalogState.Loading -> {
-                    item(key = "unicode_loading", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "unicode_loading", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
@@ -1052,7 +1046,7 @@ fun EmojiBasePicker(
                     }
                 }
                 is EmojiCatalogState.Error -> {
-                    item(key = "unicode_error", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "unicode_error", span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -1082,7 +1076,6 @@ fun EmojiBasePicker(
                     filteredCategories.forEach { cat ->
                         item(
                             key = "header_${cat.id}",
-                            contentType = "header",
                             span = { GridItemSpan(maxLineSpan) }
                         ) {
                             SectionHeaderLabel(cat.title)
@@ -1090,8 +1083,7 @@ fun EmojiBasePicker(
                         val uniqueCatEmojis = cat.emojis.distinctBy { it.unicode }
                         items(
                             items = uniqueCatEmojis,
-                            key = { entry -> "${cat.id}_${entry.unicode}" },
-                            contentType = { "unicode" }
+                            key = { entry -> "${cat.id}_${entry.unicode}" }
                         ) { entry ->
                             val itemKey = "${cat.id}_${entry.unicode}"
                             val hasSkins = !entry.skins.isNullOrEmpty() && entry.skins.size > 1
@@ -1216,7 +1208,7 @@ fun EmojiBasePicker(
             }
 
             if (isSearching && filteredFlash.isEmpty() && filteredNeon.isEmpty() && filteredBirthday.isEmpty() && filteredCategories.isEmpty()) {
-                item(key = "no_search_results", contentType = "status", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "no_search_results", span = { GridItemSpan(maxLineSpan) }) {
                     Text(
                         text = "No emojis found for \"$searchQuery\"",
                         style = MaterialTheme.typography.bodySmall,

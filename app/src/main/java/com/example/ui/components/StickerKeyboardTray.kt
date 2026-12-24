@@ -1,11 +1,8 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -49,11 +46,21 @@ import com.example.data.klipy.KlipyMediaKind
 import com.example.ui.theme.LocalUChatColors
 import kotlinx.coroutines.launch
 
-private enum class TrayPage(val label: String, val testTag: String) {
-    EMOJI("Emoji", "tray_tab_emojis"),
-    GIFS("GIFs", "tray_tab_gifs"),
-    STICKERS("Stickers", "tray_tab_stickers")
-}
+private const val PAGE_EMOJI = 0
+private const val PAGE_GIFS = 1
+private const val PAGE_STICKERS = 2
+
+private data class TrayPageSpec(
+    val id: Int,
+    val label: String,
+    val testTag: String
+)
+
+private val TRAY_PAGES = listOf(
+    TrayPageSpec(PAGE_EMOJI, "Emoji", "tray_tab_emojis"),
+    TrayPageSpec(PAGE_GIFS, "GIFs", "tray_tab_gifs"),
+    TrayPageSpec(PAGE_STICKERS, "Stickers", "tray_tab_stickers")
+)
 
 /**
  * Telegram-style frosted-glass, swipeable media tray extending edge-to-edge behind the
@@ -77,11 +84,11 @@ fun StickerKeyboardTray(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
-    val pages = remember { TrayPage.entries }
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pages.size })
+    val pagerState = rememberPagerState(initialPage = PAGE_EMOJI, pageCount = { TRAY_PAGES.size })
     val scope = rememberCoroutineScope()
 
     val trayShape = remember { RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) }
+    val pillShape = remember { RoundedCornerShape(percent = 50) }
     val trayBrush = remember(isDark) {
         if (isDark) {
             Brush.verticalGradient(
@@ -113,6 +120,18 @@ fun StickerKeyboardTray(
     val activeTextColor = if (isDark) Color.White else Color(0xFF111827)
     val inactiveTextColor = if (isDark) Color.White.copy(alpha = 0.68f) else Color(0xFF4B5563)
 
+    val showBackspace = pagerState.currentPage == PAGE_EMOJI
+    val backspaceAlpha by animateFloatAsState(
+        targetValue = if (showBackspace) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "tray_backspace_alpha"
+    )
+    val backspaceScale by animateFloatAsState(
+        targetValue = if (showBackspace) 1f else 0.82f,
+        animationSpec = tween(durationMillis = 150),
+        label = "tray_backspace_scale"
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -126,39 +145,42 @@ fun StickerKeyboardTray(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 0,
+            key = { pageIdx -> TRAY_PAGES.getOrNull(pageIdx)?.id ?: pageIdx },
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("sticker_tray_pager")
         ) { pageIdx ->
-            when (pages[pageIdx]) {
-                TrayPage.EMOJI -> {
-                    EmojiBasePicker(
-                        onEmojiSelected = onSelectEmoji,
-                        onBackspace = onBackspaceEmoji,
-                        onBackClick = onSwitchToKeyboard,
-                        contentBottomPadding = gridBottomPadding,
-                        showBackspaceInTopBar = false,
-                        transparentBackground = true,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                TrayPage.GIFS -> {
-                    KlipyMediaTrayContent(
-                        kind = KlipyMediaKind.GIFS,
-                        customerId = customerId,
-                        onSelectItem = onSelectKlipyGif,
-                        contentBottomPadding = gridBottomPadding,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                TrayPage.STICKERS -> {
-                    KlipyMediaTrayContent(
-                        kind = KlipyMediaKind.STICKERS,
-                        customerId = customerId,
-                        onSelectItem = onSelectKlipySticker,
-                        contentBottomPadding = gridBottomPadding,
-                        modifier = Modifier.fillMaxSize()
-                    )
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (pageIdx) {
+                    PAGE_EMOJI -> {
+                        EmojiBasePicker(
+                            onEmojiSelected = onSelectEmoji,
+                            onBackspace = onBackspaceEmoji,
+                            onBackClick = onSwitchToKeyboard,
+                            contentBottomPadding = gridBottomPadding,
+                            showBackspaceInTopBar = false,
+                            transparentBackground = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    PAGE_GIFS -> {
+                        KlipyMediaTrayContent(
+                            kind = KlipyMediaKind.GIFS,
+                            customerId = customerId,
+                            onSelectItem = onSelectKlipyGif,
+                            contentBottomPadding = gridBottomPadding,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        KlipyMediaTrayContent(
+                            kind = KlipyMediaKind.STICKERS,
+                            customerId = customerId,
+                            onSelectItem = onSelectKlipySticker,
+                            contentBottomPadding = gridBottomPadding,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -188,18 +210,18 @@ fun StickerKeyboardTray(
         ) {
             Surface(
                 color = glassPillBg,
-                shape = RoundedCornerShape(50),
+                shape = pillShape,
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .border(0.75.dp, glassPillBorder, RoundedCornerShape(50))
+                    .border(0.75.dp, glassPillBorder, pillShape)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.padding(4.dp)
                 ) {
-                    pages.forEachIndexed { idx, page ->
+                    TRAY_PAGES.forEachIndexed { idx, page ->
                         val selected = pagerState.currentPage == idx
                         val pillColor by animateColorAsState(
                             targetValue = if (selected) activeSegBg else Color.Transparent,
@@ -213,7 +235,7 @@ fun StickerKeyboardTray(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .height(36.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(pillShape)
                                 .background(pillColor)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -237,19 +259,24 @@ fun StickerKeyboardTray(
                 }
             }
 
-            // Floating circular frosted-glass Backspace button on Emoji tab (matches Telegram screenshot)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = pagerState.currentPage == 0,
-                enter = fadeIn() + scaleIn(initialScale = 0.8f),
-                exit = fadeOut() + scaleOut(targetScale = 0.8f),
-                modifier = Modifier.align(Alignment.CenterEnd)
-            ) {
+            // Floating circular frosted-glass Backspace button on Emoji tab (no nested AnimatedVisibility)
+            if (backspaceAlpha > 0.01f) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .align(Alignment.CenterEnd)
                         .size(48.dp)
+                        .graphicsLayer {
+                            alpha = backspaceAlpha
+                            scaleX = backspaceScale
+                            scaleY = backspaceScale
+                        }
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = "Delete") { onBackspaceEmoji() }
+                        .clickable(
+                            enabled = showBackspace,
+                            role = Role.Button,
+                            onClickLabel = "Delete"
+                        ) { onBackspaceEmoji() }
                         .testTag("emoji_floating_backspace_btn")
                 ) {
                     Surface(

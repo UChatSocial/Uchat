@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.util.Log
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -150,15 +151,19 @@ fun SpecialAnimatedEmoji(
         val timeSec = timeSecProvider()
         val unit = minOf(this.size.width, this.size.height) / 100f
         if (!unit.isFinite() || unit <= 0f) return@Canvas
-        withTransform({
-            scale(unit, unit, pivot = Offset.Zero)
-        }) {
-            when (def.kind) {
-                SpecialEmojiKind.FLASH_LETTER -> drawFlashLetter(def, timeSec, strokePaint, fillPaint)
-                SpecialEmojiKind.NEON_LETTER -> drawNeonLetter(def, timeSec, strokePaint, fillPaint)
-                SpecialEmojiKind.CANDLE_NUMBER -> drawCandleNumber(def, timeSec, strokePaint, fillPaint)
-                SpecialEmojiKind.BIRTHDAY_ICON -> drawBirthdayIcon(def.id, timeSec, def.phaseIndex)
+        runCatching {
+            withTransform({
+                scale(unit, unit, pivot = Offset.Zero)
+            }) {
+                when (def.kind) {
+                    SpecialEmojiKind.FLASH_LETTER -> drawFlashLetter(def, timeSec, strokePaint, fillPaint)
+                    SpecialEmojiKind.NEON_LETTER -> drawNeonLetter(def, timeSec, strokePaint, fillPaint)
+                    SpecialEmojiKind.CANDLE_NUMBER -> drawCandleNumber(def, timeSec, strokePaint, fillPaint)
+                    SpecialEmojiKind.BIRTHDAY_ICON -> drawBirthdayIcon(def.id, timeSec, def.phaseIndex)
+                }
             }
+        }.onFailure { err ->
+            Log.e("SpecialEmoji", "Draw error for ${def.id}: ${err.message}", err)
         }
     }
 }
@@ -316,22 +321,24 @@ private fun DrawScope.drawFlashLetter(
 
         // Animated diagonal flash sweep clipped cleanly to letter glyph path using Compose clipPath
         if (sweepAlpha > 0.05f && ch.isNotEmpty()) {
-            val androidPath = android.graphics.Path()
-            runCatching { fillPaint.getTextPath(ch, 0, ch.length, tx, ty, androidPath) }
-            if (!androidPath.isEmpty) {
-                val sheenAlpha = (0.88f * sweepAlpha).coerceIn(0f, 1f)
-                clipPath(androidPath.asComposePath()) {
-                    val sheenBrush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0f),
-                            Color.White.copy(alpha = sheenAlpha),
-                            Color(0xFFCCF4FF).copy(alpha = sheenAlpha),
-                            Color.White.copy(alpha = 0f)
-                        ),
-                        start = Offset(sweepX, 0f),
-                        end = Offset(sweepX + 44f, 100f)
-                    )
-                    drawRect(brush = sheenBrush, topLeft = Offset(0f, 0f), size = Size(100f, 100f))
+            runCatching {
+                val androidPath = android.graphics.Path()
+                fillPaint.getTextPath(ch, 0, ch.length, tx, ty, androidPath)
+                if (!androidPath.isEmpty) {
+                    val sheenAlpha = (0.88f * sweepAlpha).coerceIn(0f, 1f)
+                    clipPath(androidPath.asComposePath()) {
+                        val sheenBrush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0f),
+                                Color.White.copy(alpha = sheenAlpha),
+                                Color(0xFFCCF4FF).copy(alpha = sheenAlpha),
+                                Color.White.copy(alpha = 0f)
+                            ),
+                            start = Offset(sweepX, 0f),
+                            end = Offset(sweepX + 44f, 100f)
+                        )
+                        drawRect(brush = sheenBrush, topLeft = Offset(0f, 0f), size = Size(100f, 100f))
+                    }
                 }
             }
         }
@@ -496,15 +503,17 @@ private fun DrawScope.drawCandleNumber(
 
         // Sprinkles clipped inside the front number face using Compose clipPath
         if (label.isNotEmpty()) {
-            val maskPath = android.graphics.Path()
-            runCatching { fillPaint.getTextPath(label, 0, label.length, 48f, 82f, maskPath) }
-            if (!maskPath.isEmpty) {
-                clipPath(maskPath.asComposePath()) {
-                    CANDLE_DOT_COORDS.forEachIndexed { i, (cx, cy) ->
-                        val col = SpecialEmojiCatalog.DOT_COLORS[(i + def.phaseIndex * 2) % SpecialEmojiCatalog.DOT_COLORS.size]
-                        drawCircle(color = col, radius = 3.1f, center = Offset(cx, cy))
+            runCatching {
+                val maskPath = android.graphics.Path()
+                fillPaint.getTextPath(label, 0, label.length, 48f, 82f, maskPath)
+                if (!maskPath.isEmpty) {
+                    clipPath(maskPath.asComposePath()) {
+                        CANDLE_DOT_COORDS.forEachIndexed { i, (cx, cy) ->
+                            val col = SpecialEmojiCatalog.DOT_COLORS[(i + def.phaseIndex * 2) % SpecialEmojiCatalog.DOT_COLORS.size]
+                            drawCircle(color = col, radius = 3.1f, center = Offset(cx, cy))
+                        }
+                        drawRect(color = Color.White.copy(alpha = 0.28f), topLeft = Offset(16f, 24f), size = Size(68f, 14f))
                     }
-                    drawRect(color = Color.White.copy(alpha = 0.28f), topLeft = Offset(16f, 24f), size = Size(68f, 14f))
                 }
             }
         }

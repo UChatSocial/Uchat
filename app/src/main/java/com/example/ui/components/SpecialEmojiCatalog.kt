@@ -77,7 +77,7 @@ object SpecialEmojiCatalog {
 
     private fun neonIdSuffix(ch: String): String = when (ch) {
         "!" -> "excl"
-        "?" -> "q"
+        "?" -> "qmark"
         "%" -> "pct"
         "@" -> "at"
         "#" -> "hash"
