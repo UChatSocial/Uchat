@@ -13,15 +13,17 @@ data class PerChatTheme(
     val customWallpaperPath: String? = null,
     val brightness: Float = 1.0f,
     val outgoingBubbleArgb: Long? = null,
+    val outgoingBubbleEndArgb: Long? = null,
     val incomingBubbleArgb: Long? = null,
+    val incomingBubbleEndArgb: Long? = null,
     val outgoingTextArgb: Long? = null,
     val incomingTextArgb: Long? = null
 )
 
 /**
- * Local-only persistence for per-chat visual themes (wallpaper, brightness, custom device image,
- * sender/receiver bubble colors) and the last-used media tray tab (0 = Emoji, 1 = GIFs, 2 = Stickers).
- * Never uploaded to the remote database.
+ * Local-only persistence for per-chat visual themes (wallpaper, brightness, uploaded image,
+ * sender/receiver solid or gradient bubble colors) and last-used media tray tab
+ * (0 = Emoji, 1 = GIFs, 2 = Stickers). Never uploaded to the remote database.
  */
 object LocalChatPreferences {
     private const val PREFS_NAME = "uchat_local_chat_prefs"
@@ -61,6 +63,9 @@ object LocalChatPreferences {
         prefs(context).edit().putInt(KEY_LAST_TRAY_TAB, clamped).apply()
     }
 
+    private fun JSONObject.optNullableLong(key: String): Long? =
+        if (has(key) && !isNull(key)) getLong(key) else null
+
     fun loadChatTheme(context: Context, conversationId: String): PerChatTheme? {
         if (conversationId.isBlank()) return null
         val raw = prefs(context).getString("$KEY_CHAT_THEME_PREFIX$conversationId", null) ?: return null
@@ -70,10 +75,12 @@ object LocalChatPreferences {
                 wallpaperId = obj.optString("wallpaperId", "doodle"),
                 customWallpaperPath = obj.optString("customWallpaperPath", "").takeIf { it.isNotBlank() && File(it).exists() },
                 brightness = obj.optDouble("brightness", 1.0).toFloat().coerceIn(0.2f, 1.0f),
-                outgoingBubbleArgb = if (obj.has("outgoingBubbleArgb") && !obj.isNull("outgoingBubbleArgb")) obj.getLong("outgoingBubbleArgb") else null,
-                incomingBubbleArgb = if (obj.has("incomingBubbleArgb") && !obj.isNull("incomingBubbleArgb")) obj.getLong("incomingBubbleArgb") else null,
-                outgoingTextArgb = if (obj.has("outgoingTextArgb") && !obj.isNull("outgoingTextArgb")) obj.getLong("outgoingTextArgb") else null,
-                incomingTextArgb = if (obj.has("incomingTextArgb") && !obj.isNull("incomingTextArgb")) obj.getLong("incomingTextArgb") else null
+                outgoingBubbleArgb = obj.optNullableLong("outgoingBubbleArgb"),
+                outgoingBubbleEndArgb = obj.optNullableLong("outgoingBubbleEndArgb"),
+                incomingBubbleArgb = obj.optNullableLong("incomingBubbleArgb"),
+                incomingBubbleEndArgb = obj.optNullableLong("incomingBubbleEndArgb"),
+                outgoingTextArgb = obj.optNullableLong("outgoingTextArgb"),
+                incomingTextArgb = obj.optNullableLong("incomingTextArgb")
             )
         }.getOrNull()
     }
@@ -87,7 +94,9 @@ object LocalChatPreferences {
             }
             put("brightness", theme.brightness.coerceIn(0.2f, 1.0f).toDouble())
             theme.outgoingBubbleArgb?.let { put("outgoingBubbleArgb", it) }
+            theme.outgoingBubbleEndArgb?.let { put("outgoingBubbleEndArgb", it) }
             theme.incomingBubbleArgb?.let { put("incomingBubbleArgb", it) }
+            theme.incomingBubbleEndArgb?.let { put("incomingBubbleEndArgb", it) }
             theme.outgoingTextArgb?.let { put("outgoingTextArgb", it) }
             theme.incomingTextArgb?.let { put("incomingTextArgb", it) }
         }
@@ -104,8 +113,8 @@ object LocalChatPreferences {
     }
 
     /**
-     * Copies a Photo Picker image URI into app-private local storage (`filesDir/chat_wallpapers/`)
-     * without requiring any broad storage permissions and without uploading to any remote DB.
+     * Copies a Photo Picker image URI into app-private storage (`filesDir/chat_wallpapers/`)
+     * without requiring any broad storage permissions and without uploading remotely.
      */
     fun copyCustomWallpaperLocally(context: Context, conversationId: String, sourceUri: Uri): String? {
         return runCatching {
@@ -122,7 +131,6 @@ object LocalChatPreferences {
                 dest.delete()
                 null
             } else {
-                // Clean up older local wallpapers for the same chat
                 dir.listFiles()?.forEach { old ->
                     if (old.name.startsWith("wp_${safeId}_") && old.absolutePath != dest.absolutePath) {
                         runCatching { old.delete() }

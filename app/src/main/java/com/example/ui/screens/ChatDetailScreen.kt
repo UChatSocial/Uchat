@@ -825,19 +825,40 @@ fun ChatDetailScreen(
                         }
 
                         Box {
+                            val isDarkHeader = LocalUChatColors.current.isDarkTheme
+                            val menuGlassBg = if (isDarkHeader) Color(0xCC1C1C1E) else Color(0xE0FFFFFF)
+                            val menuGlassBorder = if (isDarkHeader) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
                             IconButton(
                                 onClick = { showOverflowMenu = true },
                                 modifier = Modifier.testTag("chat_overflow_menu_button")
                             ) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = "Chat options",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isDarkHeader) Color.White.copy(alpha = 0.10f)
+                                            else Color.Black.copy(alpha = 0.06f)
+                                        )
+                                        .border(0.75.dp, menuGlassBorder, CircleShape)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "Chat options",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
                             DropdownMenu(
                                 expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
+                                onDismissRequest = { showOverflowMenu = false },
+                                shape = RoundedCornerShape(20.dp),
+                                containerColor = menuGlassBg,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 12.dp,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, menuGlassBorder)
                             ) {
                                 DropdownMenuItem(
                                     text = { Text(if (conversation.kind == "group") "Group info" else "View contact") },
@@ -1104,7 +1125,9 @@ fun ChatDetailScreen(
                                         showReadReceipts = myProfile?.readReceipts ?: true,
                                         playbackState = playState,
                                         customOutgoingBubble = perChatTheme?.outgoingBubbleArgb?.let { Color(it.toInt()) },
+                                        customOutgoingBubbleEnd = perChatTheme?.outgoingBubbleEndArgb?.let { Color(it.toInt()) },
                                         customIncomingBubble = perChatTheme?.incomingBubbleArgb?.let { Color(it.toInt()) },
+                                        customIncomingBubbleEnd = perChatTheme?.incomingBubbleEndArgb?.let { Color(it.toInt()) },
                                         customOutgoingText = perChatTheme?.outgoingTextArgb?.let { Color(it.toInt()) },
                                         customIncomingText = perChatTheme?.incomingTextArgb?.let { Color(it.toInt()) },
                                         onPlayVoice = {
@@ -2945,7 +2968,9 @@ private fun MessageBubbleItem(
     showReadReceipts: Boolean,
     playbackState: VoicePlaybackState,
     customOutgoingBubble: Color? = null,
+    customOutgoingBubbleEnd: Color? = null,
     customIncomingBubble: Color? = null,
+    customIncomingBubbleEnd: Color? = null,
     customOutgoingText: Color? = null,
     customIncomingText: Color? = null,
     onPlayVoice: () -> Unit,
@@ -2968,10 +2993,14 @@ private fun MessageBubbleItem(
     } else {
         customIncomingBubble ?: extended.incomingBubble
     }
+    val bubbleEndColor = if (isMine) customOutgoingBubbleEnd else customIncomingBubbleEnd
+    val bubbleGradientBrush = remember(bubbleColor, bubbleEndColor) {
+        if (bubbleEndColor != null) Brush.linearGradient(colors = listOf(bubbleColor, bubbleEndColor)) else null
+    }
     val bubbleBorderColor = if (isMine) {
-        customOutgoingBubble?.copy(alpha = 0.55f) ?: extended.outgoingBubbleBorder
+        customOutgoingBubble?.copy(alpha = 0.45f) ?: extended.outgoingBubbleBorder
     } else {
-        customIncomingBubble?.copy(alpha = 0.55f) ?: extended.incomingBubbleBorder
+        customIncomingBubble?.copy(alpha = 0.45f) ?: extended.incomingBubbleBorder
     }
     val bubbleTextColor = if (isMine) {
         customOutgoingText ?: extended.onOutgoingBubble
@@ -3270,11 +3299,15 @@ private fun MessageBubbleItem(
             val isCaptionlessImage = isWhatsAppMediaBubble && message.text.isBlank()
 
             Surface(
-                color = bubbleColor,
+                color = if (bubbleGradientBrush != null) Color.Transparent else bubbleColor,
                 shape = bubbleShape,
                 shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
                 modifier = Modifier
                     .widthIn(min = if (isWhatsAppMediaBubble) 180.dp else 96.dp, max = if (isWhatsAppMediaBubble) 316.dp else 304.dp)
+                    .then(
+                        if (bubbleGradientBrush != null) Modifier.background(bubbleGradientBrush, bubbleShape)
+                        else Modifier
+                    )
                     .border(1.dp, bubbleBorderColor, bubbleShape)
                     .clip(bubbleShape)
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
