@@ -69,8 +69,13 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -81,11 +86,15 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.GifBox
+import androidx.compose.material.icons.outlined.Mood
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,6 +124,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -159,6 +169,7 @@ import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.AnimatedEmojiGlyph
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.ChatDoodleBackground
+import com.example.ui.components.ChatThemeCustomizationDialog
 import com.example.ui.components.ChatSticker
 import com.example.ui.components.CustomEmojiInputDialog
 import com.example.ui.components.EmojiReactionBar
@@ -167,6 +178,7 @@ import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.FullScreenVideoPayload
 import com.example.ui.components.FullScreenVideoPlayerController
 import com.example.ui.components.KlipyAnimatedImage
+import com.example.ui.components.LocalChatPreferences
 import com.example.ui.components.MediaEditorOverlay
 import com.example.ui.components.VideoMessageBubble
 import com.example.ui.components.MessageStatusTicks
@@ -176,6 +188,7 @@ import com.example.ui.components.RichTextVisualTransformation
 import com.example.ui.components.StatusBarBlurOverlay
 import com.example.ui.components.StickerArtwork
 import com.example.ui.components.StickerKeyboardTray
+import com.example.ui.components.TransparentRichTextVisualTransformation
 import com.example.ui.components.UChatAnimatedEmojiPacks
 import com.example.ui.components.UChatStickerPack
 import com.example.ui.components.UserAvatar
@@ -197,6 +210,8 @@ import com.example.ui.components.stripRichFormatting
 import com.example.ui.theme.UChatUiPreferences
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.theme.LocalUChatColors
+import com.example.util.ChatExportMetadata
+import com.example.util.ChatPdfExporter
 import com.example.viewmodel.UChatViewModel
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.Dispatchers
@@ -205,6 +220,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -233,6 +252,8 @@ fun ChatDetailScreen(
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val disappearingTimers by viewModel.disappearingTimersState.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val chatPrefs by viewModel.chatPrefsState.collectAsStateWithLifecycle()
+    val isChatMuted = chatPrefs[conversation.id]?.muted == true
     val deletedForMeIds by viewModel.deletedForMeIds.collectAsStateWithLifecycle()
 
     val myProfile = (myProfileState as? UiState.Success)?.data
@@ -289,6 +310,17 @@ fun ChatDetailScreen(
     var editingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var forwardMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    val lastTrayTab by LocalChatPreferences.lastTrayTab.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { LocalChatPreferences.ensureTrayTabLoaded(context) }
+
+    var perChatTheme by remember(conversation.id) {
+        mutableStateOf(LocalChatPreferences.loadChatTheme(context, conversation.id))
+    }
+    var showOverflowMenu by remember(conversation.id) { mutableStateOf(false) }
+    var showChatThemeDialog by remember(conversation.id) { mutableStateOf(false) }
+    var showExportPdfDialog by remember(conversation.id) { mutableStateOf(false) }
+    var isExportingPdf by remember(conversation.id) { mutableStateOf(false) }
+
     var showStickerTray by remember(conversation.id) { mutableStateOf(false) }
     var composerFocused by remember(conversation.id) { mutableStateOf(false) }
     var showAttachmentSheet by remember(conversation.id) { mutableStateOf(false) }
@@ -647,7 +679,9 @@ fun ChatDetailScreen(
     ) {
         // Extended edge-to-edge doodle wallpaper spanning behind the entire chat, top bar tint, floating composer pill & bottom wire nav bar
         ChatDoodleBackground(
-            wallpaperStyle = settings.wallpaperStyle,
+            wallpaperStyle = perChatTheme?.wallpaperId ?: settings.wallpaperStyle,
+            customWallpaperPath = perChatTheme?.customWallpaperPath,
+            brightness = perChatTheme?.brightness ?: 1.0f,
             modifier = Modifier.fillMaxSize()
         )
         Column(modifier = Modifier.fillMaxSize()) {
@@ -790,18 +824,84 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = {
-                                showSearchBar = !showSearchBar
-                                if (!showSearchBar) searchQuery = ""
-                            },
-                            modifier = Modifier.testTag("chat_search_toggle_button")
-                        ) {
-                            Icon(
-                                Icons.Filled.Search,
-                                contentDescription = "Search in conversation",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("chat_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Chat options",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (conversation.kind == "group") "Group info" else "View contact") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (conversation.kind == "group") Icons.Filled.Group else Icons.Filled.Person,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        keyboardController?.hide()
+                                        if (conversation.kind == "group") {
+                                            showGroupInfoSheet = true
+                                        } else {
+                                            showProfilePopup = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Search") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Search, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showSearchBar = !showSearchBar
+                                        if (!showSearchBar) searchQuery = ""
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isChatMuted) "Unmute notifications" else "Mute notifications") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isChatMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.toggleMute(conversation.id, isChatMuted)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export chat") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showExportPdfDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Chat theme") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Palette, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showChatThemeDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -1003,6 +1103,10 @@ fun ChatDetailScreen(
                                         contactAvatarBase64 = sharedContactAvatar,
                                         showReadReceipts = myProfile?.readReceipts ?: true,
                                         playbackState = playState,
+                                        customOutgoingBubble = perChatTheme?.outgoingBubbleArgb?.let { Color(it.toInt()) },
+                                        customIncomingBubble = perChatTheme?.incomingBubbleArgb?.let { Color(it.toInt()) },
+                                        customOutgoingText = perChatTheme?.outgoingTextArgb?.let { Color(it.toInt()) },
+                                        customIncomingText = perChatTheme?.incomingTextArgb?.let { Color(it.toInt()) },
                                         onPlayVoice = {
                                             val localPath = msg.localMediaPath
                                             if (!localPath.isNullOrBlank() && File(localPath).let { it.exists() && it.length() > 0L }) {
@@ -1329,45 +1433,100 @@ fun ChatDetailScreen(
                             )
                         }
                         val isDark = LocalUChatColors.current.isDarkTheme
-                        val pillContainer = if (isDark) {
-                            if (showStickerTray) Color(0xDC1A1F26) else Color(0xFF1A1F26)
+                        val isMultiLineComposer = composerText.text.contains('\n') || composerText.text.length > 34
+                        val pillShape = if (isMultiLineComposer) RoundedCornerShape(26.dp) else RoundedCornerShape(percent = 50)
+                        val pillContainerBrush = if (isDark) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x9E262629),
+                                    Color(0x8C1C1C1E)
+                                )
+                            )
                         } else {
-                            if (showStickerTray) Color(0xECFFFFFF) else Color.White
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xD9FFFFFF),
+                                    Color(0xB8F8FAFC)
+                                )
+                            )
                         }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)
                         } else if (isDark) {
                             Color.White.copy(alpha = 0.14f)
                         } else {
                             Color.Black.copy(alpha = 0.08f)
                         }
-                        val composerIconTint = if (isDark) Color(0xFF9EA6B2) else Color(0xFF6B7280)
+                        val topHighlightColor = if (isDark) {
+                            Color.White.copy(alpha = 0.18f)
+                        } else {
+                            Color.White.copy(alpha = 0.72f)
+                        }
+                        val composerIconTint = if (isDark) Color(0xFFB4BCC8) else Color(0xFF5F6368)
                         val actionCircleColor = MaterialTheme.colorScheme.primary
                         val actionCircleContentColor = MaterialTheme.colorScheme.onPrimary
+
+                        val leftTrayIcon = when {
+                            showStickerTray -> Icons.Filled.Keyboard
+                            lastTrayTab == LocalChatPreferences.TAB_GIFS -> Icons.Outlined.GifBox
+                            lastTrayTab == LocalChatPreferences.TAB_STICKERS -> Icons.Outlined.StickyNote2
+                            else -> Icons.Outlined.Mood
+                        }
+                        val leftTrayContentDesc = when {
+                            showStickerTray -> "Switch to keyboard"
+                            lastTrayTab == LocalChatPreferences.TAB_GIFS -> "GIFs"
+                            lastTrayTab == LocalChatPreferences.TAB_STICKERS -> "Stickers"
+                            else -> "Emojis"
+                        }
 
                         val hasSpecialInComposer = remember(composerText.text) {
                             com.example.ui.components.SpecialEmojiCatalog.containsSpecialEmoji(composerText.text)
                         }
 
-                        // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Theme-Colored Mic/Send Circle]
+                        // Glassmorphism 50dp pill matching pasted HTML: [Emoji/GIF/Sticker | Message | Paperclip | Theme-colored Mic/Send]
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Surface(
-                                color = pillContainer,
-                                shape = RoundedCornerShape(30.dp),
-                                shadowElevation = if (isDark) 6.dp else 4.dp,
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(0.75.dp, pillBorderColor, RoundedCornerShape(30.dp))
+                                    .widthIn(max = 520.dp)
+                                    .heightIn(min = 50.dp)
+                                    .shadow(
+                                        elevation = if (isDark) 10.dp else 6.dp,
+                                        shape = pillShape,
+                                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.12f),
+                                        spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.12f)
+                                    )
+                                    .clip(pillShape)
+                                    .background(pillContainerBrush)
+                                    .border(1.dp, pillBorderColor, pillShape)
                             ) {
+                                // Subtle top inner specular highlight matching HTML glass rim
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp)
+                                        .height(1.dp)
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    topHighlightColor,
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                                        .padding(start = 3.dp, end = 3.dp, top = 1.dp, bottom = 1.dp)
                                 ) {
                                     IconButton(
                                         onClick = {
@@ -1384,8 +1543,8 @@ fun ChatDetailScreen(
                                         modifier = Modifier.testTag("composer_sticker_button")
                                     ) {
                                         Icon(
-                                            imageVector = if (showStickerTray) Icons.Filled.Keyboard else Icons.Outlined.StickyNote2,
-                                            contentDescription = if (showStickerTray) "Switch to keyboard" else "Stickers and animated emojis",
+                                            imageVector = leftTrayIcon,
+                                            contentDescription = leftTrayContentDesc,
                                             tint = if (showStickerTray) actionCircleColor else composerIconTint,
                                             modifier = Modifier.size(24.dp)
                                         )
@@ -1405,14 +1564,14 @@ fun ChatDetailScreen(
                                                     else next.copy(text = next.text.take(4000))
                                                 }
                                             },
-                                            visualTransformation = if (canFormatRichText || hasSpecialInComposer) {
-                                                RichTextVisualTransformation
-                                            } else {
-                                                VisualTransformation.None
+                                            visualTransformation = when {
+                                                hasSpecialInComposer -> TransparentRichTextVisualTransformation
+                                                canFormatRichText -> RichTextVisualTransformation
+                                                else -> VisualTransformation.None
                                             },
                                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                                 fontSize = 16.sp,
-                                                lineHeight = if (hasSpecialInComposer) 30.sp else 22.sp
+                                                lineHeight = if (hasSpecialInComposer) 32.sp else 20.sp
                                             ),
                                             placeholder = {
                                                 Text(
@@ -1447,9 +1606,9 @@ fun ChatDetailScreen(
                                                 rawText = composerText.text,
                                                 color = composerTextColor,
                                                 fontSizeSp = 16f,
-                                                specialPlaceholderSp = 28f,
-                                                specialDrawDp = 27f,
-                                                maxHeightDp = 148,
+                                                specialPlaceholderSp = 30f,
+                                                specialDrawDp = 29f,
+                                                maxHeightDp = 152,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -1469,12 +1628,12 @@ fun ChatDetailScreen(
                                             contentDescription = "Attach media",
                                             tint = composerIconTint,
                                             modifier = Modifier
-                                                .size(23.dp)
+                                                .size(22.dp)
                                                 .graphicsLayer { rotationZ = 42f }
                                         )
                                     }
 
-                                    // Circular blue Mic / Send button nested cleanly inside the right edge of the floating pill
+                                    // 40dp circular Mic / Send button (48dp touch target) using the selected theme primary color
                                     if (composerText.text.isNotBlank()) {
                                         Box(
                                             contentAlignment = Alignment.Center,
@@ -1497,14 +1656,14 @@ fun ChatDetailScreen(
                                             Surface(
                                                 color = actionCircleColor,
                                                 shape = CircleShape,
-                                                modifier = Modifier.size(42.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         Icons.AutoMirrored.Filled.Send,
                                                         contentDescription = "Send message",
                                                         tint = actionCircleContentColor,
-                                                        modifier = Modifier.size(20.dp)
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                 }
                                             }
@@ -1531,14 +1690,14 @@ fun ChatDetailScreen(
                                             Surface(
                                                 color = actionCircleColor,
                                                 shape = CircleShape,
-                                                modifier = Modifier.size(42.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         Icons.Filled.Mic,
                                                         contentDescription = "Record voice message",
                                                         tint = actionCircleContentColor,
-                                                        modifier = Modifier.size(22.dp)
+                                                        modifier = Modifier.size(21.dp)
                                                     )
                                                 }
                                             }
@@ -1555,6 +1714,10 @@ fun ChatDetailScreen(
                         ) {
                             StickerKeyboardTray(
                                 customerId = myUid,
+                                initialTab = lastTrayTab,
+                                onTabChanged = { tabIdx ->
+                                    LocalChatPreferences.saveLastTrayTab(context, tabIdx)
+                                },
                                 onSelectSticker = { sticker ->
                                     viewModel.sendMessage(
                                         conversation = conversation,
@@ -2214,9 +2377,13 @@ fun ChatDetailScreen(
         }
     }
 
-    // Edit Message Dialog
+    // Edit Message Dialog (renders animated special emojis cleanly with no raw [ue:...] tokens)
     editingMessage?.let { msg ->
         var editedValue by remember(msg.id) { mutableStateOf(TextFieldValue(msg.text)) }
+        val editHasSpecial = remember(editedValue.text) {
+            com.example.ui.components.SpecialEmojiCatalog.containsSpecialEmoji(editedValue.text)
+        }
+        val editTextColor = MaterialTheme.colorScheme.onSurface
         AlertDialog(
             onDismissRequest = { editingMessage = null },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -2229,19 +2396,50 @@ fun ChatDetailScreen(
                             onValueChange = { editedValue = it }
                         )
                     }
-                    OutlinedTextField(
-                        value = editedValue,
-                        onValueChange = { next ->
-                            editedValue = if (canFormatRichText) {
-                                cleanupEmptyRichTagsOnDelete(editedValue, next, maxLength = 4000)
-                            } else {
-                                if (next.text.length <= 4000) next else editedValue
-                            }
-                        },
-                        visualTransformation = if (canFormatRichText) RichTextVisualTransformation else VisualTransformation.None,
-                        maxLines = 5,
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        OutlinedTextField(
+                            value = editedValue,
+                            onValueChange = { next ->
+                                editedValue = if (canFormatRichText) {
+                                    cleanupEmptyRichTagsOnDelete(editedValue, next, maxLength = 4000)
+                                } else {
+                                    if (next.text.length <= 4000) next else editedValue
+                                }
+                            },
+                            visualTransformation = when {
+                                editHasSpecial -> TransparentRichTextVisualTransformation
+                                canFormatRichText -> RichTextVisualTransformation
+                                else -> VisualTransformation.None
+                            },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.sp,
+                                lineHeight = if (editHasSpecial) 32.sp else 22.sp
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = if (editHasSpecial) Color.Transparent else editTextColor,
+                                unfocusedTextColor = if (editHasSpecial) Color.Transparent else editTextColor,
+                                cursorColor = if (editHasSpecial) Color.Transparent else MaterialTheme.colorScheme.primary
+                            ),
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (editHasSpecial) {
+                            com.example.ui.components.InlineComposerRichText(
+                                rawText = editedValue.text,
+                                color = editTextColor,
+                                fontSizeSp = 16f,
+                                specialPlaceholderSp = 30f,
+                                specialDrawDp = 29f,
+                                maxHeightDp = 152,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -2255,6 +2453,194 @@ fun ChatDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editingMessage = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Per-Chat Theme & Live Wallpaper Customizer (local-only)
+    if (showChatThemeDialog) {
+        ChatThemeCustomizationDialog(
+            conversationId = conversation.id,
+            chatTitle = liveChatTitle,
+            defaultWallpaperStyle = settings.wallpaperStyle,
+            initialTheme = perChatTheme,
+            onApply = { updated ->
+                LocalChatPreferences.saveChatTheme(context, conversation.id, updated)
+                perChatTheme = updated
+                showChatThemeDialog = false
+                viewModel.showStatus("Chat theme updated for this chat.")
+            },
+            onReset = {
+                LocalChatPreferences.resetChatTheme(context, conversation.id)
+                perChatTheme = null
+                showChatThemeDialog = false
+                viewModel.showStatus("Chat theme reset to default.")
+            },
+            onDismiss = { showChatThemeDialog = false }
+        )
+    }
+
+    // Export Chat to A4 White-Page PDF Dialog (All dates or specific date)
+    if (showExportPdfDialog) {
+        val dayKeyFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+        val dayLabelFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+        val availableDays = remember(messagesList) {
+            messagesList
+                .mapNotNull { it.createdAt?.epochMillis }
+                .map { ms ->
+                    val d = Date(ms)
+                    dayKeyFmt.format(d) to dayLabelFmt.format(d)
+                }
+                .distinctBy { it.first }
+                .sortedByDescending { it.first }
+        }
+        var selectedDayKey by remember(showExportPdfDialog) { mutableStateOf<String?>(null) }
+        var selectedDayLabel by remember(showExportPdfDialog) { mutableStateOf("All messages") }
+
+        AlertDialog(
+            onDismissRequest = { if (!isExportingPdf) showExportPdfDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = { Text("Export Chat as A4 PDF", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Generates a clean white A4 PDF with both users' details, timestamps, messages, photos, video thumbnails, GIFs, stickers, and special emojis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                selectedDayKey = null
+                                selectedDayLabel = "All messages"
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (selectedDayKey == null) "✓ All dates" else "All dates", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance()
+                                android.app.DatePickerDialog(
+                                    context,
+                                    { _, year, month, dayOfMonth ->
+                                        val picked = Calendar.getInstance().apply {
+                                            set(year, month, dayOfMonth, 0, 0, 0)
+                                        }.time
+                                        selectedDayKey = dayKeyFmt.format(picked)
+                                        selectedDayLabel = dayLabelFmt.format(picked)
+                                    },
+                                    cal.get(Calendar.YEAR),
+                                    cal.get(Calendar.MONTH),
+                                    cal.get(Calendar.DAY_OF_MONTH)
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Pick date", maxLines = 1)
+                        }
+                    }
+                    if (availableDays.isNotEmpty()) {
+                        Text(
+                            text = "Recent chat dates:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableDays.take(12).forEach { (key, label) ->
+                                val active = selectedDayKey == key
+                                Surface(
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            selectedDayKey = key
+                                            selectedDayLabel = label
+                                        }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Selected: $selectedDayLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (isExportingPdf) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Generating A4 PDF...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isExportingPdf,
+                    onClick = {
+                        isExportingPdf = true
+                        val exportMeta = ChatExportMetadata(
+                            chatTitle = liveChatTitle,
+                            myDisplayName = myProfile?.displayName?.ifBlank { "You" } ?: "You",
+                            myUsername = myProfile?.username ?: "",
+                            peerDisplayName = if (conversation.kind == "group") liveChatTitle else (peerProfile?.displayName?.ifBlank { liveChatTitle } ?: liveChatTitle),
+                            peerUsername = if (conversation.kind == "group") "group" else (peerProfile?.username ?: livePeerHandle.removePrefix("@")),
+                            filterDateLabel = selectedDayLabel,
+                            filterDayKey = selectedDayKey
+                        )
+                        val snapshot = messagesList.toList()
+                        scope.launch {
+                            val result = ChatPdfExporter.exportToA4Pdf(
+                                context = context,
+                                messages = snapshot,
+                                myUid = myUid,
+                                meta = exportMeta,
+                                senderNameResolver = { uid ->
+                                    profileByUid[uid]?.displayName?.takeIf { it.isNotBlank() }
+                                        ?: snapshot.firstOrNull { it.senderId == uid }?.senderName
+                                        ?: "User"
+                                }
+                            )
+                            isExportingPdf = false
+                            showExportPdfDialog = false
+                            result.onSuccess { pdfFile ->
+                                runCatching { ChatPdfExporter.sharePdfFile(context, pdfFile, liveChatTitle) }
+                                    .onFailure { viewModel.showStatus("PDF saved to cache: ${pdfFile.name}") }
+                            }.onFailure { err ->
+                                viewModel.showStatus("Failed to export PDF: ${err.message ?: "unknown error"}")
+                            }
+                        }
+                    }
+                ) {
+                    Text("Export & Share")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isExportingPdf,
+                    onClick = { showExportPdfDialog = false }
+                ) { Text("Cancel") }
             }
         )
     }
@@ -2558,6 +2944,10 @@ private fun MessageBubbleItem(
     contactAvatarBase64: String? = null,
     showReadReceipts: Boolean,
     playbackState: VoicePlaybackState,
+    customOutgoingBubble: Color? = null,
+    customIncomingBubble: Color? = null,
+    customOutgoingText: Color? = null,
+    customIncomingText: Color? = null,
     onPlayVoice: () -> Unit,
     onCycleSpeed: () -> Unit,
     onRetrySend: () -> Unit,
@@ -2573,9 +2963,21 @@ private fun MessageBubbleItem(
     onLongPress: () -> Unit
 ) {
     val extended = LocalUChatColors.current
-    val bubbleColor = if (isMine) extended.outgoingBubble else extended.incomingBubble
-    val bubbleBorderColor = if (isMine) extended.outgoingBubbleBorder else extended.incomingBubbleBorder
-    val bubbleTextColor = if (isMine) extended.onOutgoingBubble else extended.onIncomingBubble
+    val bubbleColor = if (isMine) {
+        customOutgoingBubble ?: extended.outgoingBubble
+    } else {
+        customIncomingBubble ?: extended.incomingBubble
+    }
+    val bubbleBorderColor = if (isMine) {
+        customOutgoingBubble?.copy(alpha = 0.55f) ?: extended.outgoingBubbleBorder
+    } else {
+        customIncomingBubble?.copy(alpha = 0.55f) ?: extended.incomingBubbleBorder
+    }
+    val bubbleTextColor = if (isMine) {
+        customOutgoingText ?: extended.onOutgoingBubble
+    } else {
+        customIncomingText ?: extended.onIncomingBubble
+    }
     val bubbleSubtleSurface = if (extended.isDarkTheme) {
         Color.Black.copy(alpha = 0.28f)
     } else {

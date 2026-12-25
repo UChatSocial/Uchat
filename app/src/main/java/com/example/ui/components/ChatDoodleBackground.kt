@@ -1,22 +1,30 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.example.R
 import com.example.ui.theme.LocalUChatColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class DoodlePatternStyle {
     CLASSIC,
@@ -30,7 +38,9 @@ data class ChatWallpaperPreset(
     val darkGradient: List<Color>,
     val strokeAccentLight: Color,
     val strokeAccentDark: Color,
-    val patternStyle: DoodlePatternStyle
+    val patternStyle: DoodlePatternStyle,
+    val isLive: Boolean = false,
+    val badgeLabel: String? = null
 )
 
 val UChatWallpaperPresets = listOf(
@@ -42,6 +52,81 @@ val UChatWallpaperPresets = listOf(
         strokeAccentLight = Color(0xFF3E6B5C),
         strokeAccentDark = Color(0xFF8CDAC1),
         patternStyle = DoodlePatternStyle.CLASSIC
+    ),
+    ChatWallpaperPreset(
+        id = "doodle_glass_noir",
+        name = "Glass Noir",
+        lightGradient = listOf(Color(0xFFF5F5F7), Color(0xFFECECEF)),
+        darkGradient = listOf(Color(0xFF000000), Color(0xFF000000)),
+        strokeAccentLight = Color(0xFFB5B5BC),
+        strokeAccentDark = Color(0xFF3F3F46),
+        patternStyle = DoodlePatternStyle.CLASSIC
+    ),
+    ChatWallpaperPreset(
+        id = "live_earth",
+        name = "Earth",
+        lightGradient = listOf(Color(0xFF020617), Color(0xFF0B2545)),
+        darkGradient = listOf(Color(0xFF000000), Color(0xFF020817)),
+        strokeAccentLight = Color(0xFF38BDF8),
+        strokeAccentDark = Color(0xFF38BDF8),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "GYRO"
+    ),
+    ChatWallpaperPreset(
+        id = "live_shark",
+        name = "Shark Ocean",
+        lightGradient = listOf(Color(0xFF0E7490), Color(0xFF082F49)),
+        darkGradient = listOf(Color(0xFF04263B), Color(0xFF000810)),
+        strokeAccentLight = Color(0xFF7DD3FC),
+        strokeAccentDark = Color(0xFF38BDF8),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "LIVE"
+    ),
+    ChatWallpaperPreset(
+        id = "live_aurora",
+        name = "Aurora Live",
+        lightGradient = listOf(Color(0xFF0F172A), Color(0xFF0E7490)),
+        darkGradient = listOf(Color(0xFF020817), Color(0xFF06283D)),
+        strokeAccentLight = Color(0xFF2DD4BF),
+        strokeAccentDark = Color(0xFF10B981),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "LIVE"
+    ),
+    ChatWallpaperPreset(
+        id = "live_stars",
+        name = "Cosmic Live",
+        lightGradient = listOf(Color(0xFF1E1B4B), Color(0xFF0F172A)),
+        darkGradient = listOf(Color(0xFF050211), Color(0xFF12082E)),
+        strokeAccentLight = Color(0xFFA78BFA),
+        strokeAccentDark = Color(0xFF818CF8),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "LIVE"
+    ),
+    ChatWallpaperPreset(
+        id = "live_neon_grid",
+        name = "Cyber Grid",
+        lightGradient = listOf(Color(0xFF1E1B4B), Color(0xFF4C1D95)),
+        darkGradient = listOf(Color(0xFF0A0218), Color(0xFF1A0633)),
+        strokeAccentLight = Color(0xFFEC4899),
+        strokeAccentDark = Color(0xFF22D3EE),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "LIVE"
+    ),
+    ChatWallpaperPreset(
+        id = "live_rain",
+        name = "Night Rain",
+        lightGradient = listOf(Color(0xFF1E293B), Color(0xFF0F172A)),
+        darkGradient = listOf(Color(0xFF0A101B), Color(0xFF060A12)),
+        strokeAccentLight = Color(0xFF93C5FD),
+        strokeAccentDark = Color(0xFF60A5FA),
+        patternStyle = DoodlePatternStyle.NONE,
+        isLive = true,
+        badgeLabel = "LIVE"
     ),
     ChatWallpaperPreset(
         id = "doodle_mint",
@@ -107,15 +192,6 @@ val UChatWallpaperPresets = listOf(
         patternStyle = DoodlePatternStyle.CLASSIC
     ),
     ChatWallpaperPreset(
-        id = "doodle_aurora",
-        name = "Aurora",
-        lightGradient = listOf(Color(0xFFD4F5F0), Color(0xFFE3DBFF), Color(0xFFD9F3FF)),
-        darkGradient = listOf(Color(0xFF071D24), Color(0xFF1C1338), Color(0xFF08222B)),
-        strokeAccentLight = Color(0xFF1E7E8C),
-        strokeAccentDark = Color(0xFF66F0E6),
-        patternStyle = DoodlePatternStyle.CLASSIC
-    ),
-    ChatWallpaperPreset(
         id = "obsidian",
         name = "Clean",
         lightGradient = listOf(Color(0xFFF3F5F8), Color(0xFFECEFF4)),
@@ -130,65 +206,134 @@ fun wallpaperPresetForId(id: String?): ChatWallpaperPreset =
     UChatWallpaperPresets.firstOrNull { it.id.equals(id, ignoreCase = true) }
         ?: UChatWallpaperPresets.first()
 
+private fun decodeSampledWallpaper(path: String, maxDim: Int = 1280): Bitmap? {
+    return runCatching {
+        val f = File(path)
+        if (!f.exists() || f.length() == 0L) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        )
+    }.getOrNull()
+}
+
 /**
- * Renders multi-color gradient + clean monoline doodle chat wallpapers seamlessly across
- * Light Mode and Dark Mode with no overlaid geometric/special shapes.
+ * Renders static doodle, animated live (Shark Ocean, Gyroscope Half-Earth, Aurora, Cosmic,
+ * Cyber Grid, Night Rain), or locally stored device-uploaded chat wallpapers with smooth
+ * brightness control.
  */
 @Composable
 fun ChatDoodleBackground(
     modifier: Modifier = Modifier,
     wallpaperStyle: String = "doodle",
     patternAlpha: Float? = null,
-    canvasColor: Color? = null
+    canvasColor: Color? = null,
+    customWallpaperPath: String? = null,
+    brightness: Float = 1.0f
 ) {
     val extended = LocalUChatColors.current
     val isDark = extended.isDarkTheme
-    val preset = remember(wallpaperStyle) { wallpaperPresetForId(wallpaperStyle) }
+    val clampedBrightness = brightness.coerceIn(0.2f, 1.0f)
 
-    val gradientColors = if (isDark) preset.darkGradient else preset.lightGradient
-    val bgBrush = remember(gradientColors, canvasColor) {
-        if (canvasColor != null && preset.id == "doodle") {
-            Brush.verticalGradient(listOf(canvasColor, canvasColor))
+    val isCustom = wallpaperStyle == "custom" && !customWallpaperPath.isNullOrBlank()
+    val customBitmap by produceState<Bitmap?>(initialValue = null, isCustom, customWallpaperPath) {
+        value = if (isCustom && customWallpaperPath != null) {
+            withContext(Dispatchers.IO) { decodeSampledWallpaper(customWallpaperPath) }
         } else {
-            Brush.linearGradient(colors = gradientColors)
+            null
         }
     }
 
-    val resolvedAlpha = patternAlpha ?: if (isDark) 0.16f else 0.14f
-    val strokeColor = if (isDark) {
-        lerp(preset.strokeAccentDark, MaterialTheme.colorScheme.primary, 0.2f)
-    } else {
-        lerp(preset.strokeAccentLight, MaterialTheme.colorScheme.primary, 0.18f)
-    }
+    val preset = remember(wallpaperStyle) { wallpaperPresetForId(wallpaperStyle) }
 
-    val colorFilter = remember(strokeColor, resolvedAlpha) {
-        val r = strokeColor.red * 255f
-        val g = strokeColor.green * 255f
-        val b = strokeColor.blue * 255f
-        val lumScale = resolvedAlpha / 3f
-        val matrix = ColorMatrix(
-            floatArrayOf(
-                0f, 0f, 0f, 0f, r,
-                0f, 0f, 0f, 0f, g,
-                0f, 0f, 0f, 0f, b,
-                lumScale, lumScale, lumScale, 0f, 0f
-            )
-        )
-        ColorFilter.colorMatrix(matrix)
-    }
+    Box(modifier = modifier.fillMaxSize()) {
+        when {
+            customBitmap != null -> {
+                Image(
+                    bitmap = customBitmap!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            preset.isLive -> {
+                LiveChatWallpaper(
+                    wallpaperId = preset.id,
+                    isDark = isDark,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                val gradientColors = if (isDark) preset.darkGradient else preset.lightGradient
+                val bgBrush = remember(gradientColors, canvasColor) {
+                    if (canvasColor != null && preset.id == "doodle") {
+                        Brush.verticalGradient(listOf(canvasColor, canvasColor))
+                    } else {
+                        Brush.linearGradient(colors = gradientColors)
+                    }
+                }
+                val resolvedAlpha = patternAlpha ?: if (preset.id == "doodle_glass_noir" && isDark) {
+                    0.55f
+                } else if (isDark) {
+                    0.16f
+                } else {
+                    0.14f
+                }
+                val strokeColor = if (isDark) {
+                    lerp(preset.strokeAccentDark, MaterialTheme.colorScheme.primary, if (preset.id == "doodle_glass_noir") 0f else 0.2f)
+                } else {
+                    lerp(preset.strokeAccentLight, MaterialTheme.colorScheme.primary, if (preset.id == "doodle_glass_noir") 0f else 0.18f)
+                }
+                val colorFilter = remember(strokeColor, resolvedAlpha) {
+                    val r = strokeColor.red * 255f
+                    val g = strokeColor.green * 255f
+                    val b = strokeColor.blue * 255f
+                    val lumScale = resolvedAlpha / 3f
+                    ColorFilter.colorMatrix(
+                        ColorMatrix(
+                            floatArrayOf(
+                                0f, 0f, 0f, 0f, r,
+                                0f, 0f, 0f, 0f, g,
+                                0f, 0f, 0f, 0f, b,
+                                lumScale, lumScale, lumScale, 0f, 0f
+                            )
+                        )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(bgBrush)
+                ) {
+                    if (preset.patternStyle != DoodlePatternStyle.NONE) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_chat_wallpaper_doodle_v2),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+        }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgBrush)
-    ) {
-        if (preset.patternStyle != DoodlePatternStyle.NONE) {
-            Image(
-                painter = painterResource(id = R.drawable.img_chat_wallpaper_doodle_v2),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                colorFilter = colorFilter,
-                modifier = Modifier.fillMaxSize()
+        // Brightness adjustment scrim (1.0f = full brightness, 0.2f = deep dim for high message contrast)
+        if (clampedBrightness < 0.999f) {
+            val dimAlpha = (1f - clampedBrightness).coerceIn(0f, 0.85f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dimAlpha))
             )
         }
     }

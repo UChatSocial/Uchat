@@ -557,37 +557,24 @@ private class SkinTonePopupPositionProvider(
     }
 }
 
+private val EMOJI_CELL_SHAPE = RoundedCornerShape(10.dp)
+private val PREVIEW_BADGE_SHAPE = RoundedCornerShape(10.dp)
+
 @Composable
 private fun SpecialEmojiCell(
     def: SpecialEmojiDef,
     timeSecProvider: () -> Float,
     onClick: () -> Unit,
+    sharedStrokePaint: Paint,
+    sharedFillPaint: Paint,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
-    val popScale = remember { Animatable(1f) }
-    val popRot = remember { Animatable(0f) }
-
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(EMOJI_CELL_SHAPE)
             .clickable(role = Role.Button, onClickLabel = def.label) {
-                scope.launch {
-                    launch {
-                        popScale.snapTo(1f)
-                        popScale.animateTo(1.28f, tween(130))
-                        popScale.animateTo(0.94f, tween(150))
-                        popScale.animateTo(1f, tween(160))
-                    }
-                    launch {
-                        popRot.snapTo(0f)
-                        popRot.animateTo(-5f, tween(130))
-                        popRot.animateTo(3f, tween(150))
-                        popRot.animateTo(0f, tween(160))
-                    }
-                }
                 onClick()
             }
             .testTag("special_emoji_${def.id}")
@@ -595,12 +582,9 @@ private fun SpecialEmojiCell(
         SpecialAnimatedEmoji(
             def = def,
             timeSecProvider = timeSecProvider,
-            size = 33.dp,
-            modifier = Modifier.graphicsLayer {
-                scaleX = popScale.value
-                scaleY = popScale.value
-                rotationZ = popRot.value
-            }
+            size = 38.dp,
+            sharedStrokePaint = sharedStrokePaint,
+            sharedFillPaint = sharedFillPaint
         )
     }
 }
@@ -636,6 +620,23 @@ fun EmojiBasePicker(
     val searchFocusRequester = remember { FocusRequester() }
     val clockState = rememberSpecialEmojiClockState()
     val clockProvider = remember(clockState) { { clockState.value } }
+    val sharedStrokePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val sharedFillPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+            style = Paint.Style.FILL
+        }
+    }
+    val sharedSkinTriPath = remember { Path() }
 
     val skinPrefs = remember(context) {
         mutableStateMapOf<String, String>().apply {
@@ -730,12 +731,12 @@ fun EmojiBasePicker(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Row 1: Clock circle + monochrome icon capsule + live special pack previews (Flash A in blue rounded square, Neon B, Birthday 2)
+            // Row 1: Clock circle -> Special pack previews (exact Flash A, Neon B, Birthday 2) -> monochrome icon capsule
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val recentSelected = activeSectionId == SECTION_RECENT
@@ -767,7 +768,47 @@ fun EmojiBasePicker(
                     )
                 }
 
-                // Inner rounded capsule pill holding the clean monochrome outlined category icons
+                // Special pack previews placed directly after Recent (exact Flash A emoji with no blue square box, Neon B, Birthday 2)
+                val specialTabSpecs = remember {
+                    listOfNotNull(
+                        SpecialEmojiCatalog.findById("fl_a")?.let { Triple(SECTION_FLASH, it, "Flash Letters") },
+                        SpecialEmojiCatalog.findById("ne_b")?.let { Triple(SECTION_NEON, it, "Glowing Neon Letters") },
+                        SpecialEmojiCatalog.findById("bd_2")?.let { Triple(SECTION_BIRTHDAY, it, "Birthday Collection") }
+                    )
+                }
+                specialTabSpecs.forEach { (secId, previewDef, label) ->
+                    val selected = activeSectionId == secId
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(PREVIEW_BADGE_SHAPE)
+                            .background(if (selected) activeCapsulePillBg else Color.Transparent)
+                            .then(
+                                if (selected) {
+                                    Modifier.border(1.dp, activeCapsuleIconTint.copy(alpha = 0.35f), PREVIEW_BADGE_SHAPE)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable(role = Role.Button, onClickLabel = label) {
+                                activeSkinPopupKey = null
+                                val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
+                                scope.launch { runCatching { gridState.scrollToItem(target) } }
+                            }
+                            .testTag("emoji_cat_tab_special_$secId")
+                    ) {
+                        SpecialAnimatedEmoji(
+                            def = previewDef,
+                            timeSecProvider = clockProvider,
+                            size = 28.dp,
+                            sharedStrokePaint = sharedStrokePaint,
+                            sharedFillPaint = sharedFillPaint
+                        )
+                    }
+                }
+
+                // Rounded capsule pill holding the clean monochrome outlined category icons
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(percent = 50))
@@ -796,78 +837,6 @@ fun EmojiBasePicker(
                                 contentDescription = cat.title,
                                 tint = if (selected) activeCapsuleIconTint else capsuleIconTint,
                                 modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Special pack previews directly to the right of the capsule (no locks):
-                // Flash A in Telegram-style glowing blue rounded-square badge, Neon B, Birthday 2
-                val specialTabSpecs = remember {
-                    listOfNotNull(
-                        SpecialEmojiCatalog.findById("fl_a")?.let { Triple(SECTION_FLASH, it, "Flash Letters") },
-                        SpecialEmojiCatalog.findById("ne_b")?.let { Triple(SECTION_NEON, it, "Glowing Neon Letters") },
-                        SpecialEmojiCatalog.findById("bd_2")?.let { Triple(SECTION_BIRTHDAY, it, "Birthday Collection") }
-                    )
-                }
-                specialTabSpecs.forEach { (secId, previewDef, label) ->
-                    val selected = activeSectionId == secId
-                    val isFlashBadge = secId == SECTION_FLASH
-                    if (isFlashBadge) {
-                        val badgeShape = RoundedCornerShape(9.dp)
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(badgeShape)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color(0xFF0099FF), Color(0xFF005CE6))
-                                    )
-                                )
-                                .border(
-                                    width = if (selected) 1.5.dp else 0.75.dp,
-                                    color = if (selected) Color(0xFFBCE6FF) else Color(0xFF38BDF8).copy(alpha = 0.55f),
-                                    shape = badgeShape
-                                )
-                                .clickable(role = Role.Button, onClickLabel = label) {
-                                    activeSkinPopupKey = null
-                                    val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
-                                    scope.launch { runCatching { gridState.scrollToItem(target) } }
-                                }
-                                .testTag("emoji_cat_tab_special_$secId")
-                        ) {
-                            SpecialAnimatedEmoji(
-                                def = previewDef,
-                                timeSecProvider = clockProvider,
-                                size = 25.dp
-                            )
-                        }
-                    } else {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) activeCapsulePillBg else Color.Transparent)
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(1.dp, activeCapsuleIconTint.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clickable(role = Role.Button, onClickLabel = label) {
-                                    activeSkinPopupKey = null
-                                    val target = (headerIndices[secId] ?: 0).coerceIn(0, (totalGridItems - 1).coerceAtLeast(0))
-                                    scope.launch { runCatching { gridState.scrollToItem(target) } }
-                                }
-                                .testTag("emoji_cat_tab_special_$secId")
-                        ) {
-                            SpecialAnimatedEmoji(
-                                def = previewDef,
-                                timeSecProvider = clockProvider,
-                                size = 27.dp
                             )
                         }
                     }
@@ -1008,12 +977,12 @@ fun EmojiBasePicker(
         }
         val filteredCategories = remember(trimmedQuery, loadedCategories) {
             if (trimmedQuery.isEmpty()) {
-                loadedCategories
+                loadedCategories.map { cat -> cat.copy(emojis = cat.emojis.distinctBy { it.unicode }) }
             } else {
                 loadedCategories.mapNotNull { cat ->
                     val matches = cat.emojis.filter {
                         it.searchText.contains(trimmedQuery) || it.unicode == trimmedQuery
-                    }
+                    }.distinctBy { it.unicode }
                     if (matches.isEmpty()) null else cat.copy(emojis = matches)
                 }
             }
@@ -1047,6 +1016,8 @@ fun EmojiBasePicker(
                         SpecialEmojiCell(
                             def = specialDef,
                             timeSecProvider = clockProvider,
+                            sharedStrokePaint = sharedStrokePaint,
+                            sharedFillPaint = sharedFillPaint,
                             onClick = {
                                 activeSkinPopupKey = null
                                 emitEmoji(specialDef.token)
@@ -1136,9 +1107,8 @@ fun EmojiBasePicker(
                         ) {
                             SectionHeaderLabel(cat.title)
                         }
-                        val uniqueCatEmojis = cat.emojis.distinctBy { it.unicode }
                         items(
-                            items = uniqueCatEmojis,
+                            items = cat.emojis,
                             key = { entry -> "${cat.id}_${entry.unicode}" }
                         ) { entry ->
                             val itemKey = "${cat.id}_${entry.unicode}"
@@ -1150,7 +1120,7 @@ fun EmojiBasePicker(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(EMOJI_CELL_SHAPE)
                                     .background(
                                         if (popupOpen) MaterialTheme.colorScheme.surfaceVariant
                                         else Color.Transparent
@@ -1159,13 +1129,12 @@ fun EmojiBasePicker(
                                         if (hasSkins) {
                                             val triSize = 4.5.dp.toPx()
                                             val pad = 3.dp.toPx()
-                                            val path = Path().apply {
-                                                moveTo(size.width - pad, size.height - pad)
-                                                lineTo(size.width - pad - triSize, size.height - pad)
-                                                lineTo(size.width - pad, size.height - pad - triSize)
-                                                close()
-                                            }
-                                            drawPath(path = path, color = triangleColor)
+                                            sharedSkinTriPath.reset()
+                                            sharedSkinTriPath.moveTo(size.width - pad, size.height - pad)
+                                            sharedSkinTriPath.lineTo(size.width - pad - triSize, size.height - pad)
+                                            sharedSkinTriPath.lineTo(size.width - pad, size.height - pad - triSize)
+                                            sharedSkinTriPath.close()
+                                            drawPath(path = sharedSkinTriPath, color = triangleColor)
                                         }
                                     }
                                     .combinedClickable(
@@ -1278,6 +1247,8 @@ fun EmojiBasePicker(
                     SpecialEmojiCell(
                         def = def,
                         timeSecProvider = clockProvider,
+                        sharedStrokePaint = sharedStrokePaint,
+                        sharedFillPaint = sharedFillPaint,
                         onClick = {
                             activeSkinPopupKey = null
                             emitEmoji(def.token)
@@ -1300,6 +1271,8 @@ fun EmojiBasePicker(
                     SpecialEmojiCell(
                         def = def,
                         timeSecProvider = clockProvider,
+                        sharedStrokePaint = sharedStrokePaint,
+                        sharedFillPaint = sharedFillPaint,
                         onClick = {
                             activeSkinPopupKey = null
                             emitEmoji(def.token)
@@ -1322,6 +1295,8 @@ fun EmojiBasePicker(
                     SpecialEmojiCell(
                         def = def,
                         timeSecProvider = clockProvider,
+                        sharedStrokePaint = sharedStrokePaint,
+                        sharedFillPaint = sharedFillPaint,
                         onClick = {
                             activeSkinPopupKey = null
                             emitEmoji(def.token)

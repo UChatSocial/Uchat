@@ -356,8 +356,8 @@ fun ExpandableLinkableText(
     val inlineContent: Map<String, InlineTextContent> = if (hasSpecialEmojis) {
         val clockState = rememberSpecialEmojiClockState()
         val baseFontSp = if (style.fontSize.value.isNaN() || style.fontSize.value <= 0f) 15f else style.fontSize.value
-        val placeholderSp = if (isOnlySpecialBig) 50.sp else maxOf(28f, baseFontSp * 1.62f).sp
-        val drawDp = if (isOnlySpecialBig) 48.dp else maxOf(26f, baseFontSp * 1.54f).dp
+        val placeholderSp = if (isOnlySpecialBig) 54.sp else maxOf(30f, baseFontSp * 1.74f).sp
+        val drawDp = if (isOnlySpecialBig) 52.dp else maxOf(28f, baseFontSp * 1.64f).dp
         remember(specialIds, placeholderSp, drawDp) {
             specialIds.mapNotNull { id ->
                 val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
@@ -487,8 +487,8 @@ fun InlineComposerRichText(
     rawText: String,
     color: Color,
     fontSizeSp: Float = 16f,
-    specialPlaceholderSp: Float = 28f,
-    specialDrawDp: Float = 27f,
+    specialPlaceholderSp: Float = 30f,
+    specialDrawDp: Float = 29f,
     maxHeightDp: Int = 148,
     modifier: Modifier = Modifier
 ) {
@@ -545,7 +545,21 @@ fun InlineComposerRichText(
  * ([ue:<id>]) into crisp readable glyphs inside the editable input box.
  */
 object RichTextVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
+    override fun filter(text: AnnotatedString): TransformedText =
+        filterInternal(text, hideAllText = false)
+}
+
+/**
+ * Same offset mapping as [RichTextVisualTransformation], but renders every glyph fully
+ * transparent so [InlineComposerRichText] overlays crisp animated special emojis without
+ * colored fallback letters (`LGOOPQ`) bleeding underneath.
+ */
+object TransparentRichTextVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText =
+        filterInternal(text, hideAllText = true)
+}
+
+private fun filterInternal(text: AnnotatedString, hideAllText: Boolean): TransformedText {
         val raw = text.text
         if (raw.isEmpty() || !raw.contains('[')) {
             return TransformedText(text, OffsetMapping.Identity)
@@ -601,20 +615,24 @@ object RichTextVisualTransformation : VisualTransformation {
                     if (def != null) {
                         val replacement = def.fallbackText
                         val startVis = visLen
-                        val tokenStyle = when (def.kind) {
-                            SpecialEmojiKind.FLASH_LETTER -> SpanStyle(
-                                color = Color(0xFF0084FF),
-                                fontWeight = FontWeight.Bold
-                            )
-                            SpecialEmojiKind.NEON_LETTER -> SpanStyle(
-                                color = def.neonPalette?.outer ?: Color(0xFFFF2E93),
-                                fontWeight = FontWeight.Bold
-                            )
-                            SpecialEmojiKind.CANDLE_NUMBER -> SpanStyle(
-                                color = def.candlePalette?.rim ?: Color(0xFFE84393),
-                                fontWeight = FontWeight.Bold
-                            )
-                            SpecialEmojiKind.BIRTHDAY_ICON -> SpanStyle()
+                        val tokenStyle = if (hideAllText) {
+                            SpanStyle(color = Color.Transparent)
+                        } else {
+                            when (def.kind) {
+                                SpecialEmojiKind.FLASH_LETTER -> SpanStyle(
+                                    color = Color(0xFF0084FF),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                SpecialEmojiKind.NEON_LETTER -> SpanStyle(
+                                    color = def.neonPalette?.outer ?: Color(0xFFFF2E93),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                SpecialEmojiKind.CANDLE_NUMBER -> SpanStyle(
+                                    color = def.candlePalette?.rim ?: Color(0xFFE84393),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                SpecialEmojiKind.BIRTHDAY_ICON -> SpanStyle()
+                            }
                         }
                         for (i in tagStart until tagEnd) {
                             origToTrans[i] = if (i == tagStart) startVis else startVis + replacement.length
@@ -719,9 +737,18 @@ object RichTextVisualTransformation : VisualTransformation {
                 transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
         }
 
-        return TransformedText(transformed, mapping)
+        val finalAnnotated = if (hideAllText) {
+            buildAnnotatedString {
+                pushStyle(SpanStyle(color = Color.Transparent))
+                append(transformed.text)
+                pop()
+            }
+        } else {
+            transformed
+        }
+
+        return TransformedText(finalAnnotated, mapping)
     }
-}
 
 fun cleanupEmptyRichTagsOnDelete(
     previous: TextFieldValue,

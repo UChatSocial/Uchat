@@ -12,4 +12,7 @@
     <cache-path
         name="shared_imports"
         path="shared_imports/" />
+    <cache-path
+        name="exports"
+        path="exports/" />
 </paths>

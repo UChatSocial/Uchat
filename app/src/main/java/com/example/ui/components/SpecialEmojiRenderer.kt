@@ -128,9 +128,11 @@ fun SpecialAnimatedEmoji(
     def: SpecialEmojiDef,
     timeSecProvider: () -> Float,
     size: Dp = 34.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sharedStrokePaint: Paint? = null,
+    sharedFillPaint: Paint? = null
 ) {
-    val strokePaint = remember {
+    val strokePaint = sharedStrokePaint ?: remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = BOLD_TYPEFACE
@@ -139,7 +141,7 @@ fun SpecialAnimatedEmoji(
             strokeCap = Paint.Cap.ROUND
         }
     }
-    val fillPaint = remember {
+    val fillPaint = sharedFillPaint ?: remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = BOLD_TYPEFACE
