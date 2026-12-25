@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -353,8 +356,8 @@ fun ExpandableLinkableText(
     val inlineContent: Map<String, InlineTextContent> = if (hasSpecialEmojis) {
         val clockState = rememberSpecialEmojiClockState()
         val baseFontSp = if (style.fontSize.value.isNaN() || style.fontSize.value <= 0f) 15f else style.fontSize.value
-        val placeholderSp = if (isOnlySpecialBig) 48.sp else maxOf(26f, baseFontSp * 1.48f).sp
-        val drawDp = if (isOnlySpecialBig) 46.dp else maxOf(24f, baseFontSp * 1.40f).dp
+        val placeholderSp = if (isOnlySpecialBig) 50.sp else maxOf(28f, baseFontSp * 1.62f).sp
+        val drawDp = if (isOnlySpecialBig) 48.dp else maxOf(26f, baseFontSp * 1.54f).dp
         remember(specialIds, placeholderSp, drawDp) {
             specialIds.mapNotNull { id ->
                 val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
@@ -471,6 +474,68 @@ fun ExpandableLinkableText(
                 }
             }
         }
+    }
+}
+
+/**
+ * Renders live animated special emojis directly inside the composer message input box,
+ * sized noticeably larger than surrounding plain text while letting touch events pass
+ * through to the underlying text field for editing, selection, and keyboard handling.
+ */
+@Composable
+fun InlineComposerRichText(
+    rawText: String,
+    color: Color,
+    fontSizeSp: Float = 16f,
+    specialPlaceholderSp: Float = 28f,
+    specialDrawDp: Float = 27f,
+    maxHeightDp: Int = 148,
+    modifier: Modifier = Modifier
+) {
+    val annotated = remember(rawText) { parseRichMessageAnnotatedString(rawText) }
+    val specialIds = remember(rawText) { SpecialEmojiCatalog.extractTokenIds(rawText) }
+    val clockState = rememberSpecialEmojiClockState()
+    val scrollState = rememberScrollState()
+
+    val inlineContent: Map<String, InlineTextContent> = remember(specialIds, specialPlaceholderSp, specialDrawDp) {
+        specialIds.mapNotNull { id ->
+            val def = SpecialEmojiCatalog.findById(id) ?: return@mapNotNull null
+            "ue:$id" to InlineTextContent(
+                placeholder = Placeholder(
+                    width = specialPlaceholderSp.sp,
+                    height = specialPlaceholderSp.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                SpecialAnimatedEmoji(
+                    def = def,
+                    timeSecProvider = { clockState.value },
+                    size = specialDrawDp.dp
+                )
+            }
+        }.toMap()
+    }
+
+    LaunchedEffect(rawText) {
+        scrollState.scrollTo(scrollState.maxValue)
+    }
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeightDp.dp)
+            .verticalScroll(scrollState, enabled = false)
+    ) {
+        Text(
+            text = annotated,
+            color = color,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = fontSizeSp.sp,
+                lineHeight = (specialPlaceholderSp + 2f).sp
+            ),
+            inlineContent = inlineContent
+        )
     }
 }
 

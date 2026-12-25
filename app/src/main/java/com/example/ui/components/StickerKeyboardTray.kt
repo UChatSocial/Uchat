@@ -135,7 +135,7 @@ fun StickerKeyboardTray(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(324.dp + safeNavBottom)
+            .height(348.dp + safeNavBottom)
             .clip(trayShape)
             .background(trayBrush)
             .border(width = 0.75.dp, color = topRimColor, shape = trayShape)

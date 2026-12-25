@@ -157,7 +157,7 @@ fun SpecialAnimatedEmoji(
             }) {
                 when (def.kind) {
                     SpecialEmojiKind.FLASH_LETTER -> drawFlashLetter(def, timeSec, strokePaint, fillPaint)
-                    SpecialEmojiKind.NEON_LETTER -> drawNeonLetter(def, timeSec, strokePaint, fillPaint)
+                    SpecialEmojiKind.NEON_LETTER -> drawBespokeNeonChar(def.displayGlyph, timeSec)
                     SpecialEmojiKind.CANDLE_NUMBER -> drawCandleNumber(def, timeSec, strokePaint, fillPaint)
                     SpecialEmojiKind.BIRTHDAY_ICON -> drawBirthdayIcon(def.id, timeSec, def.phaseIndex)
                 }
@@ -359,88 +359,6 @@ private fun DrawScope.drawFlashLetter(
                     stroke = Color(0xFF00AAFF).copy(alpha = starAlpha),
                     strokeW = 1.4f
                 )
-            }
-        }
-    }
-}
-
-private fun DrawScope.drawNeonLetter(
-    def: SpecialEmojiDef,
-    timeSec: Float,
-    strokePaint: Paint,
-    fillPaint: Paint
-) {
-    val palette = def.neonPalette ?: NeonColorPalette(Color(0xFFFF1744), Color(0xFFFF5252), Color(0xFFFFCDD2))
-    val delay = (def.phaseIndex % 10) * 0.19f
-    val p = cyclePhase(timeSec, 3.1f, delay)
-    val wrapScale = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.44f, 0.48f, 0.51f, 0.55f, 0.64f, 1f),
-        floatArrayOf(1f, 1.03f, 1.08f, 1.02f, 1.07f, 1f, 1f)
-    )
-    val wrapRot = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.44f, 0.48f, 0.51f, 0.55f, 0.64f, 1f),
-        floatArrayOf(0f, -1.5f, 1.5f, 0f, -1f, 0f, 0f)
-    )
-    val coreAlpha = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.44f, 0.48f, 0.51f, 0.55f, 0.62f, 1f),
-        floatArrayOf(0.88f, 0.88f, 1f, 0.45f, 1f, 0.88f, 0.88f)
-    )
-    val glintAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0f, 0f, 1f, 0.8f, 0f, 0f))
-    val glintScale = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0.2f, 0.2f, 1.1f, 0.85f, 0.2f, 0.2f))
-    val glintRot = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0f, 0f, 45f, 75f, 0f, 0f))
-
-    val ch = def.displayGlyph
-    val fs = if (ch == "@" || ch == "%") 64f else 72f
-    strokePaint.textSize = fs
-    fillPaint.textSize = fs
-
-    withTransform({
-        rotate(wrapRot, Offset(50f, 55f))
-        scale(wrapScale, wrapScale, Offset(50f, 55f))
-    }) {
-        val nc = drawContext.canvas.nativeCanvas
-        val tx = 50f
-        val ty = 75f
-
-        // Outer neon glow
-        strokePaint.strokeWidth = 18f
-        strokePaint.color = palette.outer.copy(alpha = 0.28f).toArgb()
-        nc.drawText(ch, tx, ty, strokePaint)
-
-        // Saturated glass tube
-        strokePaint.strokeWidth = 10f
-        strokePaint.color = palette.outer.toArgb()
-        nc.drawText(ch, tx, ty, strokePaint)
-        fillPaint.color = palette.mid.toArgb()
-        nc.drawText(ch, tx, ty, fillPaint)
-
-        // Mid glowing gas
-        strokePaint.strokeWidth = 4f
-        strokePaint.color = palette.mid.toArgb()
-        nc.drawText(ch, tx, ty, strokePaint)
-        fillPaint.color = palette.light.toArgb()
-        nc.drawText(ch, tx, ty, fillPaint)
-
-        // Hot white filament core
-        strokePaint.strokeWidth = 2.4f
-        strokePaint.color = Color.White.copy(alpha = coreAlpha).toArgb()
-        nc.drawText(ch, tx, ty, strokePaint)
-
-        if (def.phaseIndex % 3 == 0) {
-            drawCircle(Color.White.copy(alpha = 0.9f), radius = 2.2f, center = Offset(32f, 30f))
-            drawCircle(Color.White.copy(alpha = 0.9f), radius = 2.2f, center = Offset(68f, 68f))
-        }
-
-        if (glintAlpha > 0.05f) {
-            withTransform({
-                translate(78f, 22f)
-                rotate(glintRot, Offset.Zero)
-                scale(glintScale, glintScale, Offset.Zero)
-            }) {
-                drawStar4(0f, 0f, 9f, 2f, Color.White.copy(alpha = glintAlpha), palette.outer.copy(alpha = glintAlpha), 1.2f)
             }
         }
     }

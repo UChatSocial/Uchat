@@ -1345,42 +1345,8 @@ fun ChatDetailScreen(
                         val actionCircleColor = MaterialTheme.colorScheme.primary
                         val actionCircleContentColor = MaterialTheme.colorScheme.onPrimary
 
-                        // Live animated preview strip when composing special Flash / Neon / Birthday emojis
                         val hasSpecialInComposer = remember(composerText.text) {
                             com.example.ui.components.SpecialEmojiCatalog.containsSpecialEmoji(composerText.text)
-                        }
-                        AnimatedVisibility(visible = hasSpecialInComposer) {
-                            val isDarkPreview = LocalUChatColors.current.isDarkTheme
-                            Surface(
-                                color = if (isDarkPreview) Color(0xFF1A1F26) else Color.White,
-                                shape = RoundedCornerShape(14.dp),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 12.dp, top = 6.dp)
-                                    .border(
-                                        0.75.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .testTag("composer_special_emoji_preview")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    com.example.ui.components.ExpandableLinkableText(
-                                        rawText = composerText.text,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                                        color = if (isDarkPreview) Color.White else Color(0xFF111827),
-                                        collapsedMaxLines = 3,
-                                        collapseCharThreshold = 2000
-                                    )
-                                }
-                            }
                         }
 
                         // Single floating Telegram-style pill containing [Emoji | Message | Paperclip | Theme-Colored Mic/Send Circle]
@@ -1424,49 +1390,73 @@ fun ChatDetailScreen(
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
-                                    OutlinedTextField(
-                                        value = composerText,
-                                        onValueChange = { next ->
-                                            composerText = if (canFormatRichText) {
-                                                cleanupEmptyRichTagsOnDelete(composerText, next, maxLength = 4000)
-                                            } else {
-                                                if (next.text.length <= 4000) next
-                                                else next.copy(text = next.text.take(4000))
-                                            }
-                                        },
-                                        visualTransformation = if (canFormatRichText || hasSpecialInComposer) {
-                                            RichTextVisualTransformation
-                                        } else {
-                                            VisualTransformation.None
-                                        },
-                                        placeholder = {
-                                            Text(
-                                                text = if (isSelfChat) "Write a note..." else "Message",
-                                                color = composerIconTint.copy(alpha = 0.85f),
-                                                fontSize = 16.sp
-                                            )
-                                        },
-                                        maxLines = 5,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = Color.Transparent,
-                                            unfocusedBorderColor = Color.Transparent,
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                            focusedTextColor = if (isDark) Color.White else Color(0xFF111827),
-                                            unfocusedTextColor = if (isDark) Color.White else Color(0xFF111827),
-                                            cursorColor = actionCircleColor
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .focusRequester(composerFocusRequester)
-                                            .onFocusChanged { state ->
-                                                composerFocused = state.isFocused
-                                                if (state.isFocused && showStickerTray) {
-                                                    showStickerTray = false
+                                    val composerTextColor = if (isDark) Color.White else Color(0xFF111827)
+                                    Box(
+                                        contentAlignment = Alignment.CenterStart,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = composerText,
+                                            onValueChange = { next ->
+                                                composerText = if (canFormatRichText) {
+                                                    cleanupEmptyRichTagsOnDelete(composerText, next, maxLength = 4000)
+                                                } else {
+                                                    if (next.text.length <= 4000) next
+                                                    else next.copy(text = next.text.take(4000))
                                                 }
-                                            }
-                                            .testTag("composer_text_input")
-                                    )
+                                            },
+                                            visualTransformation = if (canFormatRichText || hasSpecialInComposer) {
+                                                RichTextVisualTransformation
+                                            } else {
+                                                VisualTransformation.None
+                                            },
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = 16.sp,
+                                                lineHeight = if (hasSpecialInComposer) 30.sp else 22.sp
+                                            ),
+                                            placeholder = {
+                                                Text(
+                                                    text = if (isSelfChat) "Write a note..." else "Message",
+                                                    color = composerIconTint.copy(alpha = 0.85f),
+                                                    fontSize = 16.sp
+                                                )
+                                            },
+                                            maxLines = 5,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = Color.Transparent,
+                                                unfocusedBorderColor = Color.Transparent,
+                                                focusedContainerColor = Color.Transparent,
+                                                unfocusedContainerColor = Color.Transparent,
+                                                focusedTextColor = if (hasSpecialInComposer) Color.Transparent else composerTextColor,
+                                                unfocusedTextColor = if (hasSpecialInComposer) Color.Transparent else composerTextColor,
+                                                cursorColor = if (hasSpecialInComposer) Color.Transparent else actionCircleColor
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(composerFocusRequester)
+                                                .onFocusChanged { state ->
+                                                    composerFocused = state.isFocused
+                                                    if (state.isFocused && showStickerTray) {
+                                                        showStickerTray = false
+                                                    }
+                                                }
+                                                .testTag("composer_text_input")
+                                        )
+                                        if (hasSpecialInComposer) {
+                                            com.example.ui.components.InlineComposerRichText(
+                                                rawText = composerText.text,
+                                                color = composerTextColor,
+                                                fontSizeSp = 16f,
+                                                specialPlaceholderSp = 28f,
+                                                specialDrawDp = 27f,
+                                                maxHeightDp = 148,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                                    .testTag("composer_inline_special_text")
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = {
                                             showStickerTray = false
