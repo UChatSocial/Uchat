@@ -48,6 +48,8 @@ import kotlin.random.Random
  * - `gif_molten_prism`: Bundled animated GIF wallpaper (hardware decoded via ImageDecoder/GifDecoder)
  * - `gif_neon_wave`: Bundled animated GIF wallpaper
  * - `gif_indigo_silk`: Bundled animated GIF wallpaper
+ * - `gif_emerald_meteors`: Silent animated GIF of emerald glowing tree under Milky Way with shooting meteors
+ * - `gif_rainy_glass`: Silent animated GIF of rain droplets sliding down misty glass
  */
 @Composable
 fun LiveChatWallpaper(
@@ -62,6 +64,8 @@ fun LiveChatWallpaper(
         "gif_molten_prism" -> LiveGifWallpaper(R.raw.wp_gif_molten_prism, modifier)
         "gif_neon_wave" -> LiveGifWallpaper(R.raw.wp_gif_neon_wave, modifier)
         "gif_indigo_silk" -> LiveGifWallpaper(R.raw.wp_gif_indigo_silk, modifier)
+        "gif_emerald_meteors" -> LiveGifWallpaper(R.raw.wp_gif_emerald_meteors, modifier)
+        "gif_rainy_glass" -> LiveGifWallpaper(R.raw.wp_gif_rainy_glass, modifier)
         else -> Box(modifier.fillMaxSize().background(Color.Black))
     }
 }

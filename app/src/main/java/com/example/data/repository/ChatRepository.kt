@@ -197,6 +197,17 @@ class ChatRepository(
         return E2eeCryptoManager.deriveDirectKeyBundle(myUid, peerUid, conversationId, peerPub)
     }
 
+    suspend fun ensureDecryptedText(
+        conversationId: String,
+        memberUids: List<String>,
+        rawText: String
+    ): String {
+        if (rawText.isBlank() || !E2eeCryptoManager.isEncryptedText(rawText)) return rawText
+        val uid = runCatching { requireUserId() }.getOrNull() ?: return rawText
+        val bundle = resolveDirectE2eeKey(uid, conversationId, memberUids) ?: return rawText
+        return E2eeCryptoManager.decryptText(rawText, bundle) ?: rawText
+    }
+
     private fun requireUserId(): String = supabase.requireUserId()
 
     private fun nowIso(epochMillis: Long = System.currentTimeMillis()): String =

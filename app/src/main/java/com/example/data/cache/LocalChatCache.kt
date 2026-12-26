@@ -569,6 +569,16 @@ class LocalChatCache(private val appContext: Context) {
         return updated
     }
 
+    fun addDeletedForMeIds(userId: String, messageIds: Collection<String>): Set<String> {
+        if (userId.isBlank() || messageIds.isEmpty()) return getDeletedForMeIds(userId)
+        val clean = messageIds.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return getDeletedForMeIds(userId)
+        val updated = getDeletedForMeIds(userId) + clean
+        deletedForMeMem[userId] = updated
+        deletedForMePrefs().edit().putStringSet("ids_$userId", updated.toHashSet()).apply()
+        return updated
+    }
+
     fun removeDeletedForMeId(userId: String, messageId: String): Set<String> {
         if (userId.isBlank() || messageId.isBlank()) return getDeletedForMeIds(userId)
         val updated = getDeletedForMeIds(userId) - messageId

@@ -1,7 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,8 +18,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,24 +33,35 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.klipy.KlipyMediaItem
 import com.example.data.klipy.KlipyMediaKind
 import com.example.ui.theme.LocalUChatColors
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private const val PAGE_EMOJI = 0
@@ -70,8 +87,9 @@ private val TRAY_PILL_SHAPE = RoundedCornerShape(percent = 50)
  * Swipeable media tray with:
  * - Solid opaque black (dark mode) / solid opaque white (light mode) background so chat messages
  *   and timestamps never bleed behind emojis, GIFs, or stickers.
- * - Floating Telegram-style frosted glass pill (`Emoji | GIFs | Stickers`) + circular Backspace
- *   with crisp specular border highlights.
+ * - Floating Telegram-style liquid glass pill (`Emoji | GIFs | Stickers`) + circular Backspace
+ *   with crisp specular border highlights, frosted sheen, and smooth sliding active tab indicator.
+ * - Auto-hides the floating bar when scrolling down and reveals it on slight scroll up.
  * - Remembers and reports the last active tab locally via [initialTab] and [onTabChanged].
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -91,14 +109,47 @@ fun StickerKeyboardTray(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
+    val density = LocalDensity.current
     val pagerState = rememberPagerState(
         initialPage = initialTab.coerceIn(0, TRAY_PAGES.lastIndex),
         pageCount = { TRAY_PAGES.size }
     )
     val scope = rememberCoroutineScope()
 
+    var isTabBarVisible by remember { mutableStateOf(true) }
+    var scrollAccum by remember { mutableFloatStateOf(0f) }
+
     LaunchedEffect(pagerState.currentPage) {
         onTabChanged(pagerState.currentPage)
+        isTabBarVisible = true
+        scrollAccum = 0f
+    }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val dy = consumed.y
+                if (kotlin.math.abs(dy) > 0.5f) {
+                    // Reset accumulator when user changes direction
+                    if ((dy < 0f && scrollAccum > 0f) || (dy > 0f && scrollAccum < 0f)) {
+                        scrollAccum = 0f
+                    }
+                    scrollAccum += dy
+                    if (scrollAccum < -18f && isTabBarVisible) {
+                        isTabBarVisible = false
+                        scrollAccum = 0f
+                    } else if (scrollAccum > 8f && !isTabBarVisible) {
+                        isTabBarVisible = true
+                        scrollAccum = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
     }
 
     // Properly opaque black / white background according to theme
@@ -106,24 +157,24 @@ fun StickerKeyboardTray(
     val topRimColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
 
     val safeNavBottom = navBarBottomPadding.coerceAtLeast(0.dp)
-    val gridBottomPadding = safeNavBottom + 78.dp
+    val gridBottomPadding = safeNavBottom + 76.dp
 
-    // Blurred / frosted glass pill aesthetics (crisp layered sheen + specular rim + elevation)
+    // Frosted liquid glass pill aesthetics (deep translucent blur sheen + luminous specular rim)
     val glassPillBrush = remember(isDark) {
         if (isDark) {
             Brush.verticalGradient(
                 listOf(
-                    Color(0xD82C3038),
-                    Color(0xC81C1E24),
-                    Color(0xD414161B)
+                    Color(0xB82A2E37),
+                    Color(0xA614171D),
+                    Color(0xB80E1015)
                 )
             )
         } else {
             Brush.verticalGradient(
                 listOf(
-                    Color(0xE8FFFFFF),
-                    Color(0xD9F1F4F9),
-                    Color(0xE0E8EDF5)
+                    Color(0xE0FFFFFF),
+                    Color(0xCCF1F5F9),
+                    Color(0xD8E2E8F0)
                 )
             )
         }
@@ -132,42 +183,67 @@ fun StickerKeyboardTray(
         if (isDark) {
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.30f),
-                    Color.White.copy(alpha = 0.10f)
+                    Color.White.copy(alpha = 0.34f),
+                    Color.White.copy(alpha = 0.12f),
+                    Color.White.copy(alpha = 0.06f)
                 )
             )
         } else {
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.90f),
+                    Color.White.copy(alpha = 0.94f),
                     Color.Black.copy(alpha = 0.12f)
                 )
             )
         }
     }
-    val activeSegBg = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.09f)
+    val activeSegBg = if (isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.10f)
+    val activeSegBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.72f)
     val activeTextColor = if (isDark) Color.White else Color(0xFF0F172A)
     val inactiveTextColor = if (isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF475569)
 
     val showBackspace = pagerState.currentPage == PAGE_EMOJI
     val backspaceAlpha by animateFloatAsState(
         targetValue = if (showBackspace) 1f else 0f,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "tray_backspace_alpha"
     )
     val backspaceScale by animateFloatAsState(
-        targetValue = if (showBackspace) 1f else 0.84f,
-        animationSpec = tween(durationMillis = 140),
+        targetValue = if (showBackspace) 1f else 0.82f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "tray_backspace_scale"
+    )
+
+    val barVisibility by animateFloatAsState(
+        targetValue = if (isTabBarVisible) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tray_floating_bar_visibility"
+    )
+    val hideOffsetPx = with(density) { (76.dp + safeNavBottom).toPx() }
+
+    // Measure tab widths smoothly for sliding indicator
+    val tabWidthDp = 78.dp
+    val tabGapDp = 2.dp
+    val indicatorOffsetX by animateDpAsState(
+        targetValue = (tabWidthDp + tabGapDp) * pagerState.currentPage,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tray_tab_indicator_offset"
     )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(352.dp + safeNavBottom)
+            .height(344.dp + safeNavBottom)
             .clip(TRAY_TOP_SHAPE)
             .background(opaqueTrayBg)
             .border(width = 0.75.dp, color = topRimColor, shape = TRAY_TOP_SHAPE)
+            .nestedScroll(nestedScrollConnection)
             .testTag("sticker_keyboard_tray")
     ) {
         // Swipeable pages with emojis/GIFs/stickers scrolling cleanly behind the floating glass pill
@@ -183,6 +259,12 @@ fun StickerKeyboardTray(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(opaqueTrayBg)
+                    .graphicsLayer {
+                        val pageOffset = (
+                            (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                        ).coerceIn(-1f, 1f)
+                        alpha = 1f - (kotlin.math.abs(pageOffset) * 0.18f)
+                    }
             ) {
                 when (pageIdx) {
                     PAGE_EMOJI -> {
@@ -218,90 +300,122 @@ fun StickerKeyboardTray(
             }
         }
 
-        // Soft bottom fade keeping nav icons legible while scrolling items stay visible under the glass bar
+        // Soft bottom fade keeping nav icons legible while scrolling items remain subtly visible under the glass bar
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(safeNavBottom + 36.dp)
+                .height(safeNavBottom + 44.dp)
+                .graphicsLayer { alpha = barVisibility }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            opaqueTrayBg.copy(alpha = 0.72f)
+                            opaqueTrayBg.copy(alpha = if (isDark) 0.78f else 0.72f)
                         )
                     )
                 )
         )
 
-        // Floating Telegram-style frosted glass bottom bar: [ Emoji | GIFs | Stickers ] + [⌫]
+        // Floating Telegram-style liquid glass bottom bar: [ Emoji | GIFs | Stickers ] + [⌫]
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 10.dp, bottom = safeNavBottom + 10.dp)
+                .graphicsLayer {
+                    translationY = (1f - barVisibility) * hideOffsetPx
+                    alpha = barVisibility
+                }
+                .padding(start = 14.dp, end = 10.dp, bottom = safeNavBottom + 8.dp)
         ) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .shadow(elevation = 14.dp, shape = TRAY_PILL_SHAPE, clip = false)
+                    .shadow(
+                        elevation = if (isDark) 18.dp else 12.dp,
+                        shape = TRAY_PILL_SHAPE,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.65f else 0.22f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.72f else 0.22f)
+                    )
                     .clip(TRAY_PILL_SHAPE)
                     .background(glassPillBrush)
                     .border(width = 1.dp, brush = glassPillBorderBrush, shape = TRAY_PILL_SHAPE)
-            ) {
-                // Inner subtle top glass highlight stripe
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.12f else 0.45f),
+                    .drawWithContent {
+                        drawContent()
+                        // Subtle top liquid specular rim highlight
+                        val rimInset = 18.dp.toPx()
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = if (isDark) 0.36f else 0.85f),
                                     Color.Transparent
                                 )
-                            )
+                            ),
+                            start = Offset(rimInset, 0.8.dp.toPx()),
+                            end = Offset(size.width - rimInset, 0.8.dp.toPx()),
+                            strokeWidth = 1.dp.toPx()
                         )
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    }
+            ) {
+                Box(
                     modifier = Modifier.padding(4.dp)
                 ) {
-                    TRAY_PAGES.forEachIndexed { idx, page ->
-                        val selected = pagerState.currentPage == idx
-                        val pillColor by animateColorAsState(
-                            targetValue = if (selected) activeSegBg else Color.Transparent,
-                            animationSpec = tween(140),
-                            label = "tray_tab_pill_bg"
-                        )
-                        val labelColor by animateColorAsState(
-                            targetValue = if (selected) activeTextColor else inactiveTextColor,
-                            animationSpec = tween(140),
-                            label = "tray_tab_pill_fg"
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(TRAY_PILL_SHAPE)
-                                .background(pillColor)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Tab
-                                ) {
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
-                                }
-                                .padding(horizontal = 16.dp)
-                                .testTag(page.testTag)
-                        ) {
-                            Text(
-                                text = page.label,
-                                fontSize = 14.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = labelColor,
-                                maxLines = 1
+                    // Sliding frosted active tab capsule
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(indicatorOffsetX.roundToPx(), 0) }
+                            .width(tabWidthDp)
+                            .height(36.dp)
+                            .clip(TRAY_PILL_SHAPE)
+                            .background(activeSegBg)
+                            .border(0.75.dp, activeSegBorder, TRAY_PILL_SHAPE)
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(tabGapDp)
+                    ) {
+                        TRAY_PAGES.forEachIndexed { idx, page ->
+                            val selected = pagerState.currentPage == idx
+                            val labelColor by animateColorAsState(
+                                targetValue = if (selected) activeTextColor else inactiveTextColor,
+                                animationSpec = tween(160, easing = FastOutSlowInEasing),
+                                label = "tray_tab_pill_fg"
                             )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .width(tabWidthDp)
+                                    .height(36.dp)
+                                    .clip(TRAY_PILL_SHAPE)
+                                    .clickable(
+                                        enabled = isTabBarVisible,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Tab
+                                    ) {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                page = idx,
+                                                animationSpec = tween(
+                                                    durationMillis = 240,
+                                                    easing = FastOutSlowInEasing
+                                                )
+                                            )
+                                        }
+                                    }
+                                    .testTag(page.testTag)
+                            ) {
+                                Text(
+                                    text = page.label,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = labelColor,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -320,7 +434,7 @@ fun StickerKeyboardTray(
                         }
                         .clip(CircleShape)
                         .clickable(
-                            enabled = showBackspace,
+                            enabled = showBackspace && isTabBarVisible,
                             role = Role.Button,
                             onClickLabel = "Delete"
                         ) { onBackspaceEmoji() }
@@ -330,7 +444,7 @@ fun StickerKeyboardTray(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(42.dp)
-                            .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
+                            .shadow(elevation = 12.dp, shape = CircleShape, clip = false)
                             .clip(CircleShape)
                             .background(glassPillBrush)
                             .border(1.dp, glassPillBorderBrush, CircleShape)
@@ -338,7 +452,7 @@ fun StickerKeyboardTray(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Backspace,
                             contentDescription = "Delete",
-                            tint = activeTextColor.copy(alpha = 0.92f),
+                            tint = activeTextColor.copy(alpha = 0.94f),
                             modifier = Modifier.size(20.dp)
                         )
                     }

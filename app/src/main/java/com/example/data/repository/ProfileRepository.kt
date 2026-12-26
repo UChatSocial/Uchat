@@ -645,7 +645,7 @@ class ProfileRepository(
 
     suspend fun submitReport(category: String, details: String, targetUid: String? = null): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val cleanDetails = details.trim().take(1000)
+        val cleanDetails = details.trim().take(4000)
         val cleanCategory = category.trim().take(40).ifBlank { "general" }
         val cleanTarget = targetUid?.trim()?.take(128)?.ifBlank { null }
         if (cleanDetails.isBlank()) return Result.failure(IllegalArgumentException("Please describe the issue."))

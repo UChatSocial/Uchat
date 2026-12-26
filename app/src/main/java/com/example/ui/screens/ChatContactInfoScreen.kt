@@ -279,10 +279,10 @@ fun ChatContactInfoScreen(
     }
 
     val isDark = LocalUChatColors.current.isDarkTheme
-    val dividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
-    val topButtonBg = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.80f)
-    val topButtonBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.08f)
-    val avatarRingBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.90f)
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f)
+    val topButtonBg = if (isDark) Color(0xCC121318) else Color.White.copy(alpha = 0.80f)
+    val topButtonBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.08f)
+    val avatarRingBorder = if (isDark) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.90f)
     val hasRealPhoto = !visibleAvatar.isNullOrBlank() &&
         visibleAvatar != UserProfile.SERVICE_NOTIFICATION_AVATAR_MARKER
 
@@ -314,11 +314,7 @@ fun ChatContactInfoScreen(
         }
     }
 
-    GlassAmbientBackdrop(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("chat_contact_info_screen")
-    ) {
+    val rootBackdropContent: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
         androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val viewportHeight = maxHeight
             val isSparseContent = (selectedTab == ContactInfoTab.MEDIA && totalMediaCount <= 3) ||
@@ -507,8 +503,8 @@ fun ChatContactInfoScreen(
             if (!isServiceChat) {
                 item(key = "username_card") {
                     Spacer(Modifier.height(6.dp))
-                    GlassCard(
-                        cornerRadius = 18.dp,
+                    ContactLiquidGlassCard(
+                        cornerRadius = 22.dp,
                         modifier = Modifier.padding(horizontal = 14.dp)
                     ) {
                         val shownHandle = if (cleanUsername.isNotBlank()) "@$cleanUsername" else "No username"
@@ -793,7 +789,8 @@ fun ChatContactInfoScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(
-                    MaterialTheme.colorScheme.surface.copy(alpha = (0.90f * collapsedHeaderAlpha).coerceIn(0f, 0.90f))
+                    (if (isDark) Color(0xFF000000) else MaterialTheme.colorScheme.surface)
+                        .copy(alpha = (0.92f * collapsedHeaderAlpha).coerceIn(0f, 0.92f))
                 )
         ) {
             Row(
@@ -1000,6 +997,38 @@ fun ChatContactInfoScreen(
                 viewModel = viewModel,
                 onBack = { showEncryptionKeyDialog = false }
             )
+        }
+    }
+
+    if (isDark) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF000000))
+                .testTag("chat_contact_info_screen")
+        ) {
+            // Very soft subtle ambient glass sheen behind translucent cards on pure black OLED
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.045f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.14f),
+                        radius = size.width * 0.85f
+                    )
+                )
+            }
+            rootBackdropContent()
+        }
+    } else {
+        GlassAmbientBackdrop(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("chat_contact_info_screen")
+        ) {
+            rootBackdropContent()
         }
     }
 
@@ -1245,7 +1274,7 @@ fun ChatContactInfoScreen(
         )
     }
 
-    // 5. Report User Dialog (Pre-defined checkboxes + Others within 100 words, sent straight to Admin Panel)
+    // 5. Report User Dialog (Exact 5 options + mandatory last 5 text/voice decrypted conversations checkbox)
     if (showReportUserDialog) {
         ReportUserDialog(
             displayTitle = displayTitle,
@@ -1259,7 +1288,9 @@ fun ChatContactInfoScreen(
                 viewModel.reportUser(
                     peerProfile = targetProfile,
                     reasons = selectedReasons,
-                    customDetails = customDetails
+                    customDetails = customDetails,
+                    conversation = conversation,
+                    lastMessagesForReport = messages
                 ) { ok ->
                     if (ok) showReportUserDialog = false
                 }
@@ -1293,16 +1324,16 @@ private fun LiquidGlassOptionMenuCard(
     val dangerColor = if (isDark) Color(0xFFE5534B) else Color(0xFFDC2626)
     val reportColor = if (isDark) Color(0xFFF5A623) else Color(0xFFD97706)
     val glassSurface = if (isDark) {
-        Color(0xEB1A1D22)
+        Color(0xE6050608)
     } else {
         Color(0xF5FFFFFF)
     }
     val glassSheen = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.08f),
-                Color.Transparent,
-                Color.White.copy(alpha = 0.03f)
+                Color.White.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.03f),
+                Color.White.copy(alpha = 0.06f)
             )
         )
     } else {
@@ -1314,8 +1345,8 @@ private fun LiquidGlassOptionMenuCard(
             )
         )
     }
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
-    val sectionBandColor = if (isDark) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.06f)
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.10f)
+    val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.06f)
 
     Box(
         modifier = Modifier
@@ -1521,19 +1552,21 @@ private fun ReportUserDialog(
 ) {
     val presetReasons = remember {
         listOf(
+            "Scam or Fraud",
             "Spam",
-            "Scam and Fraud",
-            "Telemarketer",
-            "Advertisement",
-            "Others"
+            "Offensive",
+            "Sexual Explicit",
+            "Other"
         )
     }
     var selectedReasons by remember { mutableStateOf(setOf<String>()) }
-    var othersDetails by remember { mutableStateOf("") }
-    val othersChecked = "Others" in selectedReasons
-    val wordCount = remember(othersDetails) { countWords(othersDetails) }
+    var otherDetails by remember { mutableStateOf("") }
+    var sendLastFiveChecked by remember { mutableStateOf(false) }
+    val otherChecked = "Other" in selectedReasons
+    val wordCount = remember(otherDetails) { countWords(otherDetails) }
     val canSubmit = selectedReasons.isNotEmpty() &&
-        (!othersChecked || (othersDetails.trim().isNotEmpty() && wordCount <= 100))
+        sendLastFiveChecked &&
+        (!otherChecked || (otherDetails.trim().isNotEmpty() && wordCount <= 100))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1576,7 +1609,7 @@ private fun ReportUserDialog(
                             .clickable {
                                 selectedReasons = if (checked) selectedReasons - reason else selectedReasons + reason
                             }
-                            .padding(vertical = 3.dp, horizontal = 2.dp)
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
                             .testTag("report_reason_${reason.lowercase().replace(' ', '_')}"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1595,13 +1628,13 @@ private fun ReportUserDialog(
                     }
                 }
 
-                if (othersChecked) {
+                if (otherChecked) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = othersDetails,
+                        value = otherDetails,
                         onValueChange = { next ->
                             if (countWords(next) <= 100) {
-                                othersDetails = next
+                                otherDetails = next
                             }
                         },
                         label = { Text("Specify reason (required)") },
@@ -1617,8 +1650,63 @@ private fun ReportUserDialog(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("report_others_input")
+                            .testTag("report_other_input")
                     )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Spacer(Modifier.height(6.dp))
+
+                // Mandatory checkbox: Send last 5 conversations (text or voice only, decrypted) to UChat
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (sendLastFiveChecked) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = if (sendLastFiveChecked) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.40f)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { sendLastFiveChecked = !sendLastFiveChecked }
+                        .testTag("report_send_last_five_checkbox_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = sendLastFiveChecked,
+                            onCheckedChange = { sendLastFiveChecked = it },
+                            modifier = Modifier.testTag("report_send_last_five_checkbox")
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Send last 5 conversations to UChat",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Required • Shares only the last 5 text or voice messages (decrypted)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -1626,7 +1714,7 @@ private fun ReportUserDialog(
             Button(
                 onClick = {
                     val ordered = presetReasons.filter { it in selectedReasons }
-                    onSubmit(ordered, if (othersChecked) othersDetails.trim() else "")
+                    onSubmit(ordered, if (otherChecked) otherDetails.trim() else "")
                 },
                 enabled = canSubmit,
                 colors = ButtonDefaults.buttonColors(
@@ -1660,12 +1748,13 @@ private fun HeroActionTile(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalUChatColors.current.isDarkTheme
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     val fillBrush = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF1A1F2B).copy(alpha = 0.78f),
-                Color(0xFF12161F).copy(alpha = 0.70f)
+                Color.White.copy(alpha = 0.13f),
+                Color.White.copy(alpha = 0.05f),
+                Color.White.copy(alpha = 0.08f)
             )
         )
     } else {
@@ -1679,8 +1768,9 @@ private fun HeroActionTile(
     val borderBrush = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.06f)
+                Color.White.copy(alpha = 0.28f),
+                Color.White.copy(alpha = 0.09f),
+                Color.White.copy(alpha = 0.14f)
             )
         )
     } else {
@@ -1697,8 +1787,26 @@ private fun HeroActionTile(
             .clip(shape)
             .background(fillBrush)
             .border(1.dp, borderBrush, shape)
+            .drawWithContent {
+                drawContent()
+                if (isDark) {
+                    val inset = 12.dp.toPx()
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.36f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(inset, 0.8.dp.toPx()),
+                        end = Offset(size.width - inset, 0.8.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+            }
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 4.dp),
+            .padding(vertical = 13.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -1730,14 +1838,14 @@ private fun SectionPillTab(
     val isDark = LocalUChatColors.current.isDarkTheme
     val primary = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        selected && isDark -> primary.copy(alpha = 0.22f)
+        selected && isDark -> primary.copy(alpha = 0.24f)
         selected -> primary.copy(alpha = 0.14f)
-        isDark -> Color(0xFF1A1F2B).copy(alpha = 0.68f)
+        isDark -> Color.White.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.78f)
     }
     val borderColor = when {
-        selected -> primary.copy(alpha = 0.58f)
-        isDark -> Color.White.copy(alpha = 0.12f)
+        selected -> primary.copy(alpha = 0.62f)
+        isDark -> Color.White.copy(alpha = 0.20f)
         else -> Color(0xFFCBD5E1).copy(alpha = 0.70f)
     }
 
@@ -1764,6 +1872,58 @@ private fun SectionPillTab(
 }
 
 @Composable
+private fun ContactLiquidGlassCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: androidx.compose.ui.unit.Dp = 22.dp,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val isDark = LocalUChatColors.current.isDarkTheme
+    val shape = RoundedCornerShape(cornerRadius)
+    if (!isDark) {
+        GlassCard(cornerRadius = cornerRadius, modifier = modifier, content = content)
+        return
+    }
+    val fillBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.12f),
+            Color.White.copy(alpha = 0.05f),
+            Color.White.copy(alpha = 0.07f)
+        )
+    )
+    val borderBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.28f),
+            Color.White.copy(alpha = 0.10f),
+            Color.White.copy(alpha = 0.15f)
+        )
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fillBrush)
+            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .drawWithContent {
+                drawContent()
+                val inset = cornerRadius.toPx() * 0.7f
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.34f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(inset, 0.85.dp.toPx()),
+                    end = Offset(size.width - inset, 0.85.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            },
+        content = content
+    )
+}
+
+@Composable
 private fun MediaFilterChip(
     label: String,
     selected: Boolean,
@@ -1772,14 +1932,14 @@ private fun MediaFilterChip(
     val isDark = LocalUChatColors.current.isDarkTheme
     val primary = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        selected && isDark -> primary.copy(alpha = 0.20f)
+        selected && isDark -> primary.copy(alpha = 0.24f)
         selected -> primary.copy(alpha = 0.14f)
-        isDark -> Color(0xFF1A1F2B).copy(alpha = 0.62f)
+        isDark -> Color.White.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.76f)
     }
     val borderColor = when {
-        selected -> primary.copy(alpha = 0.55f)
-        isDark -> Color.White.copy(alpha = 0.10f)
+        selected -> primary.copy(alpha = 0.62f)
+        isDark -> Color.White.copy(alpha = 0.18f)
         else -> Color(0xFFCBD5E1).copy(alpha = 0.65f)
     }
 

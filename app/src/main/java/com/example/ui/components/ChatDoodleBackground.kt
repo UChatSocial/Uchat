@@ -242,6 +242,32 @@ val UChatWallpaperPresets = listOf(
         previewThumbRes = R.drawable.thumb_wp_indigo_silk,
         badgeLabel = "LIVE"
     ),
+    ChatWallpaperPreset(
+        id = "gif_emerald_meteors",
+        name = "Emerald Meteors",
+        lightGradient = listOf(Color(0xFF02110E), Color(0xFF072B22)),
+        darkGradient = listOf(Color(0xFF000806), Color(0xFF041D17)),
+        strokeAccentLight = Color(0xFF10B981),
+        strokeAccentDark = Color(0xFF34D399),
+        patternStyle = DoodlePatternStyle.NONE,
+        section = WallpaperSection.LIVE,
+        isLive = true,
+        previewThumbRes = R.drawable.thumb_wp_emerald_meteors,
+        badgeLabel = "LIVE"
+    ),
+    ChatWallpaperPreset(
+        id = "gif_rainy_glass",
+        name = "Rainy Glass",
+        lightGradient = listOf(Color(0xFF0A0F14), Color(0xFF1B2732)),
+        darkGradient = listOf(Color(0xFF05080B), Color(0xFF101820)),
+        strokeAccentLight = Color(0xFF94A3B8),
+        strokeAccentDark = Color(0xFFCBD5E1),
+        patternStyle = DoodlePatternStyle.NONE,
+        section = WallpaperSection.LIVE,
+        isLive = true,
+        previewThumbRes = R.drawable.thumb_wp_rainy_glass,
+        badgeLabel = "LIVE"
+    ),
 
     // ===== 3. Static Presets (AI-generated portrait wallpapers) =====
     ChatWallpaperPreset(
@@ -298,6 +324,39 @@ val UChatWallpaperPresets = listOf(
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
         staticDrawableRes = R.drawable.img_wp_amber_dunes
+    ),
+    ChatWallpaperPreset(
+        id = "static_midnight_cherry",
+        name = "Night Blossom",
+        lightGradient = listOf(Color(0xFF090C1C), Color(0xFF1B1F3A)),
+        darkGradient = listOf(Color(0xFF060812), Color(0xFF141830)),
+        strokeAccentLight = Color(0xFFF9A8D4),
+        strokeAccentDark = Color(0xFFF472B6),
+        patternStyle = DoodlePatternStyle.NONE,
+        section = WallpaperSection.STATIC,
+        staticDrawableRes = R.drawable.img_wp_midnight_cherry
+    ),
+    ChatWallpaperPreset(
+        id = "static_obsidian_prism",
+        name = "Obsidian Prism",
+        lightGradient = listOf(Color(0xFF000000), Color(0xFF1E1B4B)),
+        darkGradient = listOf(Color(0xFF000000), Color(0xFF161333)),
+        strokeAccentLight = Color(0xFFA78BFA),
+        strokeAccentDark = Color(0xFF818CF8),
+        patternStyle = DoodlePatternStyle.NONE,
+        section = WallpaperSection.STATIC,
+        staticDrawableRes = R.drawable.img_wp_obsidian_prism
+    ),
+    ChatWallpaperPreset(
+        id = "static_cosmic_eclipse",
+        name = "Solar Eclipse",
+        lightGradient = listOf(Color(0xFF000000), Color(0xFF0F172A)),
+        darkGradient = listOf(Color(0xFF000000), Color(0xFF0A0F1D)),
+        strokeAccentLight = Color(0xFFBAE6FD),
+        strokeAccentDark = Color(0xFF7DD3FC),
+        patternStyle = DoodlePatternStyle.NONE,
+        section = WallpaperSection.STATIC,
+        staticDrawableRes = R.drawable.img_wp_cosmic_eclipse
     )
 )
 

@@ -1214,6 +1214,8 @@ class UChatViewModel(
         peerProfile: UserProfile,
         reasons: List<String>,
         customDetails: String = "",
+        conversation: Conversation? = null,
+        lastMessagesForReport: List<ChatMessage> = emptyList(),
         onDone: (Boolean) -> Unit = {}
     ) {
         val cleanReasons = reasons.map { it.trim() }.filter { it.isNotBlank() }.distinct()
@@ -1223,8 +1225,8 @@ class UChatViewModel(
             onDone(false)
             return
         }
-        if ("Others" in cleanReasons && cleanCustom.isBlank()) {
-            showStatus("Please specify the reason under Others.")
+        if ("Other" in cleanReasons && cleanCustom.isBlank()) {
+            showStatus("Please specify the reason under Other.")
             onDone(false)
             return
         }
@@ -1233,14 +1235,53 @@ class UChatViewModel(
             append(peerProfile.displayName.ifBlank { if (handle.isNotBlank()) "@$handle" else "User" })
             if (handle.isNotBlank()) append(" (@$handle)")
         }
-        val detailsText = buildString {
-            append("Reported User: $targetLabel\n")
-            append("Reason(s): ${cleanReasons.joinToString(", ")}")
-            if (cleanCustom.isNotBlank()) {
-                append("\nDetails: $cleanCustom")
-            }
-        }
+        val eligibleMsgs = lastMessagesForReport
+            .filter { !it.deleted && (it.messageType == "text" || it.messageType == "voice") }
+            .takeLast(5)
+
         viewModelScope.launch {
+            val timeFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+            val evidenceLines = eligibleMsgs.mapIndexed { index, msg ->
+                val senderLabel = if (msg.senderId == currentUserId) {
+                    "You"
+                } else {
+                    msg.senderName.ifBlank { peerProfile.displayName.ifBlank { "Contact" } }
+                }
+                val ts = msg.createdAt?.epochMillis?.let { timeFmt.format(java.util.Date(it)) } ?: "Unknown time"
+                val content = if (msg.messageType == "voice") {
+                    val dur = msg.mediaDurationSec ?: 0L
+                    val rawCaption = msg.text.trim()
+                    val decCaption = if (rawCaption.isNotBlank() && conversation != null) {
+                        chatRepo.ensureDecryptedText(conversation.id, conversation.memberUids, rawCaption)
+                    } else {
+                        rawCaption
+                    }
+                    if (decCaption.isNotBlank()) "[Voice ${dur}s] $decCaption" else "[Voice message • ${dur}s]"
+                } else {
+                    val rawText = msg.text.trim()
+                    val decText = if (conversation != null) {
+                        chatRepo.ensureDecryptedText(conversation.id, conversation.memberUids, rawText)
+                    } else {
+                        rawText
+                    }
+                    decText.ifBlank { "[Empty message]" }
+                }
+                "${index + 1}. [$ts] $senderLabel: ${content.take(420)}"
+            }
+
+            val detailsText = buildString {
+                append("Reported User: $targetLabel\n")
+                append("Reason(s): ${cleanReasons.joinToString(", ")}")
+                if (cleanCustom.isNotBlank()) {
+                    append("\nDetails: $cleanCustom")
+                }
+                append("\n\n--- Last 5 Conversations (Decrypted) ---\n")
+                if (evidenceLines.isEmpty()) {
+                    append("(No text or voice messages available in this chat)")
+                } else {
+                    append(evidenceLines.joinToString("\n"))
+                }
+            }
             profileRepo.submitReport(
                 category = "user_report",
                 details = detailsText,
@@ -1914,6 +1955,13 @@ class UChatViewModel(
     fun undoDeleteMessageForMe(messageId: String) {
         val updated = localCache?.removeDeletedForMeId(currentUserId, messageId)
             ?: (_deletedForMeIds.value - messageId)
+        _deletedForMeIds.value = updated
+    }
+
+    fun clearChatForMe(conversationId: String, messageIds: Collection<String>) {
+        if (messageIds.isEmpty()) return
+        val updated = localCache?.addDeletedForMeIds(currentUserId, messageIds)
+            ?: (_deletedForMeIds.value + messageIds)
         _deletedForMeIds.value = updated
     }
 
