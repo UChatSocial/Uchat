@@ -188,11 +188,43 @@ private fun DrawScope.drawStar4(cx: Float, cy: Float, outer: Float, inner: Float
     }
 }
 
+private val SPARK_PTS = floatArrayOf(0f, 0.5f, 1f)
+private val SPARK_OPACITY = floatArrayOf(0.25f, 1f, 0.25f)
+private val SPARK_SCALE = floatArrayOf(0.55f, 1.2f, 0.55f)
+private val SPARK_ROT = floatArrayOf(0f, 45f, 0f)
+
+private val SMOKE_PTS = floatArrayOf(0f, 0.18f, 0.45f, 0.50f, 0.68f, 0.95f, 1f)
+private val SMOKE_ALPHA = floatArrayOf(0f, 0.55f, 0f, 0f, 0.55f, 0f, 0f)
+private val FLAME_PTS = floatArrayOf(0f, 0.2f, 0.35f, 0.5f, 0.7f, 0.85f, 1f)
+private val FLAME_ROT = floatArrayOf(18f, 4f, -6f, -18f, -4f, 8f, 18f)
+private val FLAME_SX = floatArrayOf(0.94f, 1.06f, 0.96f, 0.94f, 1.08f, 0.96f, 0.94f)
+private val FLAME_SY = floatArrayOf(1.08f, 0.96f, 1.12f, 1.08f, 0.95f, 1.1f, 1.08f)
+
+private val FLASH_SCALE_PTS = floatArrayOf(0f, 0.45f, 0.52f, 0.62f, 1f)
+private val FLASH_SCALE_VAL = floatArrayOf(1f, 1.04f, 1.09f, 1.02f, 1f)
+private val FLASH_AURA_PTS = floatArrayOf(0f, 0.5f, 1f)
+private val FLASH_AURA_VAL = floatArrayOf(0.35f, 0.85f, 0.35f)
+private val FLASH_SWEEP_X_PTS = floatArrayOf(0f, 0.30f, 0.62f, 1f)
+private val FLASH_SWEEP_X_VAL = floatArrayOf(-110f, -110f, 110f, 110f)
+private val FLASH_SWEEP_A_PTS = floatArrayOf(0f, 0.30f, 0.42f, 0.62f, 1f)
+private val FLASH_SWEEP_A_VAL = floatArrayOf(0f, 0f, 0.95f, 0f, 0f)
+private val FLASH_STAR_PTS = floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f)
+private val FLASH_STAR_ALPHA = floatArrayOf(0f, 0f, 1f, 0.8f, 0f, 0f)
+private val FLASH_STAR_SCALE = floatArrayOf(0.2f, 0.2f, 1.15f, 0.85f, 0.2f, 0.2f)
+private val FLASH_STAR_ROT = floatArrayOf(0f, 0f, 45f, 75f, 0f, 0f)
+
+private val CANDLE_PTS = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+private val CANDLE_ROT = floatArrayOf(-6f, 0f, 6f, 0f, -6f)
+private val CANDLE_SX = floatArrayOf(1.02f, 0.98f, 1.02f, 0.98f, 1.02f)
+private val CANDLE_SY = floatArrayOf(0.98f, 1.03f, 0.98f, 1.03f, 0.98f)
+private val CANDLE_SH_X = floatArrayOf(-3f, 0f, 3f, 0f, -3f)
+private val CANDLE_SH_A = floatArrayOf(0.22f, 0.16f, 0.22f, 0.16f, 0.22f)
+
 internal fun DrawScope.drawSparkTwinkle(cx: Float, cy: Float, size: Float, color: Color, timeSec: Float, delaySec: Float) {
     val p = cyclePhase(timeSec, 1.6f, delaySec)
-    val opacity = lerpKeyframes(p, floatArrayOf(0f, 0.5f, 1f), floatArrayOf(0.25f, 1f, 0.25f))
-    val sc = lerpKeyframes(p, floatArrayOf(0f, 0.5f, 1f), floatArrayOf(0.55f, 1.2f, 0.55f))
-    val rot = lerpKeyframes(p, floatArrayOf(0f, 0.5f, 1f), floatArrayOf(0f, 45f, 0f))
+    val opacity = lerpKeyframes(p, SPARK_PTS, SPARK_OPACITY)
+    val sc = lerpKeyframes(p, SPARK_PTS, SPARK_SCALE)
+    val rot = lerpKeyframes(p, SPARK_PTS, SPARK_ROT)
     withTransform({
         translate(cx, cy)
         rotate(rot, Offset.Zero)
@@ -205,7 +237,7 @@ internal fun DrawScope.drawSparkTwinkle(cx: Float, cy: Float, size: Float, color
 internal fun DrawScope.drawCandleFlame(fx: Float, fy: Float, scaleFactor: Float, timeSec: Float, delaySec: Float) {
     val p = cyclePhase(timeSec, 2.4f, delaySec)
     // Smoke wisp
-    val smokeAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.18f, 0.45f, 0.50f, 0.68f, 0.95f, 1f), floatArrayOf(0f, 0.55f, 0f, 0f, 0.55f, 0f, 0f))
+    val smokeAlpha = lerpKeyframes(p, SMOKE_PTS, SMOKE_ALPHA)
     if (smokeAlpha > 0.02f) {
         val smokePath = Path().apply {
             moveTo(fx - 2f, fy - 6f)
@@ -226,21 +258,9 @@ internal fun DrawScope.drawCandleFlame(fx: Float, fy: Float, scaleFactor: Float,
         cap = StrokeCap.Round
     )
     // Flickering flame
-    val rot = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.2f, 0.35f, 0.5f, 0.7f, 0.85f, 1f),
-        floatArrayOf(18f, 4f, -6f, -18f, -4f, 8f, 18f)
-    )
-    val sx = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.2f, 0.35f, 0.5f, 0.7f, 0.85f, 1f),
-        floatArrayOf(0.94f, 1.06f, 0.96f, 0.94f, 1.08f, 0.96f, 0.94f)
-    )
-    val sy = lerpKeyframes(
-        p,
-        floatArrayOf(0f, 0.2f, 0.35f, 0.5f, 0.7f, 0.85f, 1f),
-        floatArrayOf(1.08f, 0.96f, 1.12f, 1.08f, 0.95f, 1.1f, 1.08f)
-    )
+    val rot = lerpKeyframes(p, FLAME_PTS, FLAME_ROT)
+    val sx = lerpKeyframes(p, FLAME_PTS, FLAME_SX)
+    val sy = lerpKeyframes(p, FLAME_PTS, FLAME_SY)
     withTransform({
         translate(fx, fy)
         rotate(rot, Offset.Zero)
@@ -283,13 +303,13 @@ private fun DrawScope.drawFlashLetter(
 ) {
     val delay = (def.phaseIndex % 10) * 0.16f
     val p = cyclePhase(timeSec, 2.6f, delay)
-    val wrapScale = lerpKeyframes(p, floatArrayOf(0f, 0.45f, 0.52f, 0.62f, 1f), floatArrayOf(1f, 1.04f, 1.09f, 1.02f, 1f))
-    val auraAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.5f, 1f), floatArrayOf(0.35f, 0.85f, 0.35f))
-    val sweepX = lerpKeyframes(p, floatArrayOf(0f, 0.30f, 0.62f, 1f), floatArrayOf(-110f, -110f, 110f, 110f))
-    val sweepAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.30f, 0.42f, 0.62f, 1f), floatArrayOf(0f, 0f, 0.95f, 0f, 0f))
-    val starAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0f, 0f, 1f, 0.8f, 0f, 0f))
-    val starScale = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0.2f, 0.2f, 1.15f, 0.85f, 0.2f, 0.2f))
-    val starRot = lerpKeyframes(p, floatArrayOf(0f, 0.36f, 0.50f, 0.58f, 0.72f, 1f), floatArrayOf(0f, 0f, 45f, 75f, 0f, 0f))
+    val wrapScale = lerpKeyframes(p, FLASH_SCALE_PTS, FLASH_SCALE_VAL)
+    val auraAlpha = lerpKeyframes(p, FLASH_AURA_PTS, FLASH_AURA_VAL)
+    val sweepX = lerpKeyframes(p, FLASH_SWEEP_X_PTS, FLASH_SWEEP_X_VAL)
+    val sweepAlpha = lerpKeyframes(p, FLASH_SWEEP_A_PTS, FLASH_SWEEP_A_VAL)
+    val starAlpha = lerpKeyframes(p, FLASH_STAR_PTS, FLASH_STAR_ALPHA)
+    val starScale = lerpKeyframes(p, FLASH_STAR_PTS, FLASH_STAR_SCALE)
+    val starRot = lerpKeyframes(p, FLASH_STAR_PTS, FLASH_STAR_ROT)
 
     val fs = if (def.displayGlyph.length > 1) 56f else 72f
     val tx = 50f
@@ -375,11 +395,11 @@ private fun DrawScope.drawCandleNumber(
     val pal = def.candlePalette ?: CandlePalette(Color(0xFF8E44AD), Color(0xFF6C3483), 50f, 20f, 68f)
     val delay = (def.phaseIndex % 8) * 0.18f
     val p = cyclePhase(timeSec, 2.4f, delay)
-    val swayRot = lerpKeyframes(p, floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f), floatArrayOf(-6f, 0f, 6f, 0f, -6f))
-    val swaySx = lerpKeyframes(p, floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f), floatArrayOf(1.02f, 0.98f, 1.02f, 0.98f, 1.02f))
-    val swaySy = lerpKeyframes(p, floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f), floatArrayOf(0.98f, 1.03f, 0.98f, 1.03f, 0.98f))
-    val shX = lerpKeyframes(p, floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f), floatArrayOf(-3f, 0f, 3f, 0f, -3f))
-    val shAlpha = lerpKeyframes(p, floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f), floatArrayOf(0.22f, 0.16f, 0.22f, 0.16f, 0.22f))
+    val swayRot = lerpKeyframes(p, CANDLE_PTS, CANDLE_ROT)
+    val swaySx = lerpKeyframes(p, CANDLE_PTS, CANDLE_SX)
+    val swaySy = lerpKeyframes(p, CANDLE_PTS, CANDLE_SY)
+    val shX = lerpKeyframes(p, CANDLE_PTS, CANDLE_SH_X)
+    val shAlpha = lerpKeyframes(p, CANDLE_PTS, CANDLE_SH_A)
 
     // Soft ground shadow
     drawOval(

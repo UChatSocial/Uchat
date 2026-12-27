@@ -16,6 +16,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import coil.compose.AsyncImage
@@ -49,6 +52,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -136,17 +140,21 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -173,6 +181,9 @@ import com.example.media.VoicePlaybackManager
 import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
 import com.example.ui.components.AdaptiveBubbleImage
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.liquidGlassSource
+import com.example.ui.components.rememberLiquidGlassState
 import com.example.ui.components.AnimatedEmojiGlyph
 import com.example.ui.components.AudioWaveformBars
 import com.example.ui.components.ChatDoodleBackground
@@ -689,11 +700,24 @@ fun ChatDetailScreen(
         }
     }
 
+    val densityLocal = LocalDensity.current
+    val navBottomSafeDp = com.example.ui.components.rememberSafeNavigationBarBottomDp()
+    var composerOverlayHeightDp by remember { mutableStateOf(66.dp) }
+    val chatGlassState = com.example.ui.components.rememberLiquidGlassState()
+    var overflowMenuAnchorTopDp by remember { mutableStateOf(96.dp) }
+    val isDarkChatTheme = LocalUChatColors.current.isDarkTheme
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        // Real-time liquid glass backdrop source: wallpaper + top bar + live scrolling messages
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(chatGlassState)
+        ) {
         // Extended edge-to-edge doodle wallpaper spanning behind the entire chat, top bar tint, floating composer pill & bottom wire nav bar
         ChatDoodleBackground(
             wallpaperStyle = perChatTheme?.wallpaperId ?: settings.wallpaperStyle,
@@ -841,136 +865,22 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        Box {
-                            val isDarkHeader = LocalUChatColors.current.isDarkTheme
-                            // Pure black liquid glass popup menu (NO glass circle around 3-dots header icon!)
-                            val menuGlassBg = if (isDarkHeader) Color(0xEB040507) else Color(0xEEFFFFFF)
-                            val menuGlassBorder = if (isDarkHeader) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.10f)
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier.testTag("chat_overflow_menu_button")
-                            ) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = "Chat options",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(23.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                                shape = RoundedCornerShape(22.dp),
-                                containerColor = menuGlassBg,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 18.dp,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, menuGlassBorder),
-                                modifier = Modifier
-                                    .drawWithContent {
-                                        drawContent()
-                                        // Subtle liquid glass top specular sheen inside the popup rim
-                                        val inset = 18.dp.toPx()
-                                        drawLine(
-                                            brush = Brush.horizontalGradient(
-                                                colors = listOf(
-                                                    Color.Transparent,
-                                                    Color.White.copy(alpha = if (isDarkHeader) 0.30f else 0.72f),
-                                                    Color.Transparent
-                                                )
-                                            ),
-                                            start = Offset(inset, 0.8.dp.toPx()),
-                                            end = Offset(size.width - inset, 0.8.dp.toPx()),
-                                            strokeWidth = 1.dp.toPx()
-                                        )
-                                    }
-                                    .testTag("chat_overflow_glass_menu")
-                            ) {
-                                val menuTextColor = if (isDarkHeader) Color(0xFFF4F6FA) else Color(0xFF0F172A)
-                                val menuIconColor = if (isDarkHeader) Color(0xFFD8DEE8) else Color(0xFF334155)
-                                DropdownMenuItem(
-                                    text = { Text(if (conversation.kind == "group") "Group info" else "View contact", color = menuTextColor) },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (conversation.kind == "group") Icons.Filled.Group else Icons.Filled.Person,
-                                            contentDescription = null,
-                                            tint = menuIconColor
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        keyboardController?.hide()
-                                        if (conversation.kind == "group") {
-                                            showGroupInfoSheet = true
-                                        } else {
-                                            showProfilePopup = true
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Search", color = menuTextColor) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Search, contentDescription = null, tint = menuIconColor)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showSearchBar = !showSearchBar
-                                        if (!showSearchBar) searchQuery = ""
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isChatMuted) "Unmute notifications" else "Mute notifications", color = menuTextColor) },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (isChatMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
-                                            contentDescription = null,
-                                            tint = menuIconColor
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.toggleMute(conversation.id, isChatMuted)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export chat", color = menuTextColor) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = menuIconColor)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showExportPdfDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Chat theme", color = menuTextColor) },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Palette, contentDescription = null, tint = menuIconColor)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showChatThemeDialog = true
-                                    }
-                                )
-                                HorizontalDivider(
-                                    color = if (isDarkHeader) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Clear chat", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Filled.DeleteSweep,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showClearChatConfirmDialog = true
-                                    },
-                                    modifier = Modifier.testTag("chat_menu_clear_chat")
-                                )
-                            }
+                        // Borderless 3-dots header icon (menu itself renders as an in-window blurred glass overlay)
+                        IconButton(
+                            onClick = { showOverflowMenu = !showOverflowMenu },
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    val bottomPx = coords.positionInRoot().y + coords.size.height
+                                    overflowMenuAnchorTopDp = with(densityLocal) { bottomPx.toDp() } + 4.dp
+                                }
+                                .testTag("chat_overflow_menu_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "Chat options",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(23.dp)
+                            )
                         }
                     }
 
@@ -1001,10 +911,6 @@ fun ChatDetailScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                val densityLocal = LocalDensity.current
-                val navBottomSafeDp = com.example.ui.components.rememberSafeNavigationBarBottomDp()
-                var composerOverlayHeightDp by remember { mutableStateOf(84.dp) }
-
                 Box(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxSize()) {
                 when (messagesState) {
@@ -1262,9 +1168,13 @@ fun ChatDetailScreen(
                     }
                 }
             }
+            }
+            }
+            }
+            }
 
             // Smooth subtle fade veil underneath the floating composer pill
-            val bottomFadeBase = if (LocalUChatColors.current.isDarkTheme) Color.Black else Color.White
+            val bottomFadeBase = if (isDarkChatTheme) Color.Black else Color.White
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1558,7 +1468,23 @@ fun ChatDetailScreen(
                             com.example.ui.components.SpecialEmojiCatalog.containsSpecialEmoji(composerText.text)
                         }
 
-                        // Exact PDF #1 Glassmorphism 50dp pill + PDF #2 tighter gap to keyboard/tray
+                        // Exact PDF #1 Slim 50dp Liquid Glass pill with REAL backdrop blur + tight gap to keyboard/tray
+                        val pillTintBrush = if (isDark) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x942A2A2E),
+                                    Color(0x821A1A1E),
+                                    Color(0x8E121215)
+                                )
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xB8FFFFFF),
+                                    Color(0xA6F1F5F9)
+                                )
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1570,7 +1496,16 @@ fun ChatDetailScreen(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
+                            com.example.ui.components.LiquidGlassSurface(
+                                glassState = chatGlassState,
+                                shape = pillShape,
+                                blurRadius = 22.dp,
+                                tintBrush = pillTintBrush,
+                                fallbackTintColor = if (isDark) Color(0xDC1C1C1E) else Color(0xECFFFFFF),
+                                borderWidth = 1.dp,
+                                borderColor = pillBorderColor,
+                                topHighlightColor = topHighlightColor,
+                                highlightInset = 20.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .widthIn(max = 480.dp)
@@ -1581,39 +1516,20 @@ fun ChatDetailScreen(
                                         ambientColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.14f),
                                         spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.14f)
                                     )
-                                    .clip(pillShape)
-                                    .background(pillContainerBrush)
-                                    .border(1.dp, pillBorderColor, pillShape)
-                                    .drawWithContent {
-                                        drawContent()
-                                        // Subtle liquid glass inset top specular highlight
-                                        val inset = 20.dp.toPx()
-                                        drawLine(
-                                            brush = Brush.horizontalGradient(
-                                                colors = listOf(
-                                                    Color.Transparent,
-                                                    topHighlightColor,
-                                                    Color.Transparent
-                                                )
-                                            ),
-                                            start = Offset(inset, 0.85.dp.toPx()),
-                                            end = Offset(size.width - inset, 0.85.dp.toPx()),
-                                            strokeWidth = 1.dp.toPx()
-                                        )
-                                    }
+                                    .testTag("composer_glass_pill")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 6.dp, end = 5.dp, top = 2.dp, bottom = 2.dp)
+                                        .padding(start = 7.dp, end = 5.dp, top = 4.dp, bottom = 4.dp)
                                 ) {
-                                    // 48dp accessible hit target wrapping 36dp visual circle / 22dp icon
+                                    // Slim 38x42 hit slot (keeps outer glass pill EXACTLY 50dp tall on single line!)
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(48.dp)
+                                            .size(width = 38.dp, height = 42.dp)
                                             .clip(CircleShape)
                                             .clickable {
                                                 if (showStickerTray) {
@@ -1628,24 +1544,40 @@ fun ChatDetailScreen(
                                             }
                                             .testTag("composer_sticker_button")
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = leftTrayIcon,
-                                                contentDescription = leftTrayContentDesc,
-                                                tint = if (showStickerTray) actionCircleColor else composerIconTint,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = leftTrayIcon,
+                                            contentDescription = leftTrayContentDesc,
+                                            tint = if (showStickerTray) actionCircleColor else composerIconTint,
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                     }
+
                                     val composerTextColor = if (isDark) Color.White else Color(0xFF111827)
+                                    val slimTextStyle = remember(composerTextColor, hasSpecialInComposer) {
+                                        androidx.compose.ui.text.TextStyle(
+                                            color = if (hasSpecialInComposer) Color.Transparent else composerTextColor,
+                                            fontSize = 16.sp,
+                                            lineHeight = if (hasSpecialInComposer) 30.sp else 20.sp,
+                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                        )
+                                    }
                                     Box(
                                         contentAlignment = Alignment.CenterStart,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 38.dp, max = 128.dp)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
                                     ) {
-                                        OutlinedTextField(
+                                        if (composerText.text.isEmpty()) {
+                                            Text(
+                                                text = if (isSelfChat) "Write a note..." else "Message",
+                                                color = placeholderColor,
+                                                fontSize = 16.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
                                             value = composerText,
                                             onValueChange = { next ->
                                                 composerText = if (canFormatRichText) {
@@ -1660,27 +1592,11 @@ fun ChatDetailScreen(
                                                 canFormatRichText -> RichTextVisualTransformation
                                                 else -> VisualTransformation.None
                                             },
-                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                                fontSize = 16.sp,
-                                                lineHeight = if (hasSpecialInComposer) 32.sp else 20.sp
+                                            textStyle = slimTextStyle,
+                                            cursorBrush = SolidColor(
+                                                if (hasSpecialInComposer) Color.Transparent else actionCircleColor
                                             ),
-                                            placeholder = {
-                                                Text(
-                                                    text = if (isSelfChat) "Write a note..." else "Message",
-                                                    color = placeholderColor,
-                                                    fontSize = 16.sp
-                                                )
-                                            },
                                             maxLines = 5,
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = Color.Transparent,
-                                                unfocusedBorderColor = Color.Transparent,
-                                                focusedContainerColor = Color.Transparent,
-                                                unfocusedContainerColor = Color.Transparent,
-                                                focusedTextColor = if (hasSpecialInComposer) Color.Transparent else composerTextColor,
-                                                unfocusedTextColor = if (hasSpecialInComposer) Color.Transparent else composerTextColor,
-                                                cursorColor = if (hasSpecialInComposer) Color.Transparent else actionCircleColor
-                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .focusRequester(composerFocusRequester)
@@ -1698,12 +1614,11 @@ fun ChatDetailScreen(
                                                 rawText = composerText.text,
                                                 color = composerTextColor,
                                                 fontSizeSp = 16f,
-                                                specialPlaceholderSp = 30f,
-                                                specialDrawDp = 29f,
-                                                maxHeightDp = 152,
+                                                specialPlaceholderSp = 29f,
+                                                specialDrawDp = 28f,
+                                                maxHeightDp = 124,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 14.dp)
                                                     .testTag("composer_inline_special_text")
                                             )
                                         }
@@ -1723,11 +1638,12 @@ fun ChatDetailScreen(
                                             )
                                         }
                                     }
-                                    // Paperclip icon inside 48dp accessible hit target / 36dp visual
+
+                                    // Paperclip icon (slim 38x42 hit slot matching 50dp pill height)
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(48.dp)
+                                            .size(width = 38.dp, height = 42.dp)
                                             .clip(CircleShape)
                                             .clickable {
                                                 showStickerTray = false
@@ -1735,28 +1651,24 @@ fun ChatDetailScreen(
                                             }
                                             .testTag("composer_attach_button")
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AttachFile,
-                                                contentDescription = "Attach media",
-                                                tint = composerIconTint,
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .graphicsLayer { rotationZ = 42f }
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.AttachFile,
+                                            contentDescription = "Attach media",
+                                            tint = composerIconTint,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer { rotationZ = 42f }
+                                        )
                                     }
 
-                                    // 40dp circular Mic / Send button (48dp touch target) using the selected theme primary color
+                                    // 40dp circular Mic / Send button using the selected theme primary color
                                     if (composerText.text.isNotBlank()) {
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(48.dp)
+                                                .size(40.dp)
                                                 .clip(CircleShape)
+                                                .background(actionCircleColor)
                                                 .clickable {
                                                     showStickerTray = false
                                                     if (requiresPrivilegedSendConfirm) {
@@ -1771,27 +1683,20 @@ fun ChatDetailScreen(
                                                 }
                                                 .testTag("composer_send_button")
                                         ) {
-                                            Surface(
-                                                color = actionCircleColor,
-                                                shape = CircleShape,
-                                                modifier = Modifier.size(40.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Filled.Send,
-                                                        contentDescription = "Send message",
-                                                        tint = actionCircleContentColor,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Send message",
+                                                tint = actionCircleContentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     } else {
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(48.dp)
+                                                .size(40.dp)
                                                 .clip(CircleShape)
+                                                .background(actionCircleColor)
                                                 .clickable {
                                                     showStickerTray = false
                                                     val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -1805,20 +1710,12 @@ fun ChatDetailScreen(
                                                 }
                                                 .testTag("composer_voice_button")
                                         ) {
-                                            Surface(
-                                                color = actionCircleColor,
-                                                shape = CircleShape,
-                                                modifier = Modifier.size(40.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        Icons.Filled.Mic,
-                                                        contentDescription = "Record voice message",
-                                                        tint = actionCircleContentColor,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
+                                            Icon(
+                                                Icons.Filled.Mic,
+                                                contentDescription = "Record voice message",
+                                                tint = actionCircleContentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1902,11 +1799,170 @@ fun ChatDetailScreen(
                     }
                 }
             }
-            }
-            }
-            }
         }
         StatusBarBlurOverlay(modifier = Modifier.align(Alignment.TopCenter))
+
+        // In-window pure-black Liquid Glass 3-dots popup menu with REAL live backdrop blur
+        BackHandler(enabled = showOverflowMenu) { showOverflowMenu = false }
+        AnimatedVisibility(
+            visible = showOverflowMenu,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val menuTextColor = if (isDarkChatTheme) Color(0xFFF4F6FA) else Color(0xFF0F172A)
+            val menuIconColor = if (isDarkChatTheme) Color(0xFFD8DEE8) else Color(0xFF334155)
+            val menuShape = RoundedCornerShape(22.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (isDarkChatTheme) 0.14f else 0.06f))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { showOverflowMenu = false }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = overflowMenuAnchorTopDp.coerceAtLeast(52.dp), end = 12.dp)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                ) {
+                    AnimatedVisibility(
+                        visible = showOverflowMenu,
+                        enter = fadeIn(tween(120)) + scaleIn(
+                            initialScale = 0.88f,
+                            transformOrigin = TransformOrigin(1f, 0f),
+                            animationSpec = tween(150)
+                        ),
+                        exit = fadeOut(tween(90)) + scaleOut(
+                            targetScale = 0.92f,
+                            transformOrigin = TransformOrigin(1f, 0f),
+                            animationSpec = tween(110)
+                        )
+                    ) {
+                        LiquidGlassSurface(
+                            glassState = chatGlassState,
+                            shape = menuShape,
+                            blurRadius = 26.dp,
+                            tintBrush = if (isDarkChatTheme) {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xC2090B0E),
+                                        Color(0xB4030406),
+                                        Color(0xC4050608)
+                                    )
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xCCFFFFFF),
+                                        Color(0xB8F8FAFC)
+                                    )
+                                )
+                            },
+                            fallbackTintColor = if (isDarkChatTheme) Color(0xEB040507) else Color(0xF0FFFFFF),
+                            borderWidth = 1.dp,
+                            borderColor = if (isDarkChatTheme) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.10f),
+                            topHighlightColor = Color.White.copy(alpha = if (isDarkChatTheme) 0.34f else 0.78f),
+                            leftHighlightColor = Color.White.copy(alpha = if (isDarkChatTheme) 0.18f else 0.48f),
+                            highlightInset = 18.dp,
+                            modifier = Modifier
+                                .width(226.dp)
+                                .shadow(
+                                    elevation = 22.dp,
+                                    shape = menuShape,
+                                    ambientColor = Color.Black.copy(alpha = 0.50f),
+                                    spotColor = Color.Black.copy(alpha = 0.60f)
+                                )
+                                .testTag("chat_overflow_glass_menu")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                ChatGlassMenuItem(
+                                    label = if (conversation.kind == "group") "Group info" else "View contact",
+                                    icon = if (conversation.kind == "group") Icons.Filled.Group else Icons.Filled.Person,
+                                    textColor = menuTextColor,
+                                    iconColor = menuIconColor,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        keyboardController?.hide()
+                                        if (conversation.kind == "group") {
+                                            showGroupInfoSheet = true
+                                        } else {
+                                            showProfilePopup = true
+                                        }
+                                    }
+                                )
+                                ChatGlassMenuItem(
+                                    label = "Search",
+                                    icon = Icons.Filled.Search,
+                                    textColor = menuTextColor,
+                                    iconColor = menuIconColor,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showSearchBar = !showSearchBar
+                                        if (!showSearchBar) searchQuery = ""
+                                    }
+                                )
+                                ChatGlassMenuItem(
+                                    label = if (isChatMuted) "Unmute notifications" else "Mute notifications",
+                                    icon = if (isChatMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                                    textColor = menuTextColor,
+                                    iconColor = menuIconColor,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.toggleMute(conversation.id, isChatMuted)
+                                    }
+                                )
+                                ChatGlassMenuItem(
+                                    label = "Export chat",
+                                    icon = Icons.Filled.PictureAsPdf,
+                                    textColor = menuTextColor,
+                                    iconColor = menuIconColor,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showExportPdfDialog = true
+                                    }
+                                )
+                                ChatGlassMenuItem(
+                                    label = "Chat theme",
+                                    icon = Icons.Filled.Palette,
+                                    textColor = menuTextColor,
+                                    iconColor = menuIconColor,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showChatThemeDialog = true
+                                    }
+                                )
+                                HorizontalDivider(
+                                    color = if (isDarkChatTheme) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                                ChatGlassMenuItem(
+                                    label = "Clear chat",
+                                    icon = Icons.Filled.DeleteSweep,
+                                    textColor = MaterialTheme.colorScheme.error,
+                                    iconColor = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("chat_menu_clear_chat"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showClearChatConfirmDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Full-Screen Contact Profile Page on direct / self chat header tap
         if (showProfilePopup && conversation.kind == "direct") {
@@ -4431,3 +4487,38 @@ private fun ChatDisappearingNoticePill(
     }
 }
 
+@Composable
+private fun ChatGlassMenuItem(
+    label: String,
+    icon: ImageVector,
+    textColor: Color,
+    iconColor: Color,
+    fontWeight: FontWeight = FontWeight.Normal,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconColor,
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 15.sp,
+            fontWeight = fontWeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

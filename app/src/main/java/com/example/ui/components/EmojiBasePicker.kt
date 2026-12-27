@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -95,7 +96,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -559,6 +562,38 @@ private class SkinTonePopupPositionProvider(
 
 private val EMOJI_CELL_SHAPE = RoundedCornerShape(10.dp)
 private val PREVIEW_BADGE_SHAPE = RoundedCornerShape(10.dp)
+private val EMOJI_GLYPH_STYLE = TextStyle(
+    fontSize = 25.sp,
+    textAlign = TextAlign.Center,
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
+private val EMOJI_POPUP_GLYPH_STYLE = TextStyle(
+    fontSize = 26.sp,
+    textAlign = TextAlign.Center,
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
+
+@Composable
+private fun UnicodeEmojiCell(
+    emoji: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .aspectRatio(1f)
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        BasicText(
+            text = emoji,
+            style = EMOJI_GLYPH_STYLE,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip
+        )
+    }
+}
 
 @Composable
 private fun SpecialEmojiCell(
@@ -573,10 +608,7 @@ private fun SpecialEmojiCell(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .aspectRatio(1f)
-            .clip(EMOJI_CELL_SHAPE)
-            .clickable(role = Role.Button, onClickLabel = def.label) {
-                onClick()
-            }
+            .clickable(role = Role.Button, onClickLabel = def.label, onClick = onClick)
             .testTag("special_emoji_${def.id}")
     ) {
         SpecialAnimatedEmoji(
@@ -619,7 +651,19 @@ fun EmojiBasePicker(
     val gridState = rememberLazyGridState()
     val searchFocusRequester = remember { FocusRequester() }
     val clockState = rememberSpecialEmojiClockState()
-    val clockProvider = remember(clockState) { { clockState.value } }
+    val lastIdleClock = remember { FloatArray(1) }
+    // Freeze special emoji Canvas redraws while actively scrolling so 100% of frame budget drives silky scrolling
+    val clockProvider = remember(clockState, gridState) {
+        {
+            if (gridState.isScrollInProgress) {
+                lastIdleClock[0]
+            } else {
+                val now = clockState.value
+                lastIdleClock[0] = now
+                now
+            }
+        }
+    }
     val sharedStrokePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -1003,13 +1047,15 @@ fun EmojiBasePicker(
             if (!isSearching && safeRecents.isNotEmpty()) {
                 item(
                     key = "header_recent",
-                    span = { GridItemSpan(maxLineSpan) }
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "header"
                 ) {
                     SectionHeaderLabel("Recently used")
                 }
                 items(
                     items = safeRecents,
-                    key = { "recent_$it" }
+                    key = { "recent_$it" },
+                    contentType = { if (SpecialEmojiCatalog.findByToken(it) != null) "special" else "unicode" }
                 ) { itemValue ->
                     val specialDef = SpecialEmojiCatalog.findByToken(itemValue)
                     if (specialDef != null) {
@@ -1024,25 +1070,13 @@ fun EmojiBasePicker(
                             }
                         )
                     } else {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(role = Role.Button) {
-                                    activeSkinPopupKey = null
-                                    emitEmoji(itemValue)
-                                }
-                        ) {
-                            Text(
-                                text = itemValue,
-                                fontSize = 25.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        UnicodeEmojiCell(
+                            emoji = itemValue,
+                            onClick = {
+                                activeSkinPopupKey = null
+                                emitEmoji(itemValue)
+                            }
+                        )
                     }
                 }
             }
@@ -1103,30 +1137,47 @@ fun EmojiBasePicker(
                     filteredCategories.forEach { cat ->
                         item(
                             key = "header_${cat.id}",
-                            span = { GridItemSpan(maxLineSpan) }
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "header"
                         ) {
                             SectionHeaderLabel(cat.title)
                         }
                         items(
                             items = cat.emojis,
-                            key = { entry -> "${cat.id}_${entry.unicode}" }
+                            key = { entry -> "${cat.id}_${entry.unicode}" },
+                            contentType = { entry ->
+                                if (!entry.skins.isNullOrEmpty() && entry.skins.size > 1) "unicode_skin" else "unicode"
+                            }
                         ) { entry ->
-                            val itemKey = "${cat.id}_${entry.unicode}"
-                            val hasSkins = !entry.skins.isNullOrEmpty() && entry.skins.size > 1
-                            val displayedChar = skinPrefs[entry.unicode] ?: entry.unicode
-                            val popupOpen = activeSkinPopupKey == itemKey && hasSkins
+                            val skins = entry.skins
+                            val hasSkins = skins != null && skins.size > 1
+                            if (!hasSkins) {
+                                UnicodeEmojiCell(
+                                    emoji = entry.unicode,
+                                    onClick = {
+                                        activeSkinPopupKey = null
+                                        emitEmoji(entry.unicode)
+                                    }
+                                )
+                            } else {
+                                val itemKey = "${cat.id}_${entry.unicode}"
+                                val displayedChar = skinPrefs[entry.unicode] ?: entry.unicode
+                                val popupOpen = activeSkinPopupKey == itemKey
 
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(EMOJI_CELL_SHAPE)
-                                    .background(
-                                        if (popupOpen) MaterialTheme.colorScheme.surfaceVariant
-                                        else Color.Transparent
-                                    )
-                                    .drawBehind {
-                                        if (hasSkins) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .then(
+                                            if (popupOpen) {
+                                                Modifier
+                                                    .clip(EMOJI_CELL_SHAPE)
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .drawBehind {
                                             val triSize = 4.5.dp.toPx()
                                             val pad = 3.dp.toPx()
                                             sharedSkinTriPath.reset()
@@ -1136,88 +1187,77 @@ fun EmojiBasePicker(
                                             sharedSkinTriPath.close()
                                             drawPath(path = sharedSkinTriPath, color = triangleColor)
                                         }
-                                    }
-                                    .combinedClickable(
-                                        role = Role.Button,
-                                        onClick = {
-                                            if (hasSkins) {
+                                        .combinedClickable(
+                                            role = Role.Button,
+                                            onClick = {
                                                 activeSkinPopupKey = if (popupOpen) null else itemKey
-                                            } else {
-                                                activeSkinPopupKey = null
-                                                emitEmoji(displayedChar)
-                                            }
-                                        },
-                                        onLongClick = if (hasSkins) {
-                                            { activeSkinPopupKey = itemKey }
-                                        } else {
-                                            null
-                                        }
+                                            },
+                                            onLongClick = { activeSkinPopupKey = itemKey }
+                                        )
+                                ) {
+                                    BasicText(
+                                        text = displayedChar,
+                                        style = EMOJI_GLYPH_STYLE,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip
                                     )
-                            ) {
-                                Text(
-                                    text = displayedChar,
-                                    fontSize = 25.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Clip,
-                                    textAlign = TextAlign.Center
-                                )
 
-                                if (popupOpen && entry.skins != null) {
-                                    Popup(
-                                        popupPositionProvider = popupPositionProvider,
-                                        onDismissRequest = { activeSkinPopupKey = null },
-                                        properties = PopupProperties(focusable = true)
-                                    ) {
-                                        val cols = entry.skins.size.coerceAtMost(6)
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            shadowElevation = 10.dp,
-                                            modifier = Modifier
-                                                .widthIn(max = (cols * 44 + 12).dp)
-                                                .testTag("emoji_skin_tone_popup")
+                                    if (popupOpen) {
+                                        Popup(
+                                            popupPositionProvider = popupPositionProvider,
+                                            onDismissRequest = { activeSkinPopupKey = null },
+                                            properties = PopupProperties(focusable = true)
                                         ) {
-                                            val rows = entry.skins.chunked(cols)
-                                            Column(
-                                                modifier = Modifier.padding(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            val cols = skins.size.coerceAtMost(6)
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shadowElevation = 10.dp,
+                                                modifier = Modifier
+                                                    .widthIn(max = (cols * 44 + 12).dp)
+                                                    .testTag("emoji_skin_tone_popup")
                                             ) {
-                                                rows.forEach { rowItems ->
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        rowItems.forEach { variant ->
-                                                            val isActive = variant == displayedChar
-                                                            Box(
-                                                                contentAlignment = Alignment.Center,
-                                                                modifier = Modifier
-                                                                    .size(42.dp)
-                                                                    .clip(RoundedCornerShape(10.dp))
-                                                                    .background(
-                                                                        if (isActive) {
-                                                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                                                        } else {
-                                                                            Color.Transparent
-                                                                        }
-                                                                    )
-                                                                    .clickable {
-                                                                        skinPrefs[entry.unicode] = variant
-                                                                        EmojiBaseRepository.saveSkinPref(
-                                                                            context,
-                                                                            entry.unicode,
-                                                                            variant
+                                                val rows = skins.chunked(cols)
+                                                Column(
+                                                    modifier = Modifier.padding(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    rows.forEach { rowItems ->
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            rowItems.forEach { variant ->
+                                                                val isActive = variant == displayedChar
+                                                                Box(
+                                                                    contentAlignment = Alignment.Center,
+                                                                    modifier = Modifier
+                                                                        .size(42.dp)
+                                                                        .clip(RoundedCornerShape(10.dp))
+                                                                        .background(
+                                                                            if (isActive) {
+                                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                                            } else {
+                                                                                Color.Transparent
+                                                                            }
                                                                         )
-                                                                        activeSkinPopupKey = null
-                                                                        emitEmoji(variant)
-                                                                    }
-                                                            ) {
-                                                                Text(
-                                                                    text = variant,
-                                                                    fontSize = 26.sp,
-                                                                    maxLines = 1,
-                                                                    softWrap = false,
-                                                                    overflow = TextOverflow.Clip,
-                                                                    textAlign = TextAlign.Center
-                                                                )
+                                                                        .clickable {
+                                                                            skinPrefs[entry.unicode] = variant
+                                                                            EmojiBaseRepository.saveSkinPref(
+                                                                                context,
+                                                                                entry.unicode,
+                                                                                variant
+                                                                            )
+                                                                            activeSkinPopupKey = null
+                                                                            emitEmoji(variant)
+                                                                        }
+                                                                ) {
+                                                                    BasicText(
+                                                                        text = variant,
+                                                                        style = EMOJI_POPUP_GLYPH_STYLE,
+                                                                        maxLines = 1,
+                                                                        softWrap = false,
+                                                                        overflow = TextOverflow.Clip
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1236,13 +1276,15 @@ fun EmojiBasePicker(
             if (filteredFlash.isNotEmpty()) {
                 item(
                     key = "header_flash",
-                    span = { GridItemSpan(maxLineSpan) }
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "header"
                 ) {
                     SectionHeaderLabel("Flash Letters (A–Z)")
                 }
                 items(
                     items = filteredFlash,
-                    key = { "fl_${it.id}" }
+                    key = { "fl_${it.id}" },
+                    contentType = { "special" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,
@@ -1260,13 +1302,15 @@ fun EmojiBasePicker(
             if (filteredNeon.isNotEmpty()) {
                 item(
                     key = "header_neon",
-                    span = { GridItemSpan(maxLineSpan) }
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "header"
                 ) {
                     SectionHeaderLabel("Glowing Neon Letters (A–Z)")
                 }
                 items(
                     items = filteredNeon,
-                    key = { "ne_${it.id}" }
+                    key = { "ne_${it.id}" },
+                    contentType = { "special" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,
@@ -1284,13 +1328,15 @@ fun EmojiBasePicker(
             if (filteredBirthday.isNotEmpty()) {
                 item(
                     key = "header_birthday",
-                    span = { GridItemSpan(maxLineSpan) }
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "header"
                 ) {
                     SectionHeaderLabel("Birthday Collection")
                 }
                 items(
                     items = filteredBirthday,
-                    key = { "bd_${it.id}" }
+                    key = { "bd_${it.id}" },
+                    contentType = { "special" }
                 ) { def ->
                     SpecialEmojiCell(
                         def = def,

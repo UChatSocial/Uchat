@@ -127,6 +127,10 @@ import com.example.ui.components.FullScreenImagePayload
 import com.example.ui.components.FullScreenImageViewer
 import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassState
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.liquidGlassSource
+import com.example.ui.components.rememberLiquidGlassState
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.formatDurationSec
@@ -314,8 +318,13 @@ fun ChatContactInfoScreen(
         }
     }
 
+    val contactGlassState = rememberLiquidGlassState()
     val rootBackdropContent: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
-        androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSource(contactGlassState)
+        ) {
             val viewportHeight = maxHeight
             val isSparseContent = (selectedTab == ContactInfoTab.MEDIA && totalMediaCount <= 3) ||
                 (selectedTab == ContactInfoTab.LINKS && sharedLinks.size <= 3)
@@ -948,6 +957,7 @@ fun ChatContactInfoScreen(
                         )
                     ) {
                         LiquidGlassOptionMenuCard(
+                            glassState = contactGlassState,
                             disappearingSeconds = disappearingSeconds,
                             isSelfOrService = isSelfChat || isServiceChat,
                             isBlocked = isBlocked,
@@ -1307,6 +1317,7 @@ fun ChatContactInfoScreen(
  */
 @Composable
 private fun LiquidGlassOptionMenuCard(
+    glassState: LiquidGlassState?,
     disappearingSeconds: Long,
     isSelfOrService: Boolean,
     isBlocked: Boolean,
@@ -1323,75 +1334,45 @@ private fun LiquidGlassOptionMenuCard(
     val iconColor = if (isDark) Color(0xFFDCE3EC) else Color(0xFF334155)
     val dangerColor = if (isDark) Color(0xFFE5534B) else Color(0xFFDC2626)
     val reportColor = if (isDark) Color(0xFFF5A623) else Color(0xFFD97706)
-    val glassSurface = if (isDark) {
-        Color(0xE6050608)
-    } else {
-        Color(0xF5FFFFFF)
-    }
-    val glassSheen = if (isDark) {
+    val glassTintBrush = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.03f),
-                Color.White.copy(alpha = 0.06f)
+                Color(0xC2090B0E),
+                Color(0xB0030406),
+                Color(0xC2050608)
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.50f),
-                Color.Transparent,
-                Color(0xFFE2E8F0).copy(alpha = 0.25f)
+                Color(0xD8FFFFFF),
+                Color(0xC4F8FAFC)
             )
         )
     }
     val borderColor = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.10f)
-    val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.06f)
+    val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
 
-    Box(
+    LiquidGlassSurface(
+        glassState = glassState,
+        shape = shape,
+        blurRadius = 26.dp,
+        tintBrush = glassTintBrush,
+        fallbackTintColor = if (isDark) Color(0xEB050608) else Color(0xF5FFFFFF),
+        borderWidth = 1.dp,
+        borderColor = borderColor,
+        topHighlightColor = Color.White.copy(alpha = if (isDark) 0.34f else 0.75f),
+        leftHighlightColor = Color.White.copy(alpha = if (isDark) 0.24f else 0.65f),
+        highlightInset = 14.dp,
         modifier = Modifier
             .width(248.dp)
             .wrapContentHeight()
             .shadow(
-                elevation = 18.dp,
+                elevation = 20.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.40f),
-                spotColor = Color.Black.copy(alpha = 0.48f)
+                ambientColor = Color.Black.copy(alpha = 0.45f),
+                spotColor = Color.Black.copy(alpha = 0.55f)
             )
-            .clip(shape)
-            .background(glassSurface)
-            .background(glassSheen)
-            .border(1.dp, borderColor, shape)
-            .drawWithContent {
-                drawContent()
-                val radiusPx = 20.dp.toPx()
-                // Subtle top specular hairline
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = if (isDark) 0.34f else 0.75f),
-                            Color.Transparent
-                        )
-                    ),
-                    start = Offset(radiusPx * 0.4f, 0.75.dp.toPx()),
-                    end = Offset(size.width - radiusPx * 0.4f, 0.75.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
-                // Subtle left specular hairline
-                drawLine(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isDark) 0.24f else 0.65f),
-                            Color.Transparent,
-                            Color.White.copy(alpha = if (isDark) 0.08f else 0.25f)
-                        )
-                    ),
-                    start = Offset(0.75.dp.toPx(), radiusPx * 0.5f),
-                    end = Offset(0.75.dp.toPx(), size.height - radiusPx * 0.5f),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
             .testTag("contact_liquid_glass_menu")
     ) {
         Column(

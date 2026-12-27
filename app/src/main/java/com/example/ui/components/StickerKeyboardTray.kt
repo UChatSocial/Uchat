@@ -236,6 +236,7 @@ fun StickerKeyboardTray(
         label = "tray_tab_indicator_offset"
     )
 
+    val trayGlassState = rememberLiquidGlassState()
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -246,13 +247,14 @@ fun StickerKeyboardTray(
             .nestedScroll(nestedScrollConnection)
             .testTag("sticker_keyboard_tray")
     ) {
-        // Swipeable pages with emojis/GIFs/stickers scrolling cleanly behind the floating glass pill
+        // Swipeable pages recorded into trayGlassState so items blur live under the floating glass pill
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 0,
             key = { pageIdx -> TRAY_PAGES.getOrNull(pageIdx)?.id ?: pageIdx },
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(trayGlassState)
                 .testTag("sticker_tray_pager")
         ) { pageIdx ->
             Box(
@@ -328,7 +330,16 @@ fun StickerKeyboardTray(
                 }
                 .padding(start = 14.dp, end = 10.dp, bottom = safeNavBottom + 8.dp)
         ) {
-            Box(
+            LiquidGlassSurface(
+                glassState = trayGlassState,
+                shape = TRAY_PILL_SHAPE,
+                blurRadius = 20.dp,
+                tintBrush = glassPillBrush,
+                fallbackTintColor = if (isDark) Color(0xDC1C2028) else Color(0xECF1F5F9),
+                borderWidth = 1.dp,
+                borderBrush = glassPillBorderBrush,
+                topHighlightColor = Color.White.copy(alpha = if (isDark) 0.36f else 0.85f),
+                highlightInset = 18.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .shadow(
@@ -338,26 +349,6 @@ fun StickerKeyboardTray(
                         ambientColor = Color.Black.copy(alpha = if (isDark) 0.65f else 0.22f),
                         spotColor = Color.Black.copy(alpha = if (isDark) 0.72f else 0.22f)
                     )
-                    .clip(TRAY_PILL_SHAPE)
-                    .background(glassPillBrush)
-                    .border(width = 1.dp, brush = glassPillBorderBrush, shape = TRAY_PILL_SHAPE)
-                    .drawWithContent {
-                        drawContent()
-                        // Subtle top liquid specular rim highlight
-                        val rimInset = 18.dp.toPx()
-                        drawLine(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = if (isDark) 0.36f else 0.85f),
-                                    Color.Transparent
-                                )
-                            ),
-                            start = Offset(rimInset, 0.8.dp.toPx()),
-                            end = Offset(size.width - rimInset, 0.8.dp.toPx()),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                    }
             ) {
                 Box(
                     modifier = Modifier.padding(4.dp)
@@ -440,21 +431,28 @@ fun StickerKeyboardTray(
                         ) { onBackspaceEmoji() }
                         .testTag("emoji_floating_backspace_btn")
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    LiquidGlassSurface(
+                        glassState = trayGlassState,
+                        shape = CircleShape,
+                        blurRadius = 20.dp,
+                        tintBrush = glassPillBrush,
+                        fallbackTintColor = if (isDark) Color(0xDC1C2028) else Color(0xECF1F5F9),
+                        borderWidth = 1.dp,
+                        borderBrush = glassPillBorderBrush,
+                        topHighlightColor = Color.White.copy(alpha = if (isDark) 0.32f else 0.80f),
+                        highlightInset = 10.dp,
                         modifier = Modifier
                             .size(42.dp)
                             .shadow(elevation = 12.dp, shape = CircleShape, clip = false)
-                            .clip(CircleShape)
-                            .background(glassPillBrush)
-                            .border(1.dp, glassPillBorderBrush, CircleShape)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Backspace,
-                            contentDescription = "Delete",
-                            tint = activeTextColor.copy(alpha = 0.94f),
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                contentDescription = "Delete",
+                                tint = activeTextColor.copy(alpha = 0.94f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
