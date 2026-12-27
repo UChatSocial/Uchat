@@ -85,14 +85,15 @@ fun StatusBarBlurOverlay(
                 .background(Color.Black.copy(alpha = 0.42f))
         )
         // Smooth vertical translucent black feather scrim so scrolled options fade beneath the status bar
+        val isHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.62f),
-                        0.58f to Color.Black.copy(alpha = 0.36f),
-                        0.82f to Color.Black.copy(alpha = 0.14f),
+                        0.0f to Color.Black.copy(alpha = if (isHardwareBlur) 0.62f else 0.74f),
+                        0.58f to Color.Black.copy(alpha = if (isHardwareBlur) 0.36f else 0.48f),
+                        0.82f to Color.Black.copy(alpha = if (isHardwareBlur) 0.14f else 0.22f),
                         1.0f to Color.Transparent
                     )
                 )

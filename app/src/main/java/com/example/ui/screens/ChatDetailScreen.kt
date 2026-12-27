@@ -182,6 +182,7 @@ import com.example.media.VoicePlaybackState
 import com.example.media.VoiceRecorderController
 import com.example.ui.components.AdaptiveBubbleImage
 import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.blockBackgroundTouches
 import com.example.ui.components.liquidGlassSource
 import com.example.ui.components.rememberLiquidGlassState
 import com.example.ui.components.AnimatedEmojiGlyph
@@ -711,6 +712,7 @@ fun ChatDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
+            .blockBackgroundTouches()
     ) {
         // Real-time liquid glass backdrop source: wallpaper + top bar + live scrolling messages
         Box(
@@ -1081,7 +1083,7 @@ fun ChatDetailScreen(
                                         customOutgoingBubble = perChatTheme?.outgoingBubbleArgb?.let { Color(it.toInt()) },
                                         customOutgoingBubbleEnd = perChatTheme?.outgoingBubbleEndArgb?.let { Color(it.toInt()) },
                                         customIncomingBubble = perChatTheme?.incomingBubbleArgb?.let { Color(it.toInt()) },
-                                        customIncomingBubbleEnd = perChatTheme?.incomingBubbleEndArgb?.let { Color(it.toInt()) },
+                                        customIncomingBubbleEnd = null,
                                         customOutgoingText = perChatTheme?.outgoingTextArgb?.let { Color(it.toInt()) },
                                         customIncomingText = perChatTheme?.incomingTextArgb?.let { Color(it.toInt()) },
                                         onPlayVoice = {
@@ -1472,16 +1474,16 @@ fun ChatDetailScreen(
                         val pillTintBrush = if (isDark) {
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0x942A2A2E),
-                                    Color(0x821A1A1E),
-                                    Color(0x8E121215)
+                                    Color(0x7A2A2A2E),
+                                    Color(0x681A1A1E),
+                                    Color(0x76121215)
                                 )
                             )
                         } else {
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0xB8FFFFFF),
-                                    Color(0xA6F1F5F9)
+                                    Color(0x9EFFFFFF),
+                                    Color(0x8AF1F5F9)
                                 )
                             )
                         }
@@ -1817,6 +1819,7 @@ fun ChatDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = if (isDarkChatTheme) 0.14f else 0.06f))
+                    .blockBackgroundTouches()
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
@@ -1851,20 +1854,20 @@ fun ChatDetailScreen(
                             tintBrush = if (isDarkChatTheme) {
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xC2090B0E),
-                                        Color(0xB4030406),
-                                        Color(0xC4050608)
+                                        Color(0x88090B0E),
+                                        Color(0x72030406),
+                                        Color(0x8A050608)
                                     )
                                 )
                             } else {
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xCCFFFFFF),
-                                        Color(0xB8F8FAFC)
+                                        Color(0xB0FFFFFF),
+                                        Color(0x9CF8FAFC)
                                     )
                                 )
                             },
-                            fallbackTintColor = if (isDarkChatTheme) Color(0xEB040507) else Color(0xF0FFFFFF),
+                            fallbackTintColor = if (isDarkChatTheme) Color(0xCC040507) else Color(0xE0FFFFFF),
                             borderWidth = 1.dp,
                             borderColor = if (isDarkChatTheme) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.10f),
                             topHighlightColor = Color.White.copy(alpha = if (isDarkChatTheme) 0.34f else 0.78f),
@@ -1995,6 +1998,30 @@ fun ChatDetailScreen(
                 voicePlayer = voicePlayer,
                 viewModel = viewModel,
                 onDismiss = { showProfilePopup = false }
+            )
+        }
+
+        // Per-Chat Theme & Live Wallpaper Customizer (in-window full-screen edge-to-edge overlay so no OEM clips it above nav bar)
+        if (showChatThemeDialog) {
+            ChatThemeCustomizationDialog(
+                conversationId = conversation.id,
+                chatTitle = liveChatTitle,
+                defaultWallpaperStyle = settings.wallpaperStyle,
+                initialTheme = perChatTheme,
+                onApply = { updated ->
+                    val normalized = updated.copy(incomingBubbleEndArgb = null)
+                    LocalChatPreferences.saveChatTheme(context, conversation.id, normalized)
+                    perChatTheme = normalized
+                    showChatThemeDialog = false
+                    viewModel.showStatus("Chat theme updated for this chat.")
+                },
+                onReset = {
+                    LocalChatPreferences.resetChatTheme(context, conversation.id)
+                    perChatTheme = null
+                    showChatThemeDialog = false
+                    viewModel.showStatus("Chat theme reset to default.")
+                },
+                onDismiss = { showChatThemeDialog = false }
             )
         }
 
@@ -2635,29 +2662,6 @@ fun ChatDetailScreen(
             dismissButton = {
                 TextButton(onClick = { editingMessage = null }) { Text("Cancel") }
             }
-        )
-    }
-
-    // Per-Chat Theme & Live Wallpaper Customizer (local-only)
-    if (showChatThemeDialog) {
-        ChatThemeCustomizationDialog(
-            conversationId = conversation.id,
-            chatTitle = liveChatTitle,
-            defaultWallpaperStyle = settings.wallpaperStyle,
-            initialTheme = perChatTheme,
-            onApply = { updated ->
-                LocalChatPreferences.saveChatTheme(context, conversation.id, updated)
-                perChatTheme = updated
-                showChatThemeDialog = false
-                viewModel.showStatus("Chat theme updated for this chat.")
-            },
-            onReset = {
-                LocalChatPreferences.resetChatTheme(context, conversation.id)
-                perChatTheme = null
-                showChatThemeDialog = false
-                viewModel.showStatus("Chat theme reset to default.")
-            },
-            onDismiss = { showChatThemeDialog = false }
         )
     }
 

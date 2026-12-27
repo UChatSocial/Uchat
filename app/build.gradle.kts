@@ -30,7 +30,7 @@ android {
     ).trim().equals("true", ignoreCase = true)
 
     applicationId = "com.aistudio.uchat.vkmqrx"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 36
     versionCode = appBuildNumber
     versionName = "1.$appBuildNumber"

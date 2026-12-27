@@ -4,12 +4,17 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1032,9 +1037,35 @@ fun EmojiBasePicker(
             }
         }
 
+        val flingDecay = rememberSplineBasedDecay<Float>()
+        val boostedFlingBehavior = remember(flingDecay) {
+            object : FlingBehavior {
+                override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                    if (kotlin.math.abs(initialVelocity) <= 40f) return initialVelocity
+                    val boostedVelocity = (initialVelocity * 1.65f).coerceIn(-18000f, 18000f)
+                    var lastValue = 0f
+                    var velocityLeft = boostedVelocity
+                    AnimationState(
+                        initialValue = 0f,
+                        initialVelocity = boostedVelocity
+                    ).animateDecay(flingDecay) {
+                        val delta = value - lastValue
+                        val consumed = scrollBy(delta)
+                        lastValue = value
+                        velocityLeft = velocity
+                        if (kotlin.math.abs(delta - consumed) > 0.5f) {
+                            cancelAnimation()
+                        }
+                    }
+                    return velocityLeft
+                }
+            }
+        }
+
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(8),
+            flingBehavior = boostedFlingBehavior,
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = contentBottomPadding),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),

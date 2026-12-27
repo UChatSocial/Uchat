@@ -143,6 +143,7 @@ import com.example.media.AttachmentPolicy
 import com.example.media.CloudflareRealtimeClient
 import com.example.media.IncomingShareHelper
 import com.example.media.IncomingSharePayload
+import com.example.ui.components.blockBackgroundTouches
 import com.example.media.NotificationHelper
 import com.example.media.StorageAccessManager
 import com.example.service.UChatAppVisibility
@@ -1635,78 +1636,86 @@ private fun AuthenticatedUChatApp(
 
                         // Piracy-Proof Admin Passcode Screen (FLAG_SECURE + Numeric Pad Only)
                         if (adminOverlayStage == 1) {
-                            AdminPasscodeScreen(
-                                onVerifyPasscode = { pin, callback ->
-                                    viewModel.verifyAdminPasscode(pin, callback)
-                                },
-                                onUnlocked = {
-                                    adminOverlayStage = 2
-                                },
-                                onCancel = {
-                                    adminOverlayStage = 0
-                                }
-                            )
+                            Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
+                                AdminPasscodeScreen(
+                                    onVerifyPasscode = { pin, callback ->
+                                        viewModel.verifyAdminPasscode(pin, callback)
+                                    },
+                                    onUnlocked = {
+                                        adminOverlayStage = 2
+                                    },
+                                    onCancel = {
+                                        adminOverlayStage = 0
+                                    }
+                                )
+                            }
                         }
 
                         // 3-Tab UChat Admin Panel (Dashboard, Service Channels, All Members)
                         if (adminOverlayStage == 2) {
-                            AdminPanelScreen(
-                                viewModel = viewModel,
-                                snackbarHostState = snackbarHostState,
-                                onOpenChannelInApp = { channelId ->
-                                    adminOverlayStage = 0
-                                    viewModel.selectTab(MainTab.CHANNELS)
-                                    viewModel.openChannel(channelId)
-                                },
-                                onExitAdmin = {
-                                    adminOverlayStage = 0
-                                }
-                            )
+                            Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
+                                AdminPanelScreen(
+                                    viewModel = viewModel,
+                                    snackbarHostState = snackbarHostState,
+                                    onOpenChannelInApp = { channelId ->
+                                        adminOverlayStage = 0
+                                        viewModel.selectTab(MainTab.CHANNELS)
+                                        viewModel.openChannel(channelId)
+                                    },
+                                    onExitAdmin = {
+                                        adminOverlayStage = 0
+                                    }
+                                )
+                            }
                         }
 
                         // Full-Screen Telegram-Style Profile QR Code Studio + In-App QR Scanner
                         if (showProfileQrOverlay) {
                             val qrProfile = pState.data
-                            ProfileQrCodeScreen(
-                                username = qrProfile.username.ifBlank { suggestedUsername },
-                                displayName = qrProfile.displayName.ifBlank { suggestedDisplayName },
-                                onClose = { showProfileQrOverlay = false },
-                                onScannedUsername = { scannedHandle ->
-                                    showProfileQrOverlay = false
-                                    viewModel.openDirectChatByUsername(scannedHandle)
-                                },
-                                onShowMessage = { msg -> viewModel.showStatus(msg) }
-                            )
+                            Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
+                                ProfileQrCodeScreen(
+                                    username = qrProfile.username.ifBlank { suggestedUsername },
+                                    displayName = qrProfile.displayName.ifBlank { suggestedDisplayName },
+                                    onClose = { showProfileQrOverlay = false },
+                                    onScannedUsername = { scannedHandle ->
+                                        showProfileQrOverlay = false
+                                        viewModel.openDirectChatByUsername(scannedHandle)
+                                    },
+                                    onShowMessage = { msg -> viewModel.showStatus(msg) }
+                                )
+                            }
                         }
 
                         // Direct Share Sheet Receiver Overlay (Send PDFs, images, text, MP3/FLAC/WAV, ZIP, PPT, DOC to anyone)
                         val activeShare = pendingSharePayload
                         if (activeShare != null && activeShare.hasSendableContent) {
                             val allProfiles = (discoverableProfilesState as? UiState.Success)?.data ?: emptyList()
-                            ShareTargetPickerScreen(
-                                payload = activeShare,
-                                myUid = currentUserId,
-                                conversations = conversations,
-                                allProfiles = allProfiles,
-                                sending = sendingIncomingShare,
-                                onDismiss = {
-                                    if (!sendingIncomingShare) onConsumePendingShare()
-                                },
-                                onSendToTargets = { targetConvs, targetUsers, caption ->
-                                    sendingIncomingShare = true
-                                    viewModel.sendIncomingShare(
-                                        context = context,
-                                        payload = activeShare,
-                                        selectedConversations = targetConvs,
-                                        selectedUsers = targetUsers,
-                                        captionOrText = caption,
-                                        onComplete = {
-                                            sendingIncomingShare = false
-                                            onConsumePendingShare()
-                                        }
-                                    )
-                                }
-                            )
+                            Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
+                                ShareTargetPickerScreen(
+                                    payload = activeShare,
+                                    myUid = currentUserId,
+                                    conversations = conversations,
+                                    allProfiles = allProfiles,
+                                    sending = sendingIncomingShare,
+                                    onDismiss = {
+                                        if (!sendingIncomingShare) onConsumePendingShare()
+                                    },
+                                    onSendToTargets = { targetConvs, targetUsers, caption ->
+                                        sendingIncomingShare = true
+                                        viewModel.sendIncomingShare(
+                                            context = context,
+                                            payload = activeShare,
+                                            selectedConversations = targetConvs,
+                                            selectedUsers = targetUsers,
+                                            captionOrText = caption,
+                                            onComplete = {
+                                                sendingIncomingShare = false
+                                                onConsumePendingShare()
+                                            }
+                                        )
+                                    }
+                                )
+                            }
                         }
 
                         // Play-compliant Storage Access prompt (Android Storage Access Framework folder grant)

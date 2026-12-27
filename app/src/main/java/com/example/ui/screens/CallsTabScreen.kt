@@ -13,10 +13,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,8 +35,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -105,11 +111,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -117,8 +125,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -1067,16 +1078,55 @@ fun ActiveCallOverlay(
     val localVideoTrack = if (isVideo && !isPeerBusy && cameraOn && hasCameraPermission) rtcState.localVideoTrack else null
     val showRemoteFullScreen = isVideo && !isPeerBusy && isLiveConnected && remoteVideoTrack != null && rtcEngine != null
     val showLocalFullScreenPreview = isVideo && !isPeerBusy && !showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
-    val showLocalPiP = isVideo && !isPeerBusy && showRemoteFullScreen && localVideoTrack != null && rtcEngine != null
+    val showLocalPiP = isVideo && !isPeerBusy && showRemoteFullScreen && rtcEngine != null
     val useBlurredVoiceBackdrop = !isVideo || (!showRemoteFullScreen && !showLocalFullScreenPreview)
 
+    // Auto-hide remote full-screen video chrome after 4.5s of inactivity
+    var pipDragOffset by remember(call.id) { mutableStateOf(Offset.Zero) }
+    var pipTargetCorner by remember(call.id) { mutableStateOf(1) } // 0=TL, 1=TR, 2=BL, 3=BR
+    var pipIsDragging by remember(call.id) { mutableStateOf(false) }
+
+    LaunchedEffect(showRemoteFullScreen, controlsVisible) {
+        if (showRemoteFullScreen && controlsVisible) {
+            delay(4500L)
+            controlsVisible = false
+        }
+    }
+
     // Always 100% opaque full-screen root (zero alpha/scale shrink on answer so Chat UI NEVER flashes)
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0D14))
             .testTag("active_call_overlay")
     ) {
+        val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val density = LocalDensity.current
+        val statusBarTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+        val pipWPx = with(density) { 112.dp.toPx() }
+        val pipHPx = with(density) { 158.dp.toPx() }
+        val pipMarginPx = with(density) { 16.dp.toPx() }
+        val pipTopY = statusBarTopPx + with(density) { 14.dp.toPx() }
+        val pipBottomY = (containerH - pipHPx - with(density) { 196.dp.toPx() }).coerceAtLeast(pipTopY)
+        val pipLeftX = pipMarginPx
+        val pipRightX = (containerW - pipWPx - pipMarginPx).coerceAtLeast(pipLeftX)
+        val snapTarget = remember(pipTargetCorner, pipLeftX, pipRightX, pipTopY, pipBottomY) {
+            when (pipTargetCorner) {
+                0 -> Offset(pipLeftX, pipTopY)
+                2 -> Offset(pipLeftX, pipBottomY)
+                3 -> Offset(pipRightX, pipBottomY)
+                else -> Offset(pipRightX, pipTopY)
+            }
+        }
+        val animatedPipPos by animateOffsetAsState(
+            targetValue = if (pipIsDragging) pipDragOffset else snapTarget,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "video_pip_snap"
+        )
         // 0. Airtight full-screen touch shield below call controls so NO tap/scroll/focus can leak to Chat UI underneath
         Box(
             modifier = Modifier
@@ -1189,29 +1239,116 @@ fun ActiveCallOverlay(
             )
         }
 
-        // 3. Floating Picture-in-Picture local camera preview (tap to switch front/back camera)
-        if (showLocalPiP && rtcEngine != null && localVideoTrack != null) {
+        // 3. Draggable, corner-snapping Picture-in-Picture local preview with camera-off fallback & flip badge
+        if (showLocalPiP && rtcEngine != null) {
+            val activePos = if (pipIsDragging) pipDragOffset else animatedPipPos
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, end = 16.dp)
-                    .width(110.dp)
+                    .offset { IntOffset(activePos.x.roundToInt(), activePos.y.roundToInt()) }
+                    .width(112.dp)
                     .height(158.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF101316))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
-                    .clickable { rtcEngine.switchCamera() }
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF10151C))
+                    .border(
+                        width = 1.5.dp,
+                        color = if (pipIsDragging) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.36f),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .pointerInput(pipLeftX, pipRightX, pipTopY, pipBottomY) {
+                        detectDragGestures(
+                            onDragStart = {
+                                pipIsDragging = true
+                                pipDragOffset = snapTarget
+                            },
+                            onDragEnd = {
+                                pipIsDragging = false
+                                val midX = (pipLeftX + pipRightX) * 0.5f
+                                val midY = (pipTopY + pipBottomY) * 0.5f
+                                pipTargetCorner = when {
+                                    pipDragOffset.x < midX && pipDragOffset.y < midY -> 0
+                                    pipDragOffset.x >= midX && pipDragOffset.y < midY -> 1
+                                    pipDragOffset.x < midX && pipDragOffset.y >= midY -> 2
+                                    else -> 3
+                                }
+                            },
+                            onDragCancel = { pipIsDragging = false },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                pipDragOffset = Offset(
+                                    x = (pipDragOffset.x + dragAmount.x).coerceIn(pipLeftX, pipRightX),
+                                    y = (pipDragOffset.y + dragAmount.y).coerceIn(pipTopY, pipBottomY)
+                                )
+                            }
+                        )
+                    }
+                    .clickable(enabled = cameraOn && hasCameraPermission) { rtcEngine.switchCamera() }
                     .testTag("call_local_pip_preview")
             ) {
-                WebRtcVideoRenderer(
-                    videoTrack = localVideoTrack,
-                    eglBaseContext = rtcEngine.eglBase.eglBaseContext,
-                    mirror = rtcState.isFrontCamera,
-                    zOrderMediaOverlay = true,
-                    rendererKey = "local_pip_${call.id}",
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (localVideoTrack != null && cameraOn && hasCameraPermission) {
+                    WebRtcVideoRenderer(
+                        videoTrack = localVideoTrack,
+                        eglBaseContext = rtcEngine.eglBase.eglBaseContext,
+                        mirror = rtcState.isFrontCamera,
+                        zOrderMediaOverlay = true,
+                        rendererKey = "local_pip_${call.id}",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Subtle camera-switch badge in bottom-right corner
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.54f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Cameraswitch,
+                            contentDescription = "Switch camera",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    // Clean camera-off card instead of hiding PiP abruptly
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF1A2230), Color(0xFF0E131B))
+                                )
+                            )
+                            .padding(8.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VideocamOff,
+                                contentDescription = "Camera off",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Camera off",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 
@@ -1299,6 +1436,35 @@ fun ActiveCallOverlay(
                                 routePrefix = routePrefix,
                                 transportSuffix = transportSuffix
                             )
+                            val qualityLabel = when (rtcState.iceState) {
+                                "CONNECTED", "COMPLETED" -> if (rtcState.usingCloudflareRealtime) "HD" else "GOOD"
+                                "DISCONNECTED", "FAILED" -> "RECONNECTING"
+                                else -> ""
+                            }
+                            if (qualityLabel.isNotBlank()) {
+                                val isHealthy = qualityLabel == "HD" || qualityLabel == "GOOD"
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (isHealthy) Color(0x3822C55E) else Color(0x4DF59E0B)
+                                        )
+                                        .border(
+                                            0.5.dp,
+                                            if (isHealthy) Color(0x8822C55E) else Color(0x99FBBF24),
+                                            RoundedCornerShape(50)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = qualityLabel,
+                                        color = if (isHealthy) Color(0xFF86EFAC) else Color(0xFFFDE68A),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }

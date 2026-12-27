@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,12 +47,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,8 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -84,12 +86,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private enum class ChatThemeStep {
     PICK_WALLPAPER,
@@ -104,56 +108,53 @@ private data class BubbleColorOption(
     val isGradient: Boolean get() = startArgb != null && endArgb != null
 }
 
+// Brightened, luminous gradients and vibrant solids for YOUR (sender) bubbles
 private val OUTGOING_BUBBLE_OPTIONS = listOf(
     BubbleColorOption("Default", null),
-    // Exact 4 reference gradients from PDF pp. 13–14
-    BubbleColorOption("Electric Violet", 0xFF7C3AED, 0xFF4F46E5),
-    BubbleColorOption("Orchid Rose", 0xFFA855F7, 0xFFBE185D),
-    BubbleColorOption("Forest Sage", 0xFF2D6A4F, 0xFF52B788),
-    BubbleColorOption("Steel Sky", 0xFF3B5998, 0xFF5A8AB5),
-    // Curated premium gradients
-    BubbleColorOption("Violet-Blue", 0xFF6D28D9, 0xFF2563EB),
-    BubbleColorOption("Green-Blue", 0xFF10B981, 0xFF0284C7),
-    BubbleColorOption("Blue-Pink", 0xFF3B82F6, 0xFFEC4899),
-    BubbleColorOption("Red-Pink", 0xFFEF4444, 0xFFEC4899),
-    BubbleColorOption("Cyan-Teal", 0xFF06B6D4, 0xFF0D9488),
-    BubbleColorOption("Sunset Glow", 0xFFF97316, 0xFFE11D48),
-    BubbleColorOption("Royal Rose", 0xFF6366F1, 0xFFD946EF),
-    BubbleColorOption("Lime Mint", 0xFF65A30D, 0xFF059669),
-    BubbleColorOption("Ocean Dusk", 0xFF0EA5E9, 0xFF4338CA),
-    BubbleColorOption("Berry Plum", 0xFF9333EA, 0xFFDB2777),
-    BubbleColorOption("Warm Amber", 0xFFD97706, 0xFFB45309),
+    // Brightened signature gradients
+    BubbleColorOption("Electric Violet", 0xFF9355FF, 0xFF6366FF),
+    BubbleColorOption("Orchid Rose", 0xFFC06BFF, 0xFFEC2E84),
+    BubbleColorOption("Forest Sage", 0xFF2EA56E, 0xFF65D9A0),
+    BubbleColorOption("Steel Sky", 0xFF4B7AD6, 0xFF68B6EE),
+    // Curated luminous gradients
+    BubbleColorOption("Violet-Blue", 0xFF8B47FF, 0xFF3B82FF),
+    BubbleColorOption("Green-Blue", 0xFF1AD99A, 0xFF0EA5FF),
+    BubbleColorOption("Blue-Pink", 0xFF4D9EFF, 0xFFFF5EB3),
+    BubbleColorOption("Red-Pink", 0xFFFF5252, 0xFFFF5DA8),
+    BubbleColorOption("Cyan-Teal", 0xFF18DCFF, 0xFF14B8A6),
+    BubbleColorOption("Sunset Glow", 0xFFFF8F2B, 0xFFFF3666),
+    BubbleColorOption("Royal Rose", 0xFF7B7EFF, 0xFFF25EFF),
+    BubbleColorOption("Lime Mint", 0xFF84CC16, 0xFF10B981),
+    BubbleColorOption("Ocean Dusk", 0xFF22B8FF, 0xFF6366FF),
+    BubbleColorOption("Berry Plum", 0xFFB44CFF, 0xFFFF3D9A),
+    BubbleColorOption("Warm Amber", 0xFFFFA51F, 0xFFEA580C),
     // Solid swatches
-    BubbleColorOption("Emerald", 0xFF005C4B),
+    BubbleColorOption("Emerald", 0xFF0B8A6E),
     BubbleColorOption("Telegram", 0xFF2EA6FF),
-    BubbleColorOption("Sapphire", 0xFF1E3A8A),
-    BubbleColorOption("Violet", 0xFF5B21B6),
-    BubbleColorOption("Berry", 0xFF9D174D),
-    BubbleColorOption("Coral", 0xFFEA580C),
+    BubbleColorOption("Sapphire", 0xFF2563EB),
+    BubbleColorOption("Violet", 0xFF7C3AED),
+    BubbleColorOption("Berry", 0xFFDB2777),
+    BubbleColorOption("Coral", 0xFFF97316),
     BubbleColorOption("Noir", 0xFF1C1C1E),
     BubbleColorOption("Mint", 0xFFDCF8C6),
     BubbleColorOption("Sky", 0xFFDBEAFE)
 )
 
+// Friend's bubble: strictly monotone solid colors only (NO gradients)
 private val INCOMING_BUBBLE_OPTIONS = listOf(
     BubbleColorOption("Default", null),
-    // Subtle dark gradients for incoming messages
-    BubbleColorOption("Electric Dusk", 0xFF2E1A5E, 0xFF1F2A56),
-    BubbleColorOption("Plum Velvet", 0xFF4A1942, 0xFF2B193D),
-    BubbleColorOption("Deep Forest", 0xFF163A2E, 0xFF1E4337),
-    BubbleColorOption("Steel Night", 0xFF1E2D45, 0xFF243B55),
-    BubbleColorOption("Violet-Blue", 0xFF312E81, 0xFF1E3A8A),
-    BubbleColorOption("Green-Blue", 0xFF064E3B, 0xFF0C4A6E),
-    BubbleColorOption("Blue-Pink", 0xFF1E3A8A, 0xFF831843),
-    BubbleColorOption("Red-Pink", 0xFF7F1D1D, 0xFF831843),
-    BubbleColorOption("Slate-Teal", 0xFF1E293B, 0xFF134E4A),
-    // Solid swatches
     BubbleColorOption("Charcoal", 0xFF1F242B),
-    BubbleColorOption("Deep Slate", 0xFF18222D),
-    BubbleColorOption("Indigo", 0xFF1E1B4B),
-    BubbleColorOption("Forest", 0xFF142620),
-    BubbleColorOption("Plum", 0xFF2B1927),
+    BubbleColorOption("Deep Slate", 0xFF1B2735),
+    BubbleColorOption("Graphite", 0xFF2B2F36),
+    BubbleColorOption("Indigo", 0xFF232056),
+    BubbleColorOption("Forest", 0xFF183329),
+    BubbleColorOption("Ocean", 0xFF16324A),
+    BubbleColorOption("Plum", 0xFF381E35),
+    BubbleColorOption("Crimson", 0xFF3F1D26),
+    BubbleColorOption("Amber Dark", 0xFF3D2A14),
+    BubbleColorOption("Teal", 0xFF143D3B),
     BubbleColorOption("Obsidian", 0xFF111827),
+    BubbleColorOption("Steel", 0xFF334155),
     BubbleColorOption("White", 0xFFFFFFFF),
     BubbleColorOption("Mist", 0xFFF1F5F9),
     BubbleColorOption("Cream", 0xFFFEF3C7),
@@ -162,7 +163,8 @@ private val INCOMING_BUBBLE_OPTIONS = listOf(
 
 private fun autoTextColorForBubble(start: Color, end: Color? = null): Color {
     val avg = if (end != null) lerp(start, end, 0.5f) else start
-    return if (avg.luminance() > 0.46f) Color(0xFF111827) else Color.White
+    // Keep text bright crisp white across luminous saturated gradients; dark only on genuinely light/pastel fills
+    return if (avg.luminance() > 0.62f) Color(0xFF0F172A) else Color.White
 }
 
 private fun bubbleBrush(startArgb: Long?, endArgb: Long?, fallback: Color): Brush {
@@ -211,12 +213,12 @@ fun ChatThemeCustomizationDialog(
 
     var step by remember(conversationId) { mutableStateOf(ChatThemeStep.PICK_WALLPAPER) }
     var draft by remember(conversationId, initialTheme, defaultWallpaperStyle) {
-        mutableStateOf(
-            initialTheme ?: PerChatTheme(
-                wallpaperId = defaultWallpaperStyle,
-                brightness = 1.0f
-            )
+        val base = initialTheme ?: PerChatTheme(
+            wallpaperId = defaultWallpaperStyle,
+            brightness = 1.0f
         )
+        // Always normalize friend's bubble to monotone solid (no gradient)
+        mutableStateOf(base.copy(incomingBubbleEndArgb = null))
     }
     var isSavingImage by remember { mutableStateOf(false) }
 
@@ -245,84 +247,77 @@ fun ChatThemeCustomizationDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
-        BackHandler {
-            if (step == ChatThemeStep.CUSTOMIZE) {
-                step = ChatThemeStep.PICK_WALLPAPER
-            } else {
-                onDismiss()
-            }
+    // Full-screen in-window overlay (NOT a Dialog) so OEM skins like MIUI Android 9 never clip above the nav bar
+    BackHandler {
+        if (step == ChatThemeStep.CUSTOMIZE) {
+            step = ChatThemeStep.PICK_WALLPAPER
+        } else {
+            onDismiss()
         }
+    }
 
-        // Solid opaque pure-black full-screen root prevents any underlying chat/UI bleed on any OEM
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .testTag("chat_theme_dialog")
-        ) {
-            AnimatedContent(
-                targetState = step,
-                transitionSpec = {
-                    if (targetState == ChatThemeStep.CUSTOMIZE) {
-                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 4 } + fadeOut())
-                    } else {
-                        (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { it / 3 } + fadeOut())
-                    }
-                },
-                label = "chat_theme_step_anim",
-                modifier = Modifier.fillMaxSize()
-            ) { currentStep ->
-                when (currentStep) {
-                    ChatThemeStep.PICK_WALLPAPER -> {
-                        WallpaperPickerStep(
-                            chatTitle = chatTitle,
-                            draft = draft,
-                            defaultPresets = defaultPresets,
-                            livePresets = livePresets,
-                            staticPresets = staticPresets,
-                            isSavingImage = isSavingImage,
-                            onSelectPreset = { preset ->
-                                draft = draft.copy(
-                                    wallpaperId = preset.id,
-                                    customWallpaperPath = null
-                                )
-                                step = ChatThemeStep.CUSTOMIZE
-                            },
-                            onUploadFromDevice = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onReset = {
-                                onReset()
-                                onDismiss()
-                            },
-                            onBack = onDismiss
-                        )
-                    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(90f)
+            .background(Color.Black)
+            .blockBackgroundTouches()
+            .testTag("chat_theme_dialog")
+    ) {
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                if (targetState == ChatThemeStep.CUSTOMIZE) {
+                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -it / 4 } + fadeOut())
+                } else {
+                    (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { it / 3 } + fadeOut())
+                }
+            },
+            label = "chat_theme_step_anim",
+            modifier = Modifier.fillMaxSize()
+        ) { currentStep ->
+            when (currentStep) {
+                ChatThemeStep.PICK_WALLPAPER -> {
+                    WallpaperPickerStep(
+                        chatTitle = chatTitle,
+                        draft = draft,
+                        defaultPresets = defaultPresets,
+                        livePresets = livePresets,
+                        staticPresets = staticPresets,
+                        isSavingImage = isSavingImage,
+                        onSelectPreset = { preset ->
+                            draft = draft.copy(
+                                wallpaperId = preset.id,
+                                customWallpaperPath = null
+                            )
+                            step = ChatThemeStep.CUSTOMIZE
+                        },
+                        onUploadFromDevice = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onReset = {
+                            onReset()
+                            onDismiss()
+                        },
+                        onBack = onDismiss
+                    )
+                }
 
-                    ChatThemeStep.CUSTOMIZE -> {
-                        FullScreenThemePreviewStep(
-                            chatTitle = chatTitle,
-                            draft = draft,
-                            onDraftChange = { draft = it },
-                            onBack = { step = ChatThemeStep.PICK_WALLPAPER },
-                            onApply = {
-                                onApply(draft)
-                                onDismiss()
-                            }
-                        )
-                    }
+                ChatThemeStep.CUSTOMIZE -> {
+                    FullScreenThemePreviewStep(
+                        chatTitle = chatTitle,
+                        draft = draft,
+                        onDraftChange = { draft = it.copy(incomingBubbleEndArgb = null) },
+                        onBack = { step = ChatThemeStep.PICK_WALLPAPER },
+                        onApply = {
+                            onApply(draft.copy(incomingBubbleEndArgb = null))
+                            onDismiss()
+                        }
+                    )
                 }
             }
         }
@@ -687,8 +682,10 @@ private fun FullScreenThemePreviewStep(
     val defaultInBg = Color(0xFF1F2329)
 
     val outBrush = bubbleBrush(draft.outgoingBubbleArgb, draft.outgoingBubbleEndArgb, defaultOutBg)
-    val inBrush = bubbleBrush(draft.incomingBubbleArgb, draft.incomingBubbleEndArgb, defaultInBg)
+    // Friend bubble strictly monotone solid (no gradient)
+    val inBrush = bubbleBrush(draft.incomingBubbleArgb, null, defaultInBg)
 
+    val brightWallpaper = draft.brightness >= 0.72f
     val outTextColor = draft.outgoingTextArgb?.let { Color(it.toInt()) }
         ?: autoTextColorForBubble(
             draft.outgoingBubbleArgb?.let { Color(it.toInt()) } ?: defaultOutBg,
@@ -697,11 +694,12 @@ private fun FullScreenThemePreviewStep(
     val inTextColor = draft.incomingTextArgb?.let { Color(it.toInt()) }
         ?: autoTextColorForBubble(
             draft.incomingBubbleArgb?.let { Color(it.toInt()) } ?: defaultInBg,
-            draft.incomingBubbleEndArgb?.let { Color(it.toInt()) }
+            null
         )
 
     val activeItem = previewItems.getOrNull(pagerState.currentPage)
     val shortTitle = chatTitle.trim().uppercase().ifBlank { "CONTACT" }
+    val brightnessFraction = ((draft.brightness - 0.2f) / 0.8f).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
@@ -782,11 +780,17 @@ private fun FullScreenThemePreviewStep(
 
             // Outgoing bubble (RIGHT)
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                val outShape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
                 Box(
                     modifier = Modifier
                         .widthIn(max = 276.dp)
-                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp))
+                        .clip(outShape)
                         .background(outBrush)
+                        .border(
+                            width = 0.75.dp,
+                            color = Color.White.copy(alpha = if (brightWallpaper) 0.28f else 0.16f),
+                            shape = outShape
+                        )
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Column {
@@ -990,10 +994,9 @@ private fun FullScreenThemePreviewStep(
                         .clip(CircleShape)
                         .background(Color.White)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.WbSunny,
-                        contentDescription = "Adjust wallpaper brightness",
-                        tint = Color(0xFF0B0E12),
+                    DynamicBrightnessSunIcon(
+                        fraction = brightnessFraction,
+                        color = Color(0xFF0B0E12),
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -1032,13 +1035,13 @@ private fun FullScreenThemePreviewStep(
                     val autoText = if (opt.startArgb != null) {
                         autoTextColorForBubble(
                             Color(opt.startArgb.toInt()),
-                            opt.endArgb?.let { Color(it.toInt()) }
+                            null
                         ).toArgb().toLong()
                     } else null
                     onDraftChange(
                         draft.copy(
                             incomingBubbleArgb = opt.startArgb,
-                            incomingBubbleEndArgb = opt.endArgb,
+                            incomingBubbleEndArgb = null,
                             incomingTextArgb = autoText
                         )
                     )
@@ -1124,23 +1127,76 @@ private fun VerticalBrightnessCapsule(
                 .clip(RoundedCornerShape(2.dp))
                 .background(Color(0xFFCBD5E1))
         )
-        // Filled dark capsule representing dimness / brightness level matching PDF p.12
+        // Filled dark capsule representing brightness level with dynamic sun icon
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height((fraction * 196f).coerceIn(36f, 204f).dp)
+                .height((fraction * 196f).coerceIn(38f, 204f).dp)
                 .clip(RoundedCornerShape(percent = 50))
                 .background(Color(0xFF0E1318))
         ) {
-            Icon(
-                imageVector = Icons.Filled.Brightness6,
-                contentDescription = "${(brightness * 100).roundToInt()}% brightness",
-                tint = Color.White,
+            DynamicBrightnessSunIcon(
+                fraction = fraction,
+                color = Color.White,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 9.dp)
                     .size(20.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Custom dynamic brightness icon that smoothly transitions from a dim hollow/low-ray sun
+ * at low brightness up to a radiant full-ray blazing sun at 100% brightness.
+ */
+@Composable
+private fun DynamicBrightnessSunIcon(
+    fraction: Float,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val f = fraction.coerceIn(0f, 1f)
+    Canvas(modifier = modifier) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val maxR = size.minDimension * 0.5f
+        val coreR = maxR * (0.36f + 0.14f * f)
+
+        // Core sun disc (hollow ring when very dim -> filled bright core as brightness rises)
+        if (f < 0.25f) {
+            drawCircle(
+                color = color.copy(alpha = 0.72f + f),
+                radius = coreR,
+                center = Offset(cx, cy),
+                style = Stroke(width = maxR * 0.13f)
+            )
+        } else {
+            drawCircle(
+                color = color.copy(alpha = 0.78f + 0.22f * f),
+                radius = coreR,
+                center = Offset(cx, cy)
+            )
+        }
+
+        // Dynamic radial rays growing smoothly in length and stroke visibility with brightness
+        val rayCount = 8
+        val rayInner = coreR + maxR * 0.15f
+        val rayOuter = rayInner + maxR * (0.08f + 0.24f * f)
+        val rayAlpha = (0.28f + 0.72f * f).coerceIn(0f, 1f)
+        val strokeW = maxR * (0.10f + 0.05f * f)
+        for (i in 0 until rayCount) {
+            val angle = (i * 2.0 * PI) / rayCount
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            drawLine(
+                color = color.copy(alpha = rayAlpha),
+                start = Offset(cx + cosA * rayInner, cy + sinA * rayInner),
+                end = Offset(cx + cosA * rayOuter, cy + sinA * rayOuter),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
             )
         }
     }
@@ -1166,6 +1222,7 @@ private fun BubbleColorPickerGlassSheet(
                 )
             )
             .border(1.dp, Color.White.copy(alpha = 0.16f), sheetShape)
+            .blockBackgroundTouches()
             .navigationBarsPadding()
             .padding(top = 14.dp, bottom = 18.dp)
             .testTag("chat_theme_color_sheet")

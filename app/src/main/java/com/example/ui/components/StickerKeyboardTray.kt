@@ -159,22 +159,22 @@ fun StickerKeyboardTray(
     val safeNavBottom = navBarBottomPadding.coerceAtLeast(0.dp)
     val gridBottomPadding = safeNavBottom + 76.dp
 
-    // Frosted liquid glass pill aesthetics (deep translucent blur sheen + luminous specular rim)
+    // Frosted liquid glass pill aesthetics (translucent blur sheen + luminous specular rim)
     val glassPillBrush = remember(isDark) {
         if (isDark) {
             Brush.verticalGradient(
                 listOf(
-                    Color(0xB82A2E37),
-                    Color(0xA614171D),
-                    Color(0xB80E1015)
+                    Color(0x822A2E37),
+                    Color(0x6E14171D),
+                    Color(0x800E1015)
                 )
             )
         } else {
             Brush.verticalGradient(
                 listOf(
-                    Color(0xE0FFFFFF),
-                    Color(0xCCF1F5F9),
-                    Color(0xD8E2E8F0)
+                    Color(0xB4FFFFFF),
+                    Color(0x98F1F5F9),
+                    Color(0xACE2E8F0)
                 )
             )
         }
@@ -244,6 +244,7 @@ fun StickerKeyboardTray(
             .clip(TRAY_TOP_SHAPE)
             .background(opaqueTrayBg)
             .border(width = 0.75.dp, color = topRimColor, shape = TRAY_TOP_SHAPE)
+            .blockBackgroundTouches()
             .nestedScroll(nestedScrollConnection)
             .testTag("sticker_keyboard_tray")
     ) {

@@ -129,6 +129,7 @@ import com.example.ui.components.GlassAmbientBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LiquidGlassState
 import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.blockBackgroundTouches
 import com.example.ui.components.liquidGlassSource
 import com.example.ui.components.rememberLiquidGlassState
 import com.example.ui.components.UserAvatar
@@ -1015,6 +1016,7 @@ fun ChatContactInfoScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF000000))
+                .blockBackgroundTouches()
                 .testTag("chat_contact_info_screen")
         ) {
             // Very soft subtle ambient glass sheen behind translucent cards on pure black OLED
@@ -1036,6 +1038,7 @@ fun ChatContactInfoScreen(
         GlassAmbientBackdrop(
             modifier = Modifier
                 .fillMaxSize()
+                .blockBackgroundTouches()
                 .testTag("chat_contact_info_screen")
         ) {
             rootBackdropContent()
@@ -1337,20 +1340,20 @@ private fun LiquidGlassOptionMenuCard(
     val glassTintBrush = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xC2090B0E),
-                Color(0xB0030406),
-                Color(0xC2050608)
+                Color(0x88090B0E),
+                Color(0x70030406),
+                Color(0x86050608)
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xD8FFFFFF),
-                Color(0xC4F8FAFC)
+                Color(0xB4FFFFFF),
+                Color(0x9EF8FAFC)
             )
         )
     }
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.10f)
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.10f)
     val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
 
     LiquidGlassSurface(
@@ -1358,7 +1361,7 @@ private fun LiquidGlassOptionMenuCard(
         shape = shape,
         blurRadius = 26.dp,
         tintBrush = glassTintBrush,
-        fallbackTintColor = if (isDark) Color(0xEB050608) else Color(0xF5FFFFFF),
+        fallbackTintColor = if (isDark) Color(0xCE050608) else Color(0xE0FFFFFF),
         borderWidth = 1.dp,
         borderColor = borderColor,
         topHighlightColor = Color.White.copy(alpha = if (isDark) 0.34f else 0.75f),
@@ -2265,6 +2268,7 @@ private fun EncryptionKeyFullScreen(
     GlassAmbientBackdrop(
         modifier = Modifier
             .fillMaxSize()
+            .blockBackgroundTouches()
             .testTag("encryption_key_full_screen")
     ) {
         Column(
