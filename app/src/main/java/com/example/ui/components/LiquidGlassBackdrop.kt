@@ -48,19 +48,20 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Blocks any tap, long-press, or drag on uncovered background regions of a full-screen overlay
- * from bleeding through to underlying screens (e.g., chat list or message bubbles).
- * Because children run [PointerEventPass.Main] before their parent, all interactive controls
- * inside the overlay continue working normally.
+ * Prevents taps, long-presses, and drags on a full-screen overlay from leaking through
+ * to sibling screens layered underneath it in a [Box], WITHOUT interfering with any
+ * child scrolling ([LazyColumn], [HorizontalPager], [verticalScroll]), flings, or clicks.
+ *
+ * In Jetpack Compose, a [pointerInput] node stops hit-testing from passing to lower siblings
+ * (`sharePointerInputWithSiblings()` defaults to `false`). Reading events on [PointerEventPass.Final]
+ * without calling `consume()` guarantees zero interference with child gesture detection and touch slop.
  */
 fun Modifier.blockBackgroundTouches(): Modifier =
     this
@@ -68,17 +69,17 @@ fun Modifier.blockBackgroundTouches(): Modifier =
         .pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Main)
-                    event.changes.forEach { it.consume() }
+                    awaitPointerEvent(PointerEventPass.Final)
                 }
             }
         }
 
 /**
- * Zero-dependency real-time backdrop blur engine supporting ALL Android 8.0+ devices (API 26+):
- * - Android 12+ (API 31+): native GPU hardware [RenderEffect] blur via Compose GraphicsLayer.
- * - Android 8.0–11 (API 26–30): fast downsampled off-thread StackBlur rendered from the recorded
- *   Compose GraphicsLayer with bilinear upsampling for smooth frosted glass on older devices.
+ * Zero-dependency backdrop blur engine supporting Android 8.0+ (API 26+) with ZERO scroll lag:
+ * - Android 12+ (API 31+): real-time GPU hardware [RenderEffect] blur via Compose GraphicsLayer.
+ * - Android 8.0–11 (API 26–30): one-shot off-thread downsampled StackBlur triggered strictly
+ *   when a stationary overlay menu opens (`captureOnceOnOpen = true`), NEVER polling GPU readbacks
+ *   during scrolling so scrolling stays locked at smooth native 60fps.
  *
  * IMPORTANT: Always apply [liquidGlassSource] to a SIBLING container behind [LiquidGlassSurface],
  * never an ancestor, to prevent recursive layer recording.
@@ -91,19 +92,13 @@ class LiquidGlassState internal constructor(
     internal var sourceSizePx by mutableStateOf(IntSize.Zero)
     internal var hasRecorded by mutableStateOf(false)
 
-    // Cross-version API 26–30 blurred bitmap snapshot
+    // Cross-version API 26–30 one-shot blurred snapshot (never polled during scroll!)
     internal var fallbackBlurredBitmap by mutableStateOf<ImageBitmap?>(null)
     internal var fallbackBlurredSizePx by mutableStateOf(IntSize.Zero)
-
-    // Track active consumers so legacy blur loop consumes ZERO CPU when no glass surface is mounted
-    internal var activeConsumers by mutableIntStateOf(0)
-    internal val drawCounter = AtomicInteger(0)
+    internal var softwareCaptureRequests by mutableIntStateOf(0)
 
     internal val supportsHardwareBlur: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && sourceLayer != null
-
-    internal val supportsAnyRealBlur: Boolean
-        get() = sourceLayer != null
 }
 
 @Composable
@@ -113,12 +108,23 @@ fun rememberLiquidGlassState(): LiquidGlassState {
 }
 
 /**
- * Records the live content (wallpaper, messages, emojis, contact cards) into [state]'s
- * GraphicsLayer so sibling [LiquidGlassSurface] overlays can sample and blur it live
- * on both Android 12+ (GPU RenderEffect) and Android 8–11 (downsampled StackBlur).
+ * Records the live content into [state]'s GraphicsLayer.
+ * - On Android 12+ (API 31+): records live for zero-copy GPU [RenderEffect] blur.
+ * - On Android 8.0–11 (API 26–30): ONLY records when [recordEnabled] is true (e.g., when a
+ *   stationary glass popup menu is open), keeping normal scrolling 100% free of offscreen overhead.
  */
-fun Modifier.liquidGlassSource(state: LiquidGlassState): Modifier {
+fun Modifier.liquidGlassSource(
+    state: LiquidGlassState,
+    recordEnabled: Boolean = true
+): Modifier {
     val layer = state.sourceLayer ?: return this
+    val shouldRecord = state.supportsHardwareBlur || (recordEnabled && state.softwareCaptureRequests > 0)
+    if (!shouldRecord) {
+        return this.onGloballyPositioned { coords ->
+            state.sourceOffsetInWindow = coords.positionInWindow()
+            state.sourceSizePx = coords.size
+        }
+    }
     return this
         .onGloballyPositioned { coords ->
             state.sourceOffsetInWindow = coords.positionInWindow()
@@ -133,9 +139,6 @@ fun Modifier.liquidGlassSource(state: LiquidGlassState): Modifier {
             }.getOrDefault(false)
             if (recorded) {
                 if (!state.hasRecorded) state.hasRecorded = true
-                if (state.activeConsumers > 0 && !state.supportsHardwareBlur) {
-                    state.drawCounter.incrementAndGet()
-                }
                 runCatching { drawLayer(layer) }.onFailure { drawContent() }
             } else {
                 drawContent()
@@ -144,9 +147,10 @@ fun Modifier.liquidGlassSource(state: LiquidGlassState): Modifier {
 }
 
 /**
- * Renders a clipped real-time blurred liquid glass surface sampling [glassState].
- * Works across Android 8.0–16+ (API 26+). Content inside [content] renders crisply
- * above the blurred backdrop, translucent tint, border, and specular highlights.
+ * Renders a clipped frosted liquid glass surface sampling [glassState].
+ * Set [captureOnceOnOpen] = true for stationary popup menus (3-dots menus on Chat / View Contact)
+ * so Android 8.0–11 devices capture ONE clean blurred snapshot when the menu opens with ZERO
+ * ongoing frame drops or GPU readbacks during scrolling.
  */
 @Composable
 fun LiquidGlassSurface(
@@ -154,6 +158,7 @@ fun LiquidGlassSurface(
     shape: Shape,
     modifier: Modifier = Modifier,
     blurRadius: Dp = 22.dp,
+    captureOnceOnOpen: Boolean = false,
     tintColor: Color = Color(0x801C1C1E),
     fallbackTintColor: Color = Color(0xD21C1C1E),
     tintBrush: Brush? = null,
@@ -167,55 +172,41 @@ fun LiquidGlassSurface(
 ) {
     val density = LocalDensity.current
     val hardwareBlur = glassState != null && glassState.supportsHardwareBlur
-    val legacyBlurSupported = glassState != null && !hardwareBlur && glassState.supportsAnyRealBlur
+    val oneShotSoftwareBlur = glassState != null && !hardwareBlur && captureOnceOnOpen && glassState.sourceLayer != null
 
-    // Register active consumer lifecycle so legacy API 26–30 blur loop sleeps when unused
-    DisposableEffect(glassState) {
-        if (glassState != null) {
-            glassState.activeConsumers += 1
+    if (oneShotSoftwareBlur && glassState != null) {
+        val stackRadius = remember(blurRadius) {
+            (blurRadius.value / 3.0f).roundToInt().coerceIn(5, 10)
         }
-        onDispose {
-            if (glassState != null) {
-                glassState.activeConsumers = (glassState.activeConsumers - 1).coerceAtLeast(0)
+        DisposableEffect(glassState) {
+            glassState.softwareCaptureRequests += 1
+            onDispose {
+                glassState.softwareCaptureRequests = (glassState.softwareCaptureRequests - 1).coerceAtLeast(0)
+                if (glassState.softwareCaptureRequests == 0) {
+                    glassState.fallbackBlurredBitmap = null
+                    glassState.hasRecorded = false
+                }
             }
         }
-    }
-
-    // Legacy Android 8.0–11 (API 26–30) real backdrop blur loop (downsampled StackBlur on Default dispatcher)
-    if (legacyBlurSupported && glassState != null) {
-        val stackRadius = remember(blurRadius) {
-            (blurRadius.value / 3.2f).roundToInt().coerceIn(5, 10)
-        }
+        // Capture EXACTLY ONCE when the menu opens — never polls during scrolling
         LaunchedEffect(glassState, stackRadius) {
             val layer = glassState.sourceLayer ?: return@LaunchedEffect
-            var lastProcessedDraw = -1
-            var firstCapture = true
-            while (glassState.activeConsumers > 0) {
-                // Wait for the recorded frame to settle before reading pixels
-                withFrameNanos { }
-                val currentDraw = glassState.drawCounter.get()
-                val sizeNow = glassState.sourceSizePx
-                if (glassState.hasRecorded &&
-                    sizeNow.width > 16 &&
-                    sizeNow.height > 16 &&
-                    (firstCapture || currentDraw != lastProcessedDraw)
-                ) {
-                    firstCapture = false
-                    lastProcessedDraw = currentDraw
-                    val rawImage = runCatching { layer.toImageBitmap() }.getOrNull()
-                    if (rawImage != null) {
-                        val blurred = withContext(Dispatchers.Default) {
-                            runCatching {
-                                buildDownsampledStackBlur(rawImage, radius = stackRadius)
-                            }.getOrNull()
-                        }
-                        if (blurred != null) {
-                            glassState.fallbackBlurredBitmap = blurred
-                            glassState.fallbackBlurredSizePx = sizeNow
-                        }
+            withFrameNanos { }
+            withFrameNanos { }
+            val sizeNow = glassState.sourceSizePx
+            if (glassState.hasRecorded && sizeNow.width > 16 && sizeNow.height > 16) {
+                val rawImage = runCatching { layer.toImageBitmap() }.getOrNull()
+                if (rawImage != null) {
+                    val blurred = withContext(Dispatchers.Default) {
+                        runCatching {
+                            buildDownsampledStackBlur(rawImage, radius = stackRadius)
+                        }.getOrNull()
+                    }
+                    if (blurred != null && glassState.softwareCaptureRequests > 0) {
+                        glassState.fallbackBlurredBitmap = blurred
+                        glassState.fallbackBlurredSizePx = sizeNow
                     }
                 }
-                delay(96L)
             }
         }
     }
@@ -237,7 +228,7 @@ fun LiquidGlassSurface(
         }
     }
 
-    val legacyBlurredBmp = if (legacyBlurSupported && glassState != null) {
+    val legacyBlurredBmp = if (oneShotSoftwareBlur && glassState != null) {
         glassState.fallbackBlurredBitmap
     } else {
         null
@@ -277,7 +268,7 @@ fun LiquidGlassSurface(
                 )
             }
         } else if (legacyBlurredBmp != null && glassState != null) {
-            // Downsampled StackBlur backdrop aligned to source coordinates (Android 8.0–11 / API 26–30)
+            // One-shot downsampled StackBlur aligned to source coordinates (Android 8.0–11 / API 26–30)
             val srcSize = glassState.fallbackBlurredSizePx
             Box(
                 modifier = Modifier
@@ -366,7 +357,6 @@ private fun buildDownsampledStackBlur(source: ImageBitmap, radius: Int): ImageBi
     val dstW = (srcBmp.width * scale).roundToInt().coerceAtLeast(16)
     val dstH = (srcBmp.height * scale).roundToInt().coerceAtLeast(16)
 
-    // Ensure software ARGB_8888 bitmap for direct pixel access
     val swBmp = if (srcBmp.config == Bitmap.Config.HARDWARE) {
         srcBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
     } else {

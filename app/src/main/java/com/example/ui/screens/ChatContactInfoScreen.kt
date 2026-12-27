@@ -324,7 +324,7 @@ fun ChatContactInfoScreen(
         androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(contactGlassState)
+                .liquidGlassSource(contactGlassState, recordEnabled = showOverflowMenu)
         ) {
             val viewportHeight = maxHeight
             val isSparseContent = (selectedTab == ContactInfoTab.MEDIA && totalMediaCount <= 3) ||
@@ -1360,6 +1360,7 @@ private fun LiquidGlassOptionMenuCard(
         glassState = glassState,
         shape = shape,
         blurRadius = 26.dp,
+        captureOnceOnOpen = true,
         tintBrush = glassTintBrush,
         fallbackTintColor = if (isDark) Color(0xCE050608) else Color(0xE0FFFFFF),
         borderWidth = 1.dp,

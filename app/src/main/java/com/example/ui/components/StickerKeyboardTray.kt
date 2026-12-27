@@ -255,7 +255,7 @@ fun StickerKeyboardTray(
             key = { pageIdx -> TRAY_PAGES.getOrNull(pageIdx)?.id ?: pageIdx },
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(trayGlassState)
+                .liquidGlassSource(trayGlassState, recordEnabled = false)
                 .testTag("sticker_tray_pager")
         ) { pageIdx ->
             Box(

@@ -718,7 +718,7 @@ fun ChatDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(chatGlassState)
+                .liquidGlassSource(chatGlassState, recordEnabled = showOverflowMenu)
         ) {
         // Extended edge-to-edge doodle wallpaper spanning behind the entire chat, top bar tint, floating composer pill & bottom wire nav bar
         ChatDoodleBackground(
@@ -1851,6 +1851,7 @@ fun ChatDetailScreen(
                             glassState = chatGlassState,
                             shape = menuShape,
                             blurRadius = 26.dp,
+                            captureOnceOnOpen = true,
                             tintBrush = if (isDarkChatTheme) {
                                 Brush.verticalGradient(
                                     colors = listOf(
