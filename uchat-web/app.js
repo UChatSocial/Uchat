@@ -14,7 +14,7 @@
   let adminApkSession = null; // In-memory admin session for direct APK release uploads
   let latestApkRelease = null;
   let apkUploadInProgress = false;
-  let qrState = null;       // { qr_code, poll_secret, pairing_code, expires_at }
+  let qrState = null;       // { qr_code, poll_secret, expires_at }
   let qrPollTimer = null;
   let qrCountdownTimer = null;
   let realtimeSocket = null;
@@ -44,7 +44,6 @@
   const cfgUrlInput = document.getElementById("cfg-url");
   const cfgKeyInput = document.getElementById("cfg-key");
   const setupError = document.getElementById("setup-error");
-  const pairingCodeEl = document.getElementById("pairing-code");
   const qrHolderEl = document.getElementById("qr-canvas-holder");
   const qrStatusEl = document.getElementById("qr-status");
   const qrCountdownEl = document.getElementById("qr-countdown");
@@ -1042,7 +1041,7 @@
   function renderQrSvg(payload) {
     qrHolderEl.textContent = "";
     if (typeof window.qrcode !== "function") {
-      qrHolderEl.textContent = "QR library unavailable — use pairing code";
+      qrHolderEl.textContent = "QR library unavailable — please refresh this page";
       return;
     }
     const qr = window.qrcode(0, "M");
@@ -1181,7 +1180,6 @@
     clearQrTimers();
     qrErrorEl.classList.add("hidden");
     qrStatusEl.textContent = "Generating QR...";
-    pairingCodeEl.textContent = "---- ----";
     showScreen("qr");
 
     try {
@@ -1206,7 +1204,6 @@
         }
       }
       qrState = created;
-      pairingCodeEl.textContent = created.pairing_code || "---- ----";
       const qrUri = `uchat://link?code=${encodeURIComponent(created.qr_code)}&device=${encodeURIComponent(info.deviceName)}&platform=${encodeURIComponent(info.platform)}`;
       renderQrSvg(qrUri);
       qrStatusEl.textContent = "Scan with UChat Android";

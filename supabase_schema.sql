@@ -4246,8 +4246,6 @@ declare
   v_uid text := public.uchat_uid();
   v_raw text := trim(coalesce(p_code, ''));
   v_qr_hash text := encode(digest(convert_to(lower(v_raw), 'UTF8'), 'sha256'), 'hex');
-  v_pair_clean text := upper(regexp_replace(v_raw, '[^A-Za-z0-9]', '', 'g'));
-  v_pair_hash text := encode(digest(convert_to(v_pair_clean, 'UTF8'), 'sha256'), 'hex');
   v_req record;
   v_session_id uuid := gen_random_uuid();
   v_session_token text := encode(gen_random_bytes(32), 'hex');
@@ -4263,12 +4261,12 @@ declare
   v_msg text;
 begin
   if v_uid is null then raise exception 'Please sign in to UChat on your phone before linking a device.'; end if;
-  if v_raw = '' then raise exception 'Invalid QR code or pairing code.'; end if;
+  if v_raw = '' or v_raw !~* '^[a-f0-9]{32,64}$' then raise exception 'Invalid UChat Web QR code. Please scan the QR code on web-uchat.pages.dev.'; end if;
 
   delete from public.qr_link_requests where expires_at <= v_now;
 
   select * into v_req from public.qr_link_requests
-  where (qr_code_hash = v_qr_hash or pairing_code_hash = v_pair_hash)
+  where qr_code_hash = v_qr_hash
     and status = 'pending' and expires_at > v_now
   limit 1 for update;
 

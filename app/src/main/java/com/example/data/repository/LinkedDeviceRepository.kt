@@ -63,7 +63,7 @@ class LinkedDeviceRepository(
             throw IllegalStateException("Linked Devices is disabled on Exclusive Tester accounts.")
         }
         val cleanedCode = normalizeCode(code)
-            ?: throw IllegalArgumentException("Invalid UChat Web QR or pairing code.")
+            ?: throw IllegalArgumentException("Invalid UChat Web QR code. Please scan the QR code shown on web-uchat.pages.dev.")
         val loginInfo = appContext?.let { ctx ->
             kotlinx.coroutines.withTimeoutOrNull(2_500L) {
                 runCatching { ServiceNotificationManager.collectLoginContextInfo(ctx) }.getOrNull()
@@ -436,7 +436,6 @@ class LinkedDeviceRepository(
 
     companion object {
         private val HEX_QR_REGEX = Regex("^[a-fA-F0-9]{32,64}$")
-        private val PAIRING_CODE_REGEX = Regex("^[A-HJ-NP-Z2-9]{8}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
         fun sanitizeLabel(raw: String?, maxLen: Int): String =
@@ -448,16 +447,14 @@ class LinkedDeviceRepository(
         fun normalizeCode(raw: String): String? {
             val trimmed = raw.trim()
             if (HEX_QR_REGEX.matches(trimmed)) return trimmed.lowercase()
-            val pairClean = trimmed.uppercase().replace(Regex("[^A-Z0-9]"), "")
-            if (PAIRING_CODE_REGEX.matches(pairClean)) return pairClean
             return null
         }
 
         /**
          * Strictly parses a scanned UChat Web QR code:
          *   uchat://link?code=<48-hex>&device=<name>&platform=<platform>
-         * or a validated raw QR token / 8-character pairing code.
-         * Rejects arbitrary URLs or untrusted payloads.
+         * or a validated raw hex QR token.
+         * Rejects pairing codes, arbitrary URLs, or untrusted payloads.
          */
         fun parseScannedQr(raw: String): ScannedQrLink? {
             val trimmed = raw.trim()

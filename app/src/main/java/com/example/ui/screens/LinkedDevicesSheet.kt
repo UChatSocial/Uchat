@@ -48,8 +48,8 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -59,14 +59,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -104,6 +102,7 @@ import com.example.data.model.LinkedDevice
 import com.example.data.model.ScannedQrLink
 import com.example.data.repository.LinkedDeviceRepository
 import com.example.ui.components.ConfigureEdgeToEdgeDialogWindow
+import com.example.ui.components.LinkDevicePromoVideoDialog
 import com.example.ui.components.safeNavigationBarsPadding
 import com.example.ui.components.safeStatusBarsPadding
 import com.example.ui.theme.LocalUChatColors
@@ -154,7 +153,7 @@ fun LinkedDevicesBody(
     val historySync by viewModel.historySyncState.collectAsStateWithLifecycle()
 
     var showQrScanner by remember { mutableStateOf(false) }
-    var showManualCodeDialog by remember { mutableStateOf(false) }
+    var showPromoVideo by remember { mutableStateOf(false) }
     var pendingScannedQr by remember { mutableStateOf<ScannedQrLink?>(null) }
     var approving by remember { mutableStateOf(false) }
     var approvalError by remember { mutableStateOf<String?>(null) }
@@ -166,8 +165,7 @@ fun LinkedDevicesBody(
         if (granted) {
             showQrScanner = true
         } else {
-            viewModel.showStatus("Camera permission denied — you can still link with the 8-character code")
-            showManualCodeDialog = true
+            viewModel.showStatus("Camera permission is required to scan the UChat Web QR code.")
         }
     }
 
@@ -289,7 +287,7 @@ fun LinkedDevicesBody(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Open web-uchat.pages.dev on your computer and scan the QR code or enter the 8-character pairing code.",
+                            text = "Open web-uchat.pages.dev on your computer and scan the QR code to connect.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.78f),
                             textAlign = TextAlign.Center
@@ -321,19 +319,16 @@ fun LinkedDevicesBody(
 
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = {
-                                approvalError = null
-                                showManualCodeDialog = true
-                            },
+                            onClick = { showPromoVideo = true },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
-                                .testTag("linked_devices_enter_code_button")
+                                .testTag("linked_devices_watch_guide_button")
                         ) {
-                            Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Link with Pairing Code Instead")
+                            Text("Watch How to Link (Video)")
                         }
                     }
                 }
@@ -466,7 +461,7 @@ fun LinkedDevicesBody(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Run the updated supabase_schema.sql in Supabase SQL Editor, open UChat Web, and scan its QR code to connect.",
+                                text = "Open web-uchat.pages.dev on your computer and scan its QR code to connect.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -486,7 +481,7 @@ fun LinkedDevicesBody(
         }
     }
 
-    // Live CameraX QR Scanner Dialog
+    // Live CameraX QR Scanner Dialog (QR-only)
     if (showQrScanner) {
         QrScannerDialog(
             onQrDetected = { scanned ->
@@ -494,12 +489,14 @@ fun LinkedDevicesBody(
                 approvalError = null
                 pendingScannedQr = scanned
             },
-            onSwitchToManualCode = {
-                showQrScanner = false
-                approvalError = null
-                showManualCodeDialog = true
-            },
             onDismiss = { showQrScanner = false }
+        )
+    }
+
+    // 9:16 Promotional How-to-Link Video Guide
+    if (showPromoVideo) {
+        LinkDevicePromoVideoDialog(
+            onDismiss = { showPromoVideo = false }
         )
     }
 
@@ -560,85 +557,6 @@ fun LinkedDevicesBody(
             dismissButton = {
                 TextButton(
                     onClick = { pendingScannedQr = null },
-                    enabled = !approving
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Manual 8-Character Pairing Code Dialog
-    if (showManualCodeDialog) {
-        var rawCode by remember { mutableStateOf("") }
-        var deviceLabel by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { if (!approving) showManualCodeDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text("Enter Pairing Code") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Type the 8-character code displayed below the QR code on UChat Web (e.g. ABCD-2345).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = rawCode,
-                        onValueChange = { input ->
-                            val clean = input.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(64)
-                            rawCode = clean
-                        },
-                        label = { Text("Pairing code") },
-                        placeholder = { Text("XXXX-XXXX") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("manual_pairing_code_input")
-                    )
-                    OutlinedTextField(
-                        value = deviceLabel,
-                        onValueChange = { deviceLabel = it.take(48) },
-                        label = { Text("Browser label (optional)") },
-                        placeholder = { Text("Work Laptop") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (approvalError != null) {
-                        Text(
-                            text = approvalError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        approving = true
-                        approvalError = null
-                        viewModel.approveQrLink(
-                            code = rawCode,
-                            customDeviceName = deviceLabel.trim().ifBlank { null }
-                        ) { res ->
-                            approving = false
-                            res.onSuccess {
-                                showManualCodeDialog = false
-                            }.onFailure { err ->
-                                approvalError = err.message ?: "Invalid or expired code"
-                            }
-                        }
-                    },
-                    enabled = !approving && rawCode.replace("-", "").length >= 8,
-                    modifier = Modifier.testTag("manual_pairing_submit_button")
-                ) {
-                    Text(if (approving) "Linking..." else "Link")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showManualCodeDialog = false },
                     enabled = !approving
                 ) {
                     Text("Cancel")
@@ -777,7 +695,6 @@ private fun LinkedDeviceRow(
 @Composable
 private fun QrScannerDialog(
     onQrDetected: (ScannedQrLink) -> Unit,
-    onSwitchToManualCode: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -978,7 +895,7 @@ private fun QrScannerDialog(
                 }
             }
 
-            // Bottom instructions & manual fallback
+            // Bottom QR scan instruction pill (QR-only)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -993,22 +910,12 @@ private fun QrScannerDialog(
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text(
-                        text = invalidHint ?: "Point your camera at the QR code on UChat Web",
+                        text = invalidHint ?: "Point your camera at the QR code on web-uchat.pages.dev",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (invalidHint != null) MaterialTheme.colorScheme.error else Color.White,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     )
-                }
-                OutlinedButton(
-                    onClick = onSwitchToManualCode,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                    modifier = Modifier.testTag("qr_scanner_manual_code_button")
-                ) {
-                    Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Enter Pairing Code Manually", fontFamily = FontFamily.SansSerif)
                 }
             }
         }

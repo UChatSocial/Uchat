@@ -1,6 +1,6 @@
 # UChat Web (WhatsApp Web-Style QR Linked Client)
 
-A standalone static web client for **UChat** that pairs with your UChat Android app using a live QR code or 8-character pairing code—just like WhatsApp Web.
+A standalone static web client for **UChat** that pairs with your UChat Android app using a live QR code scan—just like WhatsApp Web.
 
 ## Quick 3-Step Launch (Free on Vercel / Netlify / Cloudflare Pages)
 
