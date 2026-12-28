@@ -25,11 +25,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -800,6 +802,80 @@ fun stripRichFormatting(raw: String): String {
     return SpecialEmojiCatalog.replaceTokensWithFallback(RICH_TAG_TOKEN_REGEX.replace(raw, ""))
 }
 
+private data class EnclosingTagSpan(
+    val openStart: Int,
+    val openEnd: Int,
+    val closeStart: Int,
+    val closeEnd: Int,
+    val arg: String
+)
+
+private fun extractTagNameFromOpenTag(openTag: String): String {
+    val stripped = openTag.trim().removePrefix("[").removeSuffix("]")
+    return stripped.substringBefore('=').lowercase()
+}
+
+/**
+ * Finds the innermost balanced [tagName]...[/tagName] pair enclosing or overlapping
+ * the given selection [selStart, selEnd] (works for both collapsed cursors and selections).
+ */
+private fun findEnclosingTagSpan(
+    text: String,
+    selStart: Int,
+    selEnd: Int,
+    tagName: String
+): EnclosingTagSpan? {
+    if (text.isEmpty() || !text.contains('[')) return null
+    val target = tagName.lowercase()
+    val stack = ArrayDeque<Triple<Int, Int, String>>()
+    var best: EnclosingTagSpan? = null
+
+    for (match in RICH_TAG_TOKEN_REGEX.findAll(text)) {
+        val isClosing = match.groupValues[1] == "/"
+        val tag = match.groupValues[2].lowercase()
+        if (tag != target) continue
+        val mStart = match.range.first
+        val mEnd = match.range.last + 1
+        if (!isClosing) {
+            stack.addLast(Triple(mStart, mEnd, match.groupValues[3]))
+        } else if (stack.isNotEmpty()) {
+            val (oStart, oEnd, arg) = stack.removeLast()
+            val containsRange = if (selStart == selEnd) {
+                selStart in oStart..mEnd
+            } else {
+                oStart <= selStart && selEnd <= mEnd
+            }
+            if (containsRange) {
+                if (best == null || (mEnd - oStart) < (best.closeEnd - best.openStart)) {
+                    best = EnclosingTagSpan(oStart, oEnd, mStart, mEnd, arg)
+                }
+            }
+        }
+    }
+    return best
+}
+
+private fun removeEnclosingSpan(value: TextFieldValue, span: EnclosingTagSpan): TextFieldValue {
+    val text = value.text
+    val openLen = span.openEnd - span.openStart
+    val closeLen = span.closeEnd - span.closeStart
+    val nextText = text.removeRange(span.closeStart, span.closeEnd)
+        .removeRange(span.openStart, span.openEnd)
+
+    fun shift(offset: Int): Int = when {
+        offset <= span.openStart -> offset
+        offset <= span.openEnd -> span.openStart
+        offset <= span.closeStart -> offset - openLen
+        offset <= span.closeEnd -> span.closeStart - openLen
+        else -> offset - openLen - closeLen
+    }.coerceIn(0, nextText.length)
+
+    return TextFieldValue(
+        text = nextText,
+        selection = TextRange(shift(value.selection.min), shift(value.selection.max))
+    )
+}
+
 fun applyRichTagToSelection(
     value: TextFieldValue,
     openTag: String,
@@ -808,16 +884,30 @@ fun applyRichTagToSelection(
     val text = value.text
     val start = value.selection.min.coerceIn(0, text.length)
     val end = value.selection.max.coerceIn(start, text.length)
+    val tagName = extractTagNameFromOpenTag(openTag)
 
-    if (start == end) {
-        val hasOpenBefore = start >= openTag.length && text.substring(start - openTag.length, start).equals(openTag, ignoreCase = true)
-        val hasCloseAfter = start + closeTag.length <= text.length && text.substring(start, start + closeTag.length).equals(closeTag, ignoreCase = true)
-        if (hasOpenBefore && hasCloseAfter) {
-            val nextText = text.removeRange(start - openTag.length, start + closeTag.length)
-            val newCursor = (start - openTag.length).coerceIn(0, nextText.length)
-            return TextFieldValue(text = nextText, selection = TextRange(newCursor))
+    // 1. If cursor/selection is inside or wrapping a matching [tag]...[/tag], revoke/unwrap it cleanly!
+    val enclosing = findEnclosingTagSpan(text, start, end, tagName)
+    if (enclosing != null) {
+        val sameColorOrNonColor = tagName != "color" ||
+            openTag.equals("[color=${enclosing.arg}]", ignoreCase = true)
+        if (sameColorOrNonColor) {
+            return removeEnclosingSpan(value, enclosing)
         }
+        // Switching directly to a different color replaces the enclosing color tag cleanly
+        val nextText = text.substring(0, enclosing.openStart) +
+            openTag +
+            text.substring(enclosing.openEnd, enclosing.closeStart) +
+            closeTag +
+            text.substring(enclosing.closeEnd)
+        val delta = openTag.length - (enclosing.openEnd - enclosing.openStart)
+        val newStart = (start + delta).coerceIn(0, nextText.length)
+        val newEnd = (end + delta).coerceIn(newStart, nextText.length)
+        return TextFieldValue(text = nextText.take(4000), selection = TextRange(newStart, newEnd))
+    }
 
+    // 2. If collapsed cursor is not inside this tag, insert an empty pair ready to type into
+    if (start == end) {
         val inserted = text.substring(0, start) + openTag + closeTag + text.substring(end)
         val newCursor = (start + openTag.length).coerceAtMost(inserted.length)
         return TextFieldValue(
@@ -827,11 +917,11 @@ fun applyRichTagToSelection(
     }
 
     val selected = text.substring(start, end)
-    if (selected.startsWith(openTag, ignoreCase = true) &&
-        selected.endsWith(closeTag, ignoreCase = true) &&
-        selected.length >= openTag.length + closeTag.length
-    ) {
-        val unwrapped = selected.substring(openTag.length, selected.length - closeTag.length)
+
+    // 3. If the selected range itself contains matching open/close tags, strip them (toggle off)
+    val innerTagRegex = Regex("""\[/?${Regex.escape(tagName)}(?:=[^\]\n]{1,300})?\]""", RegexOption.IGNORE_CASE)
+    if (innerTagRegex.containsMatchIn(selected)) {
+        val unwrapped = innerTagRegex.replace(selected, "")
         val nextText = text.substring(0, start) + unwrapped + text.substring(end)
         return TextFieldValue(
             text = nextText,
@@ -839,17 +929,7 @@ fun applyRichTagToSelection(
         )
     }
 
-    val surroundedBefore = start >= openTag.length && text.substring(start - openTag.length, start).equals(openTag, ignoreCase = true)
-    val surroundedAfter = end + closeTag.length <= text.length && text.substring(end, end + closeTag.length).equals(closeTag, ignoreCase = true)
-    if (surroundedBefore && surroundedAfter) {
-        val nextText = text.substring(0, start - openTag.length) + selected + text.substring(end + closeTag.length)
-        val newStart = start - openTag.length
-        return TextFieldValue(
-            text = nextText,
-            selection = TextRange(newStart, newStart + selected.length)
-        )
-    }
-
+    // 4. Otherwise wrap the selected text cleanly
     val wrapped = openTag + selected + closeTag
     val nextText = (text.substring(0, start) + wrapped + text.substring(end)).take(4000)
     val newStart = (start + openTag.length).coerceAtMost(nextText.length)
@@ -862,21 +942,34 @@ fun applyRichTagToSelection(
 
 /**
  * Rich text formatting toolbar shown to UChat Admin, Affiliates, and Channel Owners.
- * Includes Bold, Italic, Underline, Strikethrough, Color, and Add Link (custom hyperlink text).
+ * Includes Bold, Italic, Underline, Strikethrough, Color, Add/Remove Link, and an optional close (X) button.
  */
 @Composable
 fun RichTextFormattingToolbar(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    darkSurface: Boolean = false,
+    onClose: (() -> Unit)? = null
 ) {
     var showColorPalette by remember { mutableStateOf(false) }
     var showAddLinkDialog by remember { mutableStateOf(false) }
     var linkDisplayText by remember { mutableStateOf("") }
     var linkUrlInput by remember { mutableStateOf("") }
     var linkError by remember { mutableStateOf<String?>(null) }
+    var editingLinkSpan by remember { mutableStateOf<EnclosingTagSpan?>(null) }
 
     val hasSelection = !value.selection.collapsed
+    val selStart = value.selection.min.coerceIn(0, value.text.length)
+    val selEnd = value.selection.max.coerceIn(selStart, value.text.length)
+
+    val isBoldActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "b") != null }
+    val isItalicActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "i") != null }
+    val isUnderlineActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "u") != null }
+    val isStrikeActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "s") != null }
+    val activeLinkSpan = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "link") }
+    val isColorActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "color") != null }
+    val hintTextColor = if (darkSurface) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = modifier
@@ -885,66 +978,114 @@ fun RichTextFormattingToolbar(
             .testTag("rich_text_formatting_toolbar")
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FormatActionChip(
-                icon = Icons.Filled.FormatBold,
-                label = "Bold",
-                highlighted = hasSelection,
-                testTag = "format_bold_btn",
-                onClick = { onValueChange(applyRichTagToSelection(value, "[b]", "[/b]")) }
-            )
-            FormatActionChip(
-                icon = Icons.Filled.FormatItalic,
-                label = "Italic",
-                highlighted = hasSelection,
-                testTag = "format_italic_btn",
-                onClick = { onValueChange(applyRichTagToSelection(value, "[i]", "[/i]")) }
-            )
-            FormatActionChip(
-                icon = Icons.Filled.FormatUnderlined,
-                label = "Underline",
-                highlighted = hasSelection,
-                testTag = "format_underline_btn",
-                onClick = { onValueChange(applyRichTagToSelection(value, "[u]", "[/u]")) }
-            )
-            FormatActionChip(
-                icon = Icons.Filled.FormatStrikethrough,
-                label = "Strike",
-                highlighted = hasSelection,
-                testTag = "format_strike_btn",
-                onClick = { onValueChange(applyRichTagToSelection(value, "[s]", "[/s]")) }
-            )
-            FormatActionChip(
-                icon = Icons.Filled.Link,
-                label = "Add link",
-                highlighted = hasSelection || showAddLinkDialog,
-                testTag = "format_add_link_btn",
-                onClick = {
-                    val start = value.selection.min.coerceIn(0, value.text.length)
-                    val end = value.selection.max.coerceIn(start, value.text.length)
-                    linkDisplayText = if (start < end) value.text.substring(start, end) else ""
-                    linkUrlInput = ""
-                    linkError = null
-                    showAddLinkDialog = true
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FormatActionChip(
+                    icon = Icons.Filled.FormatBold,
+                    label = if (isBoldActive) "Remove bold" else "Bold",
+                    highlighted = isBoldActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_bold_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[b]", "[/b]")) }
+                )
+                FormatActionChip(
+                    icon = Icons.Filled.FormatItalic,
+                    label = if (isItalicActive) "Remove italic" else "Italic",
+                    highlighted = isItalicActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_italic_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[i]", "[/i]")) }
+                )
+                FormatActionChip(
+                    icon = Icons.Filled.FormatUnderlined,
+                    label = if (isUnderlineActive) "Remove underline" else "Underline",
+                    highlighted = isUnderlineActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_underline_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[u]", "[/u]")) }
+                )
+                FormatActionChip(
+                    icon = Icons.Filled.FormatStrikethrough,
+                    label = if (isStrikeActive) "Remove strikethrough" else "Strike",
+                    highlighted = isStrikeActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_strike_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[s]", "[/s]")) }
+                )
+                FormatActionChip(
+                    icon = Icons.Filled.Link,
+                    label = if (activeLinkSpan != null) "Edit link" else "Add link",
+                    highlighted = activeLinkSpan != null || showAddLinkDialog,
+                    darkSurface = darkSurface,
+                    testTag = "format_add_link_btn",
+                    onClick = {
+                        editingLinkSpan = activeLinkSpan
+                        if (activeLinkSpan != null) {
+                            linkDisplayText = value.text.substring(activeLinkSpan.openEnd, activeLinkSpan.closeStart)
+                            linkUrlInput = activeLinkSpan.arg
+                        } else {
+                            linkDisplayText = if (selStart < selEnd) value.text.substring(selStart, selEnd) else ""
+                            linkUrlInput = ""
+                        }
+                        linkError = null
+                        showAddLinkDialog = true
+                    }
+                )
+                if (activeLinkSpan != null) {
+                    FormatActionChip(
+                        icon = Icons.Filled.LinkOff,
+                        label = "Remove link",
+                        highlighted = true,
+                        darkSurface = darkSurface,
+                        testTag = "format_remove_link_btn",
+                        onClick = { onValueChange(removeEnclosingSpan(value, activeLinkSpan)) }
+                    )
                 }
-            )
-            FormatActionChip(
-                icon = Icons.Filled.Palette,
-                label = "Color",
-                highlighted = showColorPalette,
-                testTag = "format_color_btn",
-                onClick = { showColorPalette = !showColorPalette }
-            )
+                FormatActionChip(
+                    icon = Icons.Filled.Palette,
+                    label = "Color",
+                    highlighted = showColorPalette || isColorActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_color_btn",
+                    onClick = { showColorPalette = !showColorPalette }
+                )
+            }
+            if (onClose != null) {
+                FormatActionChip(
+                    icon = Icons.Filled.Close,
+                    label = "Hide formatting options",
+                    highlighted = false,
+                    darkSurface = darkSurface,
+                    testTag = "format_close_toolbar_btn",
+                    onClick = {
+                        showColorPalette = false
+                        onClose()
+                    }
+                )
+            }
         }
         Text(
-            text = if (hasSelection) "Tap a style or Link icon to apply" else "Select text to format or add a link",
+            text = when {
+                activeLinkSpan != null -> "Tap unlink icon to remove link, or Link icon to edit"
+                isBoldActive || isItalicActive || isUnderlineActive || isStrikeActive -> "Tap a highlighted style again to turn it off"
+                hasSelection -> "Tap a style or Link icon to apply"
+                else -> "Select text to format or add a link"
+            },
             style = MaterialTheme.typography.labelSmall,
-            color = if (hasSelection) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (hasSelection || activeLinkSpan != null || isBoldActive || isItalicActive || isUnderlineActive || isStrikeActive) {
+                OfficialVerifiedBlue
+            } else {
+                hintTextColor
+            },
             modifier = Modifier.padding(top = 4.dp, start = 2.dp)
         )
 
@@ -982,10 +1123,14 @@ fun RichTextFormattingToolbar(
     }
 
     if (showAddLinkDialog) {
+        val currentEditSpan = editingLinkSpan
         AlertDialog(
-            onDismissRequest = { showAddLinkDialog = false },
+            onDismissRequest = {
+                showAddLinkDialog = false
+                editingLinkSpan = null
+            },
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text("Add Link", fontWeight = FontWeight.Bold) },
+            title = { Text(if (currentEditSpan != null) "Edit or Remove Link" else "Add Link", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1027,13 +1172,14 @@ fun RichTextFormattingToolbar(
                         val label = linkDisplayText.trim().ifBlank { rawUrl }
                         val openTag = "[link=$finalUrl]"
                         val closeTag = "[/link]"
-                        val start = value.selection.min.coerceIn(0, value.text.length)
-                        val end = value.selection.max.coerceIn(start, value.text.length)
                         val inserted = "$openTag$label$closeTag"
-                        val nextText = (value.text.substring(0, start) + inserted + value.text.substring(end)).take(4000)
-                        val nextCursor = (start + inserted.length).coerceAtMost(nextText.length)
+                        val replaceStart = currentEditSpan?.openStart ?: value.selection.min.coerceIn(0, value.text.length)
+                        val replaceEnd = currentEditSpan?.closeEnd ?: value.selection.max.coerceIn(replaceStart, value.text.length)
+                        val nextText = (value.text.substring(0, replaceStart) + inserted + value.text.substring(replaceEnd)).take(4000)
+                        val nextCursor = (replaceStart + inserted.length).coerceAtMost(nextText.length)
                         onValueChange(TextFieldValue(text = nextText, selection = TextRange(nextCursor)))
                         showAddLinkDialog = false
+                        editingLinkSpan = null
                     },
                     modifier = Modifier.testTag("add_link_confirm_btn")
                 ) {
@@ -1041,8 +1187,27 @@ fun RichTextFormattingToolbar(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddLinkDialog = false }) {
-                    Text("Cancel")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (currentEditSpan != null) {
+                        TextButton(
+                            onClick = {
+                                onValueChange(removeEnclosingSpan(value, currentEditSpan))
+                                showAddLinkDialog = false
+                                editingLinkSpan = null
+                            },
+                            modifier = Modifier.testTag("add_link_remove_btn")
+                        ) {
+                            Text("Remove Link", color = Color(0xFFEF4444))
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showAddLinkDialog = false
+                            editingLinkSpan = null
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
                 }
             }
         )
@@ -1054,24 +1219,32 @@ private fun FormatActionChip(
     icon: ImageVector,
     label: String,
     highlighted: Boolean,
+    darkSurface: Boolean = false,
     testTag: String,
     onClick: () -> Unit
 ) {
+    val bgColor = when {
+        highlighted -> OfficialVerifiedBlue.copy(alpha = 0.22f)
+        darkSurface -> Color(0xFF232A30)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val strokeColor = when {
+        highlighted -> OfficialVerifiedBlue.copy(alpha = 0.72f)
+        darkSurface -> Color.White.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    }
+    val iconTint = when {
+        highlighted -> OfficialVerifiedBlue
+        darkSurface -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Surface(
-        color = if (highlighted) {
-            OfficialVerifiedBlue.copy(alpha = 0.18f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
+        color = bgColor,
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .height(34.dp)
-            .border(
-                1.dp,
-                if (highlighted) OfficialVerifiedBlue.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                RoundedCornerShape(10.dp)
-            )
+            .border(1.dp, strokeColor, RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
@@ -1083,7 +1256,7 @@ private fun FormatActionChip(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (highlighted) OfficialVerifiedBlue else MaterialTheme.colorScheme.onSurface,
+                tint = iconTint,
                 modifier = Modifier.size(18.dp)
             )
         }

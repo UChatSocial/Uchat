@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.draw.blur
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -321,9 +323,15 @@ fun ChatContactInfoScreen(
 
     val contactGlassState = rememberLiquidGlassState()
     val rootBackdropContent: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {
+        val menuBlurModifier = if (showOverflowMenu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.blur(18.dp)
+        } else {
+            Modifier
+        }
         androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .then(menuBlurModifier)
                 .liquidGlassSource(contactGlassState, recordEnabled = showOverflowMenu)
         ) {
             val viewportHeight = maxHeight
@@ -794,10 +802,16 @@ fun ChatContactInfoScreen(
         }
 
         // Sticky Pinned Top Navigation Bar with smooth collapsing circular avatar + name on scroll
+        val topBarBlurModifier = if (showOverflowMenu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.blur(12.dp)
+        } else {
+            Modifier
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .then(topBarBlurModifier)
                 .background(
                     (if (isDark) Color(0xFF000000) else MaterialTheme.colorScheme.surface)
                         .copy(alpha = (0.92f * collapsedHeaderAlpha).coerceIn(0f, 0.92f))
@@ -930,7 +944,10 @@ fun ChatContactInfoScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDark) 0.16f else 0.08f))
+                    .background(
+                        if (isDark) Color.Black.copy(alpha = 0.42f)
+                        else Color(0xFF0F172A).copy(alpha = 0.16f)
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -940,7 +957,7 @@ fun ChatContactInfoScreen(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 8.dp, end = 12.dp)
+                        .padding(top = 60.dp, end = 16.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -1340,21 +1357,21 @@ private fun LiquidGlassOptionMenuCard(
     val glassTintBrush = if (isDark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0x88090B0E),
-                Color(0x70030406),
-                Color(0x86050608)
+                Color(0xD814171D),
+                Color(0xC80B0D12),
+                Color(0xDC080A0D)
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xB4FFFFFF),
-                Color(0x9EF8FAFC)
+                Color(0xECFFFFFF),
+                Color(0xE2F1F5F9)
             )
         )
     }
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.10f)
-    val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.85f)
+    val sectionBandColor = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
 
     LiquidGlassSurface(
         glassState = glassState,
@@ -1362,20 +1379,20 @@ private fun LiquidGlassOptionMenuCard(
         blurRadius = 26.dp,
         captureOnceOnOpen = true,
         tintBrush = glassTintBrush,
-        fallbackTintColor = if (isDark) Color(0xCE050608) else Color(0xE0FFFFFF),
+        fallbackTintColor = if (isDark) Color(0xE60B0D12) else Color(0xF2F8FAFC),
         borderWidth = 1.dp,
         borderColor = borderColor,
-        topHighlightColor = Color.White.copy(alpha = if (isDark) 0.34f else 0.75f),
-        leftHighlightColor = Color.White.copy(alpha = if (isDark) 0.24f else 0.65f),
+        topHighlightColor = Color.White.copy(alpha = if (isDark) 0.36f else 0.90f),
+        leftHighlightColor = Color.White.copy(alpha = if (isDark) 0.22f else 0.72f),
         highlightInset = 14.dp,
         modifier = Modifier
-            .width(248.dp)
+            .width(276.dp)
             .wrapContentHeight()
             .shadow(
-                elevation = 20.dp,
+                elevation = 24.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.45f),
-                spotColor = Color.Black.copy(alpha = 0.55f)
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.65f else 0.22f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.75f else 0.24f)
             )
             .testTag("contact_liquid_glass_menu")
     ) {

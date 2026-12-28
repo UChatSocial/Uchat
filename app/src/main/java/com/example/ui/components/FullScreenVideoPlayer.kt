@@ -1262,8 +1262,10 @@ private fun PlayerSettingToggleRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = Color(0xFF25D366),
-                uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
-                uncheckedTrackColor = Color.White.copy(alpha = 0.22f)
+                checkedBorderColor = Color(0xFF25D366),
+                uncheckedThumbColor = Color(0xFFE5E7EB),
+                uncheckedTrackColor = Color(0xFF374151),
+                uncheckedBorderColor = Color.White.copy(alpha = 0.55f)
             )
         )
     }

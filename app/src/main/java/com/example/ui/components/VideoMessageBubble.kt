@@ -73,6 +73,7 @@ fun VideoMessageBubble(
     message: ChatMessage,
     isMine: Boolean,
     cornerRadius: Dp = 14.dp,
+    fillContainerWidth: Boolean = false,
     overlayFooter: (@Composable BoxScope.() -> Unit)? = null,
     onPlayVideo: (File) -> Unit,
     onDownloadVideo: () -> Unit,
@@ -186,9 +187,15 @@ fun VideoMessageBubble(
 
     val shape = RoundedCornerShape(cornerRadius)
 
+    val widthModifier = if (fillContainerWidth) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier.width(bubbleWidthDp)
+    }
+
     Box(
         modifier = modifier
-            .width(bubbleWidthDp)
+            .then(widthModifier)
             .height(bubbleHeightDp)
             .clip(shape)
             .background(Color(0xFF0E151C))

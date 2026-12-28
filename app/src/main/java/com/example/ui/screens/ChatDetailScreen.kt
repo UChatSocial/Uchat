@@ -707,6 +707,20 @@ fun ChatDetailScreen(
     val chatGlassState = com.example.ui.components.rememberLiquidGlassState()
     var overflowMenuAnchorTopDp by remember { mutableStateOf(96.dp) }
     val isDarkChatTheme = LocalUChatColors.current.isDarkTheme
+    val effectiveWallpaperStyle = perChatTheme?.wallpaperId ?: settings.wallpaperStyle
+    val effectiveWallpaperBrightness = perChatTheme?.brightness ?: 1.0f
+    val activeWallpaperPreset = remember(effectiveWallpaperStyle) {
+        com.example.ui.components.wallpaperPresetForId(effectiveWallpaperStyle)
+    }
+    val isLiveWallpaperActive = activeWallpaperPreset.isLive && perChatTheme?.customWallpaperPath.isNullOrBlank() && effectiveWallpaperStyle != "custom"
+    val isDarkWallpaperSurface = remember(effectiveWallpaperStyle, effectiveWallpaperBrightness, isDarkChatTheme, perChatTheme?.customWallpaperPath) {
+        val styleForCheck = if (!perChatTheme?.customWallpaperPath.isNullOrBlank()) "custom" else effectiveWallpaperStyle
+        com.example.ui.components.isWallpaperVisuallyDark(
+            wallpaperStyle = styleForCheck,
+            appIsDark = isDarkChatTheme,
+            brightness = effectiveWallpaperBrightness
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -1175,8 +1189,9 @@ fun ChatDetailScreen(
             }
             }
 
-            // Smooth subtle fade veil underneath the floating composer pill
-            val bottomFadeBase = if (isDarkChatTheme) Color.Black else Color.White
+            // Smooth subtle fade veil underneath the floating composer pill (adapts to dark/live wallpapers in Light Theme!)
+            val bottomFadeBase = if (isDarkWallpaperSurface) Color.Black else Color.White
+            val bottomVeilAlphaScale = if (isLiveWallpaperActive && !isDarkChatTheme) 0.45f else 1.0f
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1186,9 +1201,9 @@ fun ChatDetailScreen(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.00f to Color.Transparent,
-                                0.30f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.14f else 0.34f),
-                                0.70f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.22f else 0.68f),
-                                1.00f to bottomFadeBase.copy(alpha = if (showStickerTray) 0.26f else 0.90f)
+                                0.30f to bottomFadeBase.copy(alpha = (if (showStickerTray) 0.14f else 0.30f) * bottomVeilAlphaScale),
+                                0.70f to bottomFadeBase.copy(alpha = (if (showStickerTray) 0.22f else 0.56f) * bottomVeilAlphaScale),
+                                1.00f to bottomFadeBase.copy(alpha = (if (showStickerTray) 0.26f else 0.78f) * bottomVeilAlphaScale)
                             )
                         )
                     )
@@ -1415,41 +1430,23 @@ fun ChatDetailScreen(
                                 onValueChange = { composerText = it }
                             )
                         }
-                        val isDark = LocalUChatColors.current.isDarkTheme
+                        val isDark = isDarkWallpaperSurface
                         val isMultiLineComposer = composerText.text.contains('\n') || composerText.text.length > 34
                         val pillShape = if (isMultiLineComposer) RoundedCornerShape(26.dp) else RoundedCornerShape(percent = 50)
-                        // Exact PDF #1 Glass Message Box specs:
-                        // bg: rgba(28, 28, 30, 0.55) dark, border: 1dp rgba(255,255,255,0.14), top inset highlight 0.10
-                        val pillContainerBrush = if (isDark) {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0x9C28282C),
-                                    Color(0x8C1C1C1E),
-                                    Color(0x96141416)
-                                )
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xD9FFFFFF),
-                                    Color(0xB8F8FAFC)
-                                )
-                            )
-                        }
                         val pillBorderColor = if (composerFocused || showStickerTray) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.58f)
                         } else if (isDark) {
-                            Color.White.copy(alpha = 0.14f)
+                            Color.White.copy(alpha = 0.18f)
                         } else {
                             Color.Black.copy(alpha = 0.10f)
                         }
                         val topHighlightColor = if (isDark) {
-                            Color.White.copy(alpha = 0.10f)
+                            Color.White.copy(alpha = 0.16f)
                         } else {
                             Color.White.copy(alpha = 0.78f)
                         }
-                        val composerIconTint = if (isDark) Color(0xFF98989E) else Color(0xFF5F6368)
-                        val placeholderColor = if (isDark) Color(0xFF7D7D82) else Color(0xFF6B7280)
+                        val composerIconTint = if (isDark) Color(0xFFB4B4BC) else Color(0xFF5F6368)
+                        val placeholderColor = if (isDark) Color(0xFF8E8E94) else Color(0xFF6B7280)
                         val actionCircleColor = MaterialTheme.colorScheme.primary
                         val actionCircleContentColor = MaterialTheme.colorScheme.onPrimary
 
@@ -1474,9 +1471,9 @@ fun ChatDetailScreen(
                         val pillTintBrush = if (isDark) {
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0x7A2A2A2E),
-                                    Color(0x681A1A1E),
-                                    Color(0x76121215)
+                                    Color(0x94242428),
+                                    Color(0x82141418),
+                                    Color(0x8C0E0E11)
                                 )
                             )
                         } else {
@@ -3152,6 +3149,7 @@ fun ChatDetailScreen(
         com.example.ui.components.VideoPreviewTrimmerOverlay(
             videoUri = selectedVideoUri,
             recipientLabel = if (isSelfChat) "Me (You)" else liveChatTitle,
+            canFormatRichText = canFormatRichText,
             onDismiss = { pendingVideoPreviewUri = null },
             onSend = { caption, trimStartMs, trimEndMs ->
                 pendingVideoPreviewUri = null
@@ -3513,12 +3511,19 @@ private fun MessageBubbleItem(
             val isWhatsAppMediaBubble = isWhatsAppImageBubble || isWhatsAppVideoBubble
             val isCaptionlessImage = isWhatsAppMediaBubble && message.text.isBlank()
 
+            val hasVideoCaption = isWhatsAppVideoBubble && message.text.isNotBlank()
             Surface(
                 color = if (bubbleGradientBrush != null) Color.Transparent else bubbleColor,
                 shape = bubbleShape,
                 shadowElevation = if (!extended.isDarkTheme) 1.5.dp else 0.dp,
                 modifier = Modifier
-                    .widthIn(min = if (isWhatsAppMediaBubble) 180.dp else 96.dp, max = if (isWhatsAppMediaBubble) 316.dp else 304.dp)
+                    .then(
+                        if (hasVideoCaption) {
+                            Modifier.width(276.dp)
+                        } else {
+                            Modifier.widthIn(min = if (isWhatsAppMediaBubble) 180.dp else 96.dp, max = if (isWhatsAppMediaBubble) 316.dp else 304.dp)
+                        }
+                    )
                     .then(
                         if (bubbleGradientBrush != null) Modifier.background(bubbleGradientBrush, bubbleShape)
                         else Modifier
@@ -3720,6 +3725,7 @@ private fun MessageBubbleItem(
                                     message = message,
                                     isMine = isMine,
                                     cornerRadius = 14.dp,
+                                    fillContainerWidth = message.text.isNotBlank(),
                                     overlayFooter = if (isCaptionlessImage) {
                                         {
                                             Row(

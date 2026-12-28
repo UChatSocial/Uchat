@@ -269,100 +269,101 @@ val UChatWallpaperPresets = listOf(
         badgeLabel = "LIVE"
     ),
 
-    // ===== 3. Static Presets (AI-generated portrait wallpapers) =====
+    // ===== 3. Static Presets (Light, airy portrait wallpapers) =====
     ChatWallpaperPreset(
-        id = "static_aurora_peaks",
-        name = "Aurora Peaks",
-        lightGradient = listOf(Color(0xFF042F2E), Color(0xFF0F172A)),
-        darkGradient = listOf(Color(0xFF042F2E), Color(0xFF0F172A)),
-        strokeAccentLight = Color(0xFF2DD4BF),
-        strokeAccentDark = Color(0xFF2DD4BF),
+        id = "static_morning_mist",
+        name = "Morning Mist",
+        lightGradient = listOf(Color(0xFFF6F7EE), Color(0xFFE1F0F8)),
+        darkGradient = listOf(Color(0xFFEDF2F7), Color(0xFFD8E8F2)),
+        strokeAccentLight = Color(0xFF60A5FA),
+        strokeAccentDark = Color(0xFF93C5FD),
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_aurora_peaks
+        staticDrawableRes = R.drawable.img_wp_light_morning_mist
     ),
     ChatWallpaperPreset(
-        id = "static_bioluminescent",
-        name = "Blue Bay",
-        lightGradient = listOf(Color(0xFF020617), Color(0xFF0C4A6E)),
-        darkGradient = listOf(Color(0xFF020617), Color(0xFF0C4A6E)),
-        strokeAccentLight = Color(0xFF38BDF8),
-        strokeAccentDark = Color(0xFF38BDF8),
+        id = "static_sage_breeze",
+        name = "Sage Breeze",
+        lightGradient = listOf(Color(0xFFF7F6EF), Color(0xFFE6EFE8)),
+        darkGradient = listOf(Color(0xFFECF2EC), Color(0xFFD9E6DC)),
+        strokeAccentLight = Color(0xFF4ADE80),
+        strokeAccentDark = Color(0xFF86EFAC),
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_bioluminescent_shore
+        staticDrawableRes = R.drawable.img_wp_light_sage_breeze
     ),
     ChatWallpaperPreset(
-        id = "static_velvet_nebula",
-        name = "Velvet Nebula",
-        lightGradient = listOf(Color(0xFF090314), Color(0xFF3B0764)),
-        darkGradient = listOf(Color(0xFF090314), Color(0xFF3B0764)),
-        strokeAccentLight = Color(0xFFC084FC),
-        strokeAccentDark = Color(0xFFC084FC),
+        id = "static_peach_clouds",
+        name = "Peach Sky",
+        lightGradient = listOf(Color(0xFFF2ECF8), Color(0xFFFDE6DA)),
+        darkGradient = listOf(Color(0xFFECE6F2), Color(0xFFF6DDD0)),
+        strokeAccentLight = Color(0xFFFDBA74),
+        strokeAccentDark = Color(0xFFFBCFE8),
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_velvet_nebula
+        staticDrawableRes = R.drawable.img_wp_light_peach_clouds
     ),
     ChatWallpaperPreset(
-        id = "static_emerald_mist",
-        name = "Misty Pines",
-        lightGradient = listOf(Color(0xFF052E16), Color(0xFF1E293B)),
-        darkGradient = listOf(Color(0xFF052E16), Color(0xFF1E293B)),
-        strokeAccentLight = Color(0xFF34D399),
-        strokeAccentDark = Color(0xFF34D399),
+        id = "static_pearl_waves",
+        name = "Pearl Waves",
+        lightGradient = listOf(Color(0xFFF8FAFC), Color(0xFFE4ECF7)),
+        darkGradient = listOf(Color(0xFFEEF2F7), Color(0xFFDDE6F2)),
+        strokeAccentLight = Color(0xFF94A3B8),
+        strokeAccentDark = Color(0xFFCBD5E1),
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_emerald_mist
+        staticDrawableRes = R.drawable.img_wp_light_pearl_waves
     ),
     ChatWallpaperPreset(
-        id = "static_amber_dunes",
-        name = "Golden Dunes",
-        lightGradient = listOf(Color(0xFF1C1917), Color(0xFF78350F)),
-        darkGradient = listOf(Color(0xFF1C1917), Color(0xFF78350F)),
-        strokeAccentLight = Color(0xFFFBBF24),
-        strokeAccentDark = Color(0xFFFBBF24),
+        id = "static_sand_dunes",
+        name = "Sunlit Dunes",
+        lightGradient = listOf(Color(0xFFFAF6EE), Color(0xFFEEDCC2)),
+        darkGradient = listOf(Color(0xFFF2ECE0), Color(0xFFE3CEA9)),
+        strokeAccentLight = Color(0xFFD97706),
+        strokeAccentDark = Color(0xFFFCD34D),
         patternStyle = DoodlePatternStyle.NONE,
         section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_amber_dunes
-    ),
-    ChatWallpaperPreset(
-        id = "static_midnight_cherry",
-        name = "Night Blossom",
-        lightGradient = listOf(Color(0xFF090C1C), Color(0xFF1B1F3A)),
-        darkGradient = listOf(Color(0xFF060812), Color(0xFF141830)),
-        strokeAccentLight = Color(0xFFF9A8D4),
-        strokeAccentDark = Color(0xFFF472B6),
-        patternStyle = DoodlePatternStyle.NONE,
-        section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_midnight_cherry
-    ),
-    ChatWallpaperPreset(
-        id = "static_obsidian_prism",
-        name = "Obsidian Prism",
-        lightGradient = listOf(Color(0xFF000000), Color(0xFF1E1B4B)),
-        darkGradient = listOf(Color(0xFF000000), Color(0xFF161333)),
-        strokeAccentLight = Color(0xFFA78BFA),
-        strokeAccentDark = Color(0xFF818CF8),
-        patternStyle = DoodlePatternStyle.NONE,
-        section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_obsidian_prism
-    ),
-    ChatWallpaperPreset(
-        id = "static_cosmic_eclipse",
-        name = "Solar Eclipse",
-        lightGradient = listOf(Color(0xFF000000), Color(0xFF0F172A)),
-        darkGradient = listOf(Color(0xFF000000), Color(0xFF0A0F1D)),
-        strokeAccentLight = Color(0xFFBAE6FD),
-        strokeAccentDark = Color(0xFF7DD3FC),
-        patternStyle = DoodlePatternStyle.NONE,
-        section = WallpaperSection.STATIC,
-        staticDrawableRes = R.drawable.img_wp_cosmic_eclipse
+        staticDrawableRes = R.drawable.img_wp_light_sand_dunes
     )
 )
 
-fun wallpaperPresetForId(id: String?): ChatWallpaperPreset =
-    UChatWallpaperPresets.firstOrNull { it.id.equals(id, ignoreCase = true) }
-        ?: UChatWallpaperPresets.first()
+fun wallpaperPresetForId(id: String?): ChatWallpaperPreset {
+    val normalized = id?.trim()?.lowercase().orEmpty()
+    UChatWallpaperPresets.firstOrNull { it.id.equals(normalized, ignoreCase = true) }?.let { return it }
+    // Gracefully map retired dark static preset IDs to bright light equivalents
+    val legacyMapped = when (normalized) {
+        "static_aurora_peaks", "static_bioluminescent" -> "static_morning_mist"
+        "static_emerald_mist" -> "static_sage_breeze"
+        "static_midnight_cherry" -> "static_peach_clouds"
+        "static_velvet_nebula", "static_obsidian_prism", "static_cosmic_eclipse" -> "static_pearl_waves"
+        "static_amber_dunes" -> "static_sand_dunes"
+        else -> null
+    }
+    if (legacyMapped != null) {
+        UChatWallpaperPresets.firstOrNull { it.id == legacyMapped }?.let { return it }
+    }
+    return UChatWallpaperPresets.first()
+}
+
+/**
+ * Returns true when the active chat wallpaper surface appears visually dark so the floating
+ * composer pill, icons, placeholder, and bottom scrim stay harmonious even in Light Theme.
+ */
+fun isWallpaperVisuallyDark(
+    wallpaperStyle: String?,
+    appIsDark: Boolean,
+    brightness: Float = 1.0f
+): Boolean {
+    if (appIsDark) return true
+    if (brightness.coerceIn(0.2f, 1.0f) < 0.56f) return true
+    if (wallpaperStyle.equals("custom", ignoreCase = true)) return false
+    val preset = wallpaperPresetForId(wallpaperStyle)
+    if (preset.isLive) return true
+    val colors = preset.lightGradient
+    if (colors.isEmpty()) return false
+    val avgLum = colors.map { 0.2126f * it.red + 0.7152f * it.green + 0.0722f * it.blue }.average().toFloat()
+    return avgLum < 0.42f
+}
 
 private fun decodeSampledWallpaper(path: String, maxDim: Int = 1280): Bitmap? {
     return runCatching {

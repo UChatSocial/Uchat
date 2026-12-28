@@ -118,8 +118,8 @@ fun AppIconPickerSection(
 
         Spacer(Modifier.height(14.dp))
 
-        // 3-Column Grid of All 7 App Icons (Default + 6 Custom Themes)
-        val rows = UChatAppIcon.entries.chunked(3)
+        // 3-Column Grid of All Active App Icons (Default + 6 Custom Themes)
+        val rows = UChatAppIcon.pickerEntries.chunked(3)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             rows.forEach { rowItems ->
                 Row(
@@ -169,7 +169,15 @@ fun AppIconPickerSection(
             Spacer(Modifier.width(12.dp))
             Switch(
                 checked = syncAccentWithIcon,
-                onCheckedChange = onToggleSyncAccent
+                onCheckedChange = onToggleSyncAccent,
+                colors = androidx.compose.material3.SwitchDefaults.colors(
+                    checkedThumbColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHighest,
+                    uncheckedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.outline
+                )
             )
         }
 

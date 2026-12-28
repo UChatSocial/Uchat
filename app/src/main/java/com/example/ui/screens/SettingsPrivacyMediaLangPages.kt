@@ -237,6 +237,14 @@ fun PrivacyAndSafetySubpage(
                                     AppLockManager.openFlow(AppLockMode.DISABLE_VERIFY)
                                 }
                             },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                            ),
                             modifier = Modifier.testTag("privacy_app_lock_switch")
                         )
                     }
@@ -332,6 +340,14 @@ fun PrivacyAndSafetySubpage(
                                     onCheckedChange = { enabled ->
                                         AppLockManager.setBiometricEnabled(context, enabled)
                                     },
+                                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                        checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                                    ),
                                     modifier = Modifier.testTag("privacy_app_lock_biometric_switch")
                                 )
                             }
@@ -400,6 +416,14 @@ fun PrivacyAndSafetySubpage(
                                 onCheckedChange = { enabled ->
                                     viewModel.updateNoOneCanReply(enabled)
                                 },
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                                ),
                                 modifier = Modifier.testTag("privacy_no_one_can_reply_switch")
                             )
                         }
@@ -1539,7 +1563,18 @@ internal fun GlassSwitchRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline
+            )
+        )
     }
 }
 

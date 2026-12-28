@@ -93,8 +93,13 @@ enum class UChatAppIcon(
     );
 
     companion object {
-        fun fromId(id: String?): UChatAppIcon =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DEFAULT
+        val pickerEntries: List<UChatAppIcon>
+            get() = entries.filter { it != CHRISTMAS }
+
+        fun fromId(id: String?): UChatAppIcon {
+            val found = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DEFAULT
+            return if (found == CHRISTMAS) DEFAULT else found
+        }
     }
 }
 
@@ -114,7 +119,11 @@ object AppIconManager {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _syncAccentWithIcon.value = prefs.getBoolean(KEY_SYNC_ACCENT, true)
         val savedId = prefs.getString(KEY_SELECTED_ICON, null)
-        _currentIcon.value = UChatAppIcon.fromId(savedId)
+        val resolved = UChatAppIcon.fromId(savedId)
+        _currentIcon.value = resolved
+        if (savedId.equals(UChatAppIcon.CHRISTMAS.id, ignoreCase = true)) {
+            selectIcon(appContext, UChatAppIcon.DEFAULT)
+        }
     }
 
     /**
@@ -130,6 +139,10 @@ object AppIconManager {
                 pm.getComponentEnabledSetting(ComponentName(pkg, icon.aliasClassName))
             }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
             state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        if (enabledFromSystem == UChatAppIcon.CHRISTMAS) {
+            selectIcon(appContext, UChatAppIcon.DEFAULT)
+            return
         }
         if (enabledFromSystem != null && enabledFromSystem != _currentIcon.value) {
             _currentIcon.value = enabledFromSystem

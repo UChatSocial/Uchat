@@ -15,22 +15,26 @@ object SeasonalUiManager {
     @Volatile
     private var appContext: Context? = null
 
-    private val _christmasHeaderEnabled = MutableStateFlow(true)
+    private val _christmasHeaderEnabled = MutableStateFlow(false)
     val christmasHeaderEnabled: StateFlow<Boolean> = _christmasHeaderEnabled.asStateFlow()
 
     fun initialize(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        _christmasHeaderEnabled.value = prefs.getBoolean(KEY_CHRISTMAS_HEADER, true)
+        _christmasHeaderEnabled.value = false
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_CHRISTMAS_HEADER, false)
+            .apply()
     }
 
     fun setChristmasHeaderEnabled(enabled: Boolean, context: Context? = null) {
-        _christmasHeaderEnabled.value = enabled
+        // Christmas seasonal banner has been retired from UChat
+        _christmasHeaderEnabled.value = false
         val ctx = context?.applicationContext ?: appContext ?: return
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_CHRISTMAS_HEADER, enabled)
+            .putBoolean(KEY_CHRISTMAS_HEADER, false)
             .apply()
     }
 }

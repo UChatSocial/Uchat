@@ -73,6 +73,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -136,6 +138,7 @@ object VideoPreviewTrimmerController {
         val key: Any,
         val videoUri: Uri,
         val recipientLabel: String,
+        val canFormatRichText: Boolean,
         onDismiss: () -> Unit,
         onSend: (caption: String, trimStartMs: Long, trimEndMs: Long) -> Unit
     ) {
@@ -161,18 +164,20 @@ object VideoPreviewTrimmerController {
 fun VideoPreviewTrimmerOverlay(
     videoUri: Uri,
     recipientLabel: String,
+    canFormatRichText: Boolean = false,
     onDismiss: () -> Unit,
     onSend: (caption: String, trimStartMs: Long, trimEndMs: Long) -> Unit
 ) {
     val ownerKey = remember(videoUri) { Any() }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnSend by rememberUpdatedState(onSend)
-    DisposableEffect(ownerKey, videoUri) {
+    DisposableEffect(ownerKey, videoUri, canFormatRichText) {
         VideoPreviewTrimmerController.show(
             VideoPreviewTrimmerController.Entry(
                 key = ownerKey,
                 videoUri = videoUri,
                 recipientLabel = recipientLabel,
+                canFormatRichText = canFormatRichText,
                 onDismiss = { latestOnDismiss() },
                 onSend = { caption, start, end -> latestOnSend(caption, start, end) }
             )
@@ -189,6 +194,7 @@ fun VideoPreviewTrimmerHost() {
     VideoPreviewTrimmerContent(
         videoUri = entry.videoUri,
         recipientLabel = entry.recipientLabel,
+        canFormatRichText = entry.canFormatRichText,
         onDismiss = entry.onDismiss,
         onSend = entry.onSend
     )
@@ -198,13 +204,15 @@ fun VideoPreviewTrimmerHost() {
 private fun VideoPreviewTrimmerContent(
     videoUri: Uri,
     recipientLabel: String,
+    canFormatRichText: Boolean,
     onDismiss: () -> Unit,
     onSend: (caption: String, trimStartMs: Long, trimEndMs: Long) -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
 
-    var caption by remember { mutableStateOf("") }
+    var caption by remember { mutableStateOf(TextFieldValue("")) }
+    var showFormattingBar by remember(canFormatRichText) { mutableStateOf(canFormatRichText) }
     var isPrepared by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isDraggingTrim by remember { mutableStateOf(false) }
@@ -642,6 +650,17 @@ private fun VideoPreviewTrimmerContent(
                     )
                 }
 
+                // Rich Text Formatting Bar for Admin & Affiliate accounts (collapsible via X button)
+                if (canFormatRichText && showFormattingBar) {
+                    RichTextFormattingToolbar(
+                        value = caption,
+                        onValueChange = { caption = it },
+                        darkSurface = true,
+                        onClose = { showFormattingBar = false },
+                        modifier = Modifier.background(Color(0xFF12171B), RoundedCornerShape(16.dp))
+                    )
+                }
+
                 // Caption Pill
                 Surface(
                     color = Color(0xFF1F272B),
@@ -651,17 +670,25 @@ private fun VideoPreviewTrimmerContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(start = 16.dp, end = if (canFormatRichText && !showFormattingBar) 8.dp else 16.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicTextField(
                             value = caption,
-                            onValueChange = { if (it.length <= 1024) caption = it },
+                            onValueChange = { next ->
+                                caption = if (canFormatRichText) {
+                                    cleanupEmptyRichTagsOnDelete(caption, next, maxLength = 4000)
+                                } else {
+                                    if (next.text.length <= 1024) next
+                                    else next.copy(text = next.text.take(1024))
+                                }
+                            },
+                            visualTransformation = if (canFormatRichText) RichTextVisualTransformation else VisualTransformation.None,
                             textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
                             cursorBrush = SolidColor(Color(0xFF25D366)),
                             maxLines = 3,
                             decorationBox = { inner ->
-                                if (caption.isEmpty()) {
+                                if (caption.text.isEmpty()) {
                                     Text(
                                         text = "Add a caption...",
                                         color = Color.White.copy(alpha = 0.54f),
@@ -672,8 +699,29 @@ private fun VideoPreviewTrimmerContent(
                             },
                             modifier = Modifier
                                 .weight(1f)
+                                .padding(vertical = 4.dp)
                                 .testTag("video_trimmer_caption_input")
                         )
+                        if (canFormatRichText && !showFormattingBar) {
+                            Surface(
+                                color = Color(0xFF2A353B),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showFormattingBar = true }
+                                    .testTag("video_trimmer_show_format_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Aa",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -734,7 +782,7 @@ private fun VideoPreviewTrimmerContent(
                                 .clickable(enabled = canSend) {
                                     runCatching { mediaPlayerRef?.pause() }
                                     isPlaying = false
-                                    onSend(caption.trim(), trimStartMs, trimEndMs)
+                                    onSend(caption.text.trim(), trimStartMs, trimEndMs)
                                 }
                                 .testTag("video_trimmer_send_button")
                         ) {
