@@ -7360,6 +7360,70 @@ $fn$;
 
 grant execute on function public.uchat_admin_list_members() to anon, authenticated;
 
+-- ============================================================================
+-- UChat Stories (Admin & Affiliates upload; All authenticated users view)
+-- ============================================================================
+create table if not exists public.stories (
+  id uuid primary key default gen_random_uuid(),
+  author_id text not null,
+  media_url text not null,
+  media_type text not null default 'image' check (media_type in ('image', 'video')),
+  caption text not null default '',
+  overlays_json jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '24 hours')
+);
+
+create index if not exists idx_stories_expires_created
+  on public.stories (expires_at desc, created_at asc);
+
+create index if not exists idx_stories_author
+  on public.stories (author_id, created_at desc);
+
+alter table public.stories enable row level security;
+
+create or replace function public.uchat_can_post_story(p_uid text default public.uchat_uid())
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = p_uid
+      and (
+        p.is_admin = true
+        or p.username_lower = 'uchat'
+        or coalesce(p.is_affiliate, false) = true
+      )
+  );
+$fn$;
+
+grant execute on function public.uchat_can_post_story(text) to anon, authenticated;
+
+drop policy if exists "stories_select_active" on public.stories;
+create policy "stories_select_active" on public.stories
+  for select to anon, authenticated
+  using (public.uchat_uid() is not null and expires_at > now());
+
+drop policy if exists "stories_insert_privileged" on public.stories;
+create policy "stories_insert_privileged" on public.stories
+  for insert to anon, authenticated
+  with check (
+    public.uchat_uid() = author_id
+    and public.uchat_can_post_story(public.uchat_uid())
+  );
+
+drop policy if exists "stories_delete_owner_or_admin" on public.stories;
+create policy "stories_delete_owner_or_admin" on public.stories
+  for delete to anon, authenticated
+  using (
+    public.uchat_uid() = author_id
+    or public.uchat_is_admin(public.uchat_uid())
+  );
+
 notify pgrst, 'reload schema';
 
 

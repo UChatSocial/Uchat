@@ -324,6 +324,7 @@ fun ChatDetailScreen(
     }
 
     var composerText by remember(conversation.id) { mutableStateOf(TextFieldValue("")) }
+    var showChatFormattingBar by remember(conversation.id) { mutableStateOf(true) }
     var pendingPrivilegedSendDraft by remember(conversation.id) { mutableStateOf<TextFieldValue?>(null) }
     var replyTarget by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
@@ -1424,10 +1425,12 @@ fun ChatDetailScreen(
                             }
                         )
                     } else {
-                        if (canFormatRichText) {
+                        if (canFormatRichText && showChatFormattingBar) {
                             RichTextFormattingToolbar(
                                 value = composerText,
-                                onValueChange = { composerText = it }
+                                onValueChange = { composerText = it },
+                                darkSurface = isDarkWallpaperSurface,
+                                onClose = { showChatFormattingBar = false }
                             )
                         }
                         val isDark = isDarkWallpaperSurface
@@ -1634,6 +1637,24 @@ fun ChatDetailScreen(
                                                         composerFocusRequester.requestFocus()
                                                         keyboardController?.show()
                                                     }
+                                            )
+                                        }
+                                    }
+
+                                    if (canFormatRichText && !showChatFormattingBar) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(width = 36.dp, height = 42.dp)
+                                                .clip(CircleShape)
+                                                .clickable { showChatFormattingBar = true }
+                                                .testTag("composer_show_format_button")
+                                        ) {
+                                            Text(
+                                                text = "Aa",
+                                                color = composerIconTint,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }

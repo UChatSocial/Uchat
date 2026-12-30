@@ -68,6 +68,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -76,25 +77,31 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.LocalUChatColors
+import com.example.ui.theme.PlusJakartaSansFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
 
 private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
+private val SIZE_TAG_ARG_REGEX = Regex("""^\d{1,2}$""")
+private val FONT_TAG_ARG_REGEX = Regex("""^[a-z0-9_]{1,24}$""", RegexOption.IGNORE_CASE)
 private val RICH_TAG_TOKEN_REGEX = Regex(
-    """\[(/?)(b|i|u|s|color|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]""",
+    """\[(/?)(b|i|u|s|sup|sub|color|size|font|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]""",
     RegexOption.IGNORE_CASE
 )
 private val RICH_OR_SPECIAL_TOKEN_REGEX = Regex(
-    """\[(/?)(b|i|u|s|color|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]|\[ue:([a-z0-9_]+)\]""",
+    """\[(/?)(b|i|u|s|sup|sub|color|size|font|link)(?:=(#[0-9A-Fa-f]{6}|[^\]\s]+))?\]|\[ue:([a-z0-9_]+)\]""",
     RegexOption.IGNORE_CASE
 )
 private val EMPTY_RICH_TAG_PAIR_REGEX = Regex(
-    """\[(b|i|u|s)\]\s*\[/\1\]|\[color=#[0-9A-Fa-f]{6}\]\s*\[/color\]|\[link=[^\]\s]+\]\s*\[/link\]""",
+    """\[(b|i|u|s|sup|sub)\]\s*\[/\1\]|\[color=#[0-9A-Fa-f]{6}\]\s*\[/color\]|\[size=\d{1,2}\]\s*\[/size\]|\[font=[a-z0-9_]{1,24}\]\s*\[/font\]|\[link=[^\]\s]+\]\s*\[/link\]""",
     RegexOption.IGNORE_CASE
 )
 
@@ -123,6 +130,32 @@ val RichTextColorPalette = listOf(
     RichTextColorSwatch("Pink", "#EC4899", Color(0xFFEC4899))
 )
 
+val OutfitFontFamily = FontFamily(Font(R.font.outfit, FontWeight.Normal))
+
+data class RichTextFontOption(
+    val key: String,
+    val label: String,
+    val family: FontFamily
+)
+
+val RichTextFontOptions = listOf(
+    RichTextFontOption("default", "Default", FontFamily.Default),
+    RichTextFontOption("sans", "Sans", FontFamily.SansSerif),
+    RichTextFontOption("serif", "Serif", FontFamily.Serif),
+    RichTextFontOption("mono", "Mono", FontFamily.Monospace),
+    RichTextFontOption("cursive", "Cursive", FontFamily.Cursive),
+    RichTextFontOption("outfit", "Outfit", OutfitFontFamily),
+    RichTextFontOption("space", "Space", SpaceGroteskFontFamily),
+    RichTextFontOption("jakarta", "Jakarta", PlusJakartaSansFontFamily)
+)
+
+val RichTextSizePresets = listOf(12, 14, 16, 18, 22, 26, 30, 36)
+
+fun resolveRichTextFontFamily(key: String): FontFamily? {
+    val norm = key.trim().lowercase()
+    return RichTextFontOptions.firstOrNull { it.key == norm }?.family
+}
+
 private fun isSafeCustomLinkTarget(raw: String): Boolean {
     val t = raw.trim()
     if (t.isBlank()) return false
@@ -135,7 +168,11 @@ private fun buildRichSpanStyle(
     italicDepth: Int,
     underlineDepth: Int,
     strikeDepth: Int,
+    supDepth: Int,
+    subDepth: Int,
     colorStack: ArrayDeque<Color>,
+    sizeStack: ArrayDeque<Int>,
+    fontStack: ArrayDeque<FontFamily>,
     hasCustomLink: Boolean
 ): SpanStyle {
     val decorations = mutableListOf<TextDecoration>()
@@ -146,10 +183,30 @@ private fun buildRichSpanStyle(
         1 -> decorations[0]
         else -> TextDecoration.combine(decorations)
     }
+    val explicitSize = sizeStack.lastOrNull()?.coerceIn(10, 42)
+    val isScript = supDepth > 0 || subDepth > 0
+    val resolvedFontSize = when {
+        explicitSize != null && isScript -> (explicitSize * 0.72f).coerceAtLeast(9f).sp
+        explicitSize != null -> explicitSize.sp
+        isScript -> 11.sp
+        else -> androidx.compose.ui.unit.TextUnit.Unspecified
+    }
+    val resolvedBaselineShift = when {
+        supDepth > 0 -> BaselineShift.Superscript
+        subDepth > 0 -> BaselineShift.Subscript
+        else -> null
+    }
+    val resolvedFontFamily = when {
+        fontStack.isNotEmpty() -> fontStack.last()
+        boldDepth > 0 -> FontFamily.SansSerif
+        else -> null
+    }
     return SpanStyle(
-        fontFamily = if (boldDepth > 0) FontFamily.SansSerif else null,
+        fontFamily = resolvedFontFamily,
         fontWeight = if (boldDepth > 0) FontWeight.Bold else null,
         fontStyle = if (italicDepth > 0) FontStyle.Italic else null,
+        fontSize = resolvedFontSize,
+        baselineShift = resolvedBaselineShift,
         textDecoration = decoration,
         color = when {
             colorStack.isNotEmpty() -> colorStack.last()
@@ -160,7 +217,8 @@ private fun buildRichSpanStyle(
 }
 
 /**
- * Safely parses UChat privileged rich-text tags ([b], [i], [u], [s], [color=#RRGGBB], [link=URL])
+ * Safely parses UChat privileged rich-text tags ([b], [i], [u], [s], [sup], [sub],
+ * [size=N], [font=NAME], [color=#RRGGBB], [link=URL])
  * AND auto-detects raw website URLs and email addresses into a clickable [AnnotatedString].
  */
 fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
@@ -170,7 +228,11 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
     var italicDepth = 0
     var underlineDepth = 0
     var strikeDepth = 0
+    var supDepth = 0
+    var subDepth = 0
     val colorStack = ArrayDeque<Color>()
+    val sizeStack = ArrayDeque<Int>()
+    val fontStack = ArrayDeque<FontFamily>()
     val linkStack = ArrayDeque<String>()
 
     fun AnnotatedString.Builder.appendPlainWithSpecialEmojis(plain: String, style: SpanStyle) {
@@ -216,7 +278,8 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
     fun AnnotatedString.Builder.appendSegmentWithLinks(segment: String) {
         val activeCustomLink = linkStack.lastOrNull()
         val baseStyle = buildRichSpanStyle(
-            boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+            boldDepth, italicDepth, underlineDepth, strikeDepth, supDepth, subDepth,
+            colorStack, sizeStack, fontStack,
             hasCustomLink = activeCustomLink != null
         )
         if (activeCustomLink != null) {
@@ -279,12 +342,28 @@ fun parseRichMessageAnnotatedString(raw: String): AnnotatedString {
                     "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
                     "u" -> if (isClosing) underlineDepth = (underlineDepth - 1).coerceAtLeast(0) else underlineDepth++
                     "s" -> if (isClosing) strikeDepth = (strikeDepth - 1).coerceAtLeast(0) else strikeDepth++
+                    "sup" -> if (isClosing) supDepth = (supDepth - 1).coerceAtLeast(0) else supDepth++
+                    "sub" -> if (isClosing) subDepth = (subDepth - 1).coerceAtLeast(0) else subDepth++
                     "color" -> {
                         if (isClosing) {
                             if (colorStack.isNotEmpty()) colorStack.removeLast()
                         } else if (HEX_COLOR_REGEX.matches(arg)) {
                             runCatching { Color(android.graphics.Color.parseColor(arg)) }
                                 .getOrNull()?.let { colorStack.addLast(it) }
+                        }
+                    }
+                    "size" -> {
+                        if (isClosing) {
+                            if (sizeStack.isNotEmpty()) sizeStack.removeLast()
+                        } else if (SIZE_TAG_ARG_REGEX.matches(arg)) {
+                            arg.toIntOrNull()?.coerceIn(10, 42)?.let { sizeStack.addLast(it) }
+                        }
+                    }
+                    "font" -> {
+                        if (isClosing) {
+                            if (fontStack.isNotEmpty()) fontStack.removeLast()
+                        } else if (FONT_TAG_ARG_REGEX.matches(arg)) {
+                            resolveRichTextFontFamily(arg)?.let { fontStack.addLast(it) }
                         }
                     }
                     "link" -> {
@@ -579,7 +658,11 @@ private fun filterInternal(text: AnnotatedString, hideAllText: Boolean): Transfo
         var italicDepth = 0
         var underlineDepth = 0
         var strikeDepth = 0
+        var supDepth = 0
+        var subDepth = 0
         val colorStack = ArrayDeque<Color>()
+        val sizeStack = ArrayDeque<Int>()
+        val fontStack = ArrayDeque<FontFamily>()
         var linkDepth = 0
 
         var visLen = 0
@@ -594,7 +677,8 @@ private fun filterInternal(text: AnnotatedString, hideAllText: Boolean): Transfo
                 if (tagStart > rawCursor) {
                     val segment = raw.substring(rawCursor, tagStart)
                     val style = buildRichSpanStyle(
-                        boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+                        boldDepth, italicDepth, underlineDepth, strikeDepth, supDepth, subDepth,
+                        colorStack, sizeStack, fontStack,
                         hasCustomLink = linkDepth > 0
                     )
                     for (i in rawCursor until tagStart) {
@@ -675,12 +759,28 @@ private fun filterInternal(text: AnnotatedString, hideAllText: Boolean): Transfo
                     "i" -> if (isClosing) italicDepth = (italicDepth - 1).coerceAtLeast(0) else italicDepth++
                     "u" -> if (isClosing) underlineDepth = (underlineDepth - 1).coerceAtLeast(0) else underlineDepth++
                     "s" -> if (isClosing) strikeDepth = (strikeDepth - 1).coerceAtLeast(0) else strikeDepth++
+                    "sup" -> if (isClosing) supDepth = (supDepth - 1).coerceAtLeast(0) else supDepth++
+                    "sub" -> if (isClosing) subDepth = (subDepth - 1).coerceAtLeast(0) else subDepth++
                     "color" -> {
                         if (isClosing) {
                             if (colorStack.isNotEmpty()) colorStack.removeLast()
                         } else if (HEX_COLOR_REGEX.matches(arg)) {
                             runCatching { Color(android.graphics.Color.parseColor(arg)) }
                                 .getOrNull()?.let { colorStack.addLast(it) }
+                        }
+                    }
+                    "size" -> {
+                        if (isClosing) {
+                            if (sizeStack.isNotEmpty()) sizeStack.removeLast()
+                        } else if (SIZE_TAG_ARG_REGEX.matches(arg)) {
+                            arg.toIntOrNull()?.coerceIn(10, 42)?.let { sizeStack.addLast(it) }
+                        }
+                    }
+                    "font" -> {
+                        if (isClosing) {
+                            if (fontStack.isNotEmpty()) fontStack.removeLast()
+                        } else if (FONT_TAG_ARG_REGEX.matches(arg)) {
+                            resolveRichTextFontFamily(arg)?.let { fontStack.addLast(it) }
                         }
                     }
                     "link" -> {
@@ -694,7 +794,8 @@ private fun filterInternal(text: AnnotatedString, hideAllText: Boolean): Transfo
             if (rawCursor < raw.length) {
                 val tail = raw.substring(rawCursor)
                 val style = buildRichSpanStyle(
-                    boldDepth, italicDepth, underlineDepth, strikeDepth, colorStack,
+                    boldDepth, italicDepth, underlineDepth, strikeDepth, supDepth, subDepth,
+                    colorStack, sizeStack, fontStack,
                     hasCustomLink = linkDepth > 0
                 )
                 for (i in rawCursor until raw.length) {
@@ -886,15 +987,15 @@ fun applyRichTagToSelection(
     val end = value.selection.max.coerceIn(start, text.length)
     val tagName = extractTagNameFromOpenTag(openTag)
 
-    // 1. If cursor/selection is inside or wrapping a matching [tag]...[/tag], revoke/unwrap it cleanly!
+    // 1. If cursor/selection is inside or wrapping a matching [tag]...[/tag], revoke/unwrap or replace arg cleanly!
     val enclosing = findEnclosingTagSpan(text, start, end, tagName)
     if (enclosing != null) {
-        val sameColorOrNonColor = tagName != "color" ||
-            openTag.equals("[color=${enclosing.arg}]", ignoreCase = true)
-        if (sameColorOrNonColor) {
+        val isParameterized = tagName == "color" || tagName == "size" || tagName == "font"
+        val isSameArg = !isParameterized || openTag.equals("[$tagName=${enclosing.arg}]", ignoreCase = true)
+        if (isSameArg) {
             return removeEnclosingSpan(value, enclosing)
         }
-        // Switching directly to a different color replaces the enclosing color tag cleanly
+        // Switching directly to a different color/size/font replaces the enclosing tag cleanly
         val nextText = text.substring(0, enclosing.openStart) +
             openTag +
             text.substring(enclosing.openEnd, enclosing.closeStart) +
@@ -940,9 +1041,12 @@ fun applyRichTagToSelection(
     )
 }
 
+private enum class ActiveFormatPanel { NONE, COLOR, SIZE, FONT }
+
 /**
  * Rich text formatting toolbar shown to UChat Admin, Affiliates, and Channel Owners.
- * Includes Bold, Italic, Underline, Strikethrough, Color, Add/Remove Link, and an optional close (X) button.
+ * Includes Bold, Italic, Underline, Strikethrough, Superscript, Subscript, Text Size,
+ * Font Family, Color, Add/Remove Link, and an optional close (X) button.
  */
 @Composable
 fun RichTextFormattingToolbar(
@@ -952,7 +1056,7 @@ fun RichTextFormattingToolbar(
     darkSurface: Boolean = false,
     onClose: (() -> Unit)? = null
 ) {
-    var showColorPalette by remember { mutableStateOf(false) }
+    var activePanel by remember { mutableStateOf(ActiveFormatPanel.NONE) }
     var showAddLinkDialog by remember { mutableStateOf(false) }
     var linkDisplayText by remember { mutableStateOf("") }
     var linkUrlInput by remember { mutableStateOf("") }
@@ -967,9 +1071,19 @@ fun RichTextFormattingToolbar(
     val isItalicActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "i") != null }
     val isUnderlineActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "u") != null }
     val isStrikeActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "s") != null }
+    val isSupActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "sup") != null }
+    val isSubActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "sub") != null }
+    val activeSizeSpan = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "size") }
+    val activeFontSpan = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "font") }
     val activeLinkSpan = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "link") }
     val isColorActive = remember(value.text, selStart, selEnd) { findEnclosingTagSpan(value.text, selStart, selEnd, "color") != null }
     val hintTextColor = if (darkSurface) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val activeAnyStyle = isBoldActive || isItalicActive || isUnderlineActive || isStrikeActive || isSupActive || isSubActive || activeSizeSpan != null || activeFontSpan != null || isColorActive
+
+    val activeSizeLabel = activeSizeSpan?.arg?.let { "${it}pt" } ?: "Size"
+    val activeFontLabel = activeFontSpan?.arg?.let { key ->
+        RichTextFontOptions.firstOrNull { it.key.equals(key, ignoreCase = true) }?.label ?: "Font"
+    } ?: "Font"
 
     Column(
         modifier = modifier
@@ -1021,6 +1135,42 @@ fun RichTextFormattingToolbar(
                     testTag = "format_strike_btn",
                     onClick = { onValueChange(applyRichTagToSelection(value, "[s]", "[/s]")) }
                 )
+                FormatTextChip(
+                    text = "x²",
+                    contentDesc = if (isSupActive) "Remove superscript" else "Superscript / Power",
+                    highlighted = isSupActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_sup_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[sup]", "[/sup]")) }
+                )
+                FormatTextChip(
+                    text = "x₂",
+                    contentDesc = if (isSubActive) "Remove subscript" else "Subscript",
+                    highlighted = isSubActive,
+                    darkSurface = darkSurface,
+                    testTag = "format_sub_btn",
+                    onClick = { onValueChange(applyRichTagToSelection(value, "[sub]", "[/sub]")) }
+                )
+                FormatTextChip(
+                    text = activeSizeLabel,
+                    contentDesc = "Text size",
+                    highlighted = activePanel == ActiveFormatPanel.SIZE || activeSizeSpan != null,
+                    darkSurface = darkSurface,
+                    testTag = "format_size_btn",
+                    onClick = {
+                        activePanel = if (activePanel == ActiveFormatPanel.SIZE) ActiveFormatPanel.NONE else ActiveFormatPanel.SIZE
+                    }
+                )
+                FormatTextChip(
+                    text = activeFontLabel,
+                    contentDesc = "Font family",
+                    highlighted = activePanel == ActiveFormatPanel.FONT || activeFontSpan != null,
+                    darkSurface = darkSurface,
+                    testTag = "format_font_btn",
+                    onClick = {
+                        activePanel = if (activePanel == ActiveFormatPanel.FONT) ActiveFormatPanel.NONE else ActiveFormatPanel.FONT
+                    }
+                )
                 FormatActionChip(
                     icon = Icons.Filled.Link,
                     label = if (activeLinkSpan != null) "Edit link" else "Add link",
@@ -1053,10 +1203,12 @@ fun RichTextFormattingToolbar(
                 FormatActionChip(
                     icon = Icons.Filled.Palette,
                     label = "Color",
-                    highlighted = showColorPalette || isColorActive,
+                    highlighted = activePanel == ActiveFormatPanel.COLOR || isColorActive,
                     darkSurface = darkSurface,
                     testTag = "format_color_btn",
-                    onClick = { showColorPalette = !showColorPalette }
+                    onClick = {
+                        activePanel = if (activePanel == ActiveFormatPanel.COLOR) ActiveFormatPanel.NONE else ActiveFormatPanel.COLOR
+                    }
                 )
             }
             if (onClose != null) {
@@ -1067,7 +1219,7 @@ fun RichTextFormattingToolbar(
                     darkSurface = darkSurface,
                     testTag = "format_close_toolbar_btn",
                     onClick = {
-                        showColorPalette = false
+                        activePanel = ActiveFormatPanel.NONE
                         onClose()
                     }
                 )
@@ -1076,12 +1228,14 @@ fun RichTextFormattingToolbar(
         Text(
             text = when {
                 activeLinkSpan != null -> "Tap unlink icon to remove link, or Link icon to edit"
-                isBoldActive || isItalicActive || isUnderlineActive || isStrikeActive -> "Tap a highlighted style again to turn it off"
-                hasSelection -> "Tap a style or Link icon to apply"
-                else -> "Select text to format or add a link"
+                activePanel == ActiveFormatPanel.SIZE -> "Choose text size (matches exact size for receiver)"
+                activePanel == ActiveFormatPanel.FONT -> "Choose a font family for your text"
+                activeAnyStyle -> "Tap a highlighted style again to turn it off"
+                hasSelection -> "Tap a style, size, font, or Link icon to apply"
+                else -> "Select text to format, resize, change font, or add x² / x₂"
             },
             style = MaterialTheme.typography.labelSmall,
-            color = if (hasSelection || activeLinkSpan != null || isBoldActive || isItalicActive || isUnderlineActive || isStrikeActive) {
+            color = if (hasSelection || activeLinkSpan != null || activeAnyStyle || activePanel != ActiveFormatPanel.NONE) {
                 OfficialVerifiedBlue
             } else {
                 hintTextColor
@@ -1089,7 +1243,7 @@ fun RichTextFormattingToolbar(
             modifier = Modifier.padding(top = 4.dp, start = 2.dp)
         )
 
-        AnimatedVisibility(visible = showColorPalette) {
+        AnimatedVisibility(visible = activePanel == ActiveFormatPanel.COLOR) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1113,9 +1267,87 @@ fun RichTextFormattingToolbar(
                                         closeTag = "[/color]"
                                     )
                                 )
-                                showColorPalette = false
+                                activePanel = ActiveFormatPanel.NONE
                             }
                             .testTag("format_color_${swatch.label.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = activePanel == ActiveFormatPanel.SIZE) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RichTextSizePresets.forEach { sizePt ->
+                    val isSelected = activeSizeSpan?.arg?.toIntOrNull() == sizePt
+                    FormatTextChip(
+                        text = "$sizePt",
+                        contentDesc = "Font size $sizePt",
+                        highlighted = isSelected,
+                        darkSurface = darkSurface,
+                        testTag = "format_size_$sizePt",
+                        onClick = {
+                            onValueChange(
+                                applyRichTagToSelection(
+                                    value = value,
+                                    openTag = "[size=$sizePt]",
+                                    closeTag = "[/size]"
+                                )
+                            )
+                            activePanel = ActiveFormatPanel.NONE
+                        }
+                    )
+                }
+                if (activeSizeSpan != null) {
+                    FormatTextChip(
+                        text = "Reset",
+                        contentDesc = "Reset font size",
+                        highlighted = true,
+                        darkSurface = darkSurface,
+                        testTag = "format_size_reset",
+                        onClick = {
+                            onValueChange(removeEnclosingSpan(value, activeSizeSpan))
+                            activePanel = ActiveFormatPanel.NONE
+                        }
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = activePanel == ActiveFormatPanel.FONT) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RichTextFontOptions.forEach { fontOpt ->
+                    val isSelected = activeFontSpan?.arg?.equals(fontOpt.key, ignoreCase = true) == true
+                    FormatTextChip(
+                        text = fontOpt.label,
+                        contentDesc = "Font ${fontOpt.label}",
+                        fontFamily = fontOpt.family,
+                        highlighted = isSelected,
+                        darkSurface = darkSurface,
+                        testTag = "format_font_${fontOpt.key}",
+                        onClick = {
+                            onValueChange(
+                                applyRichTagToSelection(
+                                    value = value,
+                                    openTag = "[font=${fontOpt.key}]",
+                                    closeTag = "[/font]"
+                                )
+                            )
+                            activePanel = ActiveFormatPanel.NONE
+                        }
                     )
                 }
             }
@@ -1258,6 +1490,58 @@ private fun FormatActionChip(
                 contentDescription = label,
                 tint = iconTint,
                 modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FormatTextChip(
+    text: String,
+    contentDesc: String,
+    highlighted: Boolean,
+    darkSurface: Boolean = false,
+    fontFamily: FontFamily? = null,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val bgColor = when {
+        highlighted -> OfficialVerifiedBlue.copy(alpha = 0.22f)
+        darkSurface -> Color(0xFF232A30)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val strokeColor = when {
+        highlighted -> OfficialVerifiedBlue.copy(alpha = 0.72f)
+        darkSurface -> Color.White.copy(alpha = 0.20f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    }
+    val contentColor = when {
+        highlighted -> OfficialVerifiedBlue
+        darkSurface -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .height(34.dp)
+            .border(1.dp, strokeColor, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClickLabel = contentDesc, onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
+            Text(
+                text = text,
+                color = contentColor,
+                fontSize = 12.5.sp,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
+                fontFamily = fontFamily,
+                maxLines = 1
             )
         }
     }

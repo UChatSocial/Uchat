@@ -108,6 +108,18 @@ import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.components.stripRichFormatting
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.StoryAuthorGroup
+import com.example.ui.components.CollapsedHeaderStoryAvatar
+import com.example.ui.components.ExpandedStoriesRow
+import com.example.ui.components.StoryEditorOverlay
+import com.example.ui.components.StoryViewerOverlay
 import com.example.ui.theme.ChatSwipeAction
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalUChatColors
@@ -155,8 +167,88 @@ fun ChatsTabScreen(
     var photoPopupConversation by remember { mutableStateOf<Conversation?>(null) }
     val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
     val myProfile = (myProfileState as? UiState.Success)?.data
+    val stories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val seenStoryIds by viewModel.seenStoryIdsState.collectAsStateWithLifecycle()
+    val isStoryUploading by viewModel.isStoryUploading.collectAsStateWithLifecycle()
+    val storyUploadProgress by viewModel.storyUploadProgress.collectAsStateWithLifecycle()
+    val canUploadStory = myProfile?.hasPrivilegedMessagingPerks() == true
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    LaunchedEffect(Unit) {
+        viewModel.startObservingStoriesIfNeeded()
+    }
+
+    val storyGroups = remember(stories, seenStoryIds) {
+        val nowMs = System.currentTimeMillis()
+        stories
+            .filterNot { it.isExpired(nowMs) }
+            .groupBy { it.authorId }
+            .map { (authorId, authorStories) ->
+                val sorted = authorStories.sortedBy { it.createdAtMs }
+                val hasUnseen = sorted.any { it.id !in seenStoryIds }
+                StoryAuthorGroup(
+                    authorId = authorId,
+                    stories = sorted,
+                    hasUnseen = hasUnseen,
+                    latestTimestampMs = sorted.maxOfOrNull { it.createdAtMs } ?: 0L
+                )
+            }
+            .sortedWith(
+                compareByDescending<StoryAuthorGroup> { it.hasUnseen }
+                    .thenByDescending { it.latestTimestampMs }
+            )
+    }
+
+    val context = LocalContext.current
+    var storiesExpanded by remember { mutableStateOf(false) }
+    var activeStoryViewerAuthorId by remember { mutableStateOf<String?>(null) }
+    var pendingStoryMedia by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
+
+    val storyMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val isVideo = mime.startsWith("video/", ignoreCase = true)
+            pendingStoryMedia = uri to isVideo
+        }
+    }
+
+    val storyPullConnection = remember(storyGroups.isNotEmpty()) {
+        var accumulatedPull = 0f
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (storiesExpanded && available.y < -28f) {
+                    storiesExpanded = false
+                    accumulatedPull = 0f
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (storyGroups.isNotEmpty() && !storiesExpanded && available.y > 0f && source == NestedScrollSource.UserInput) {
+                    accumulatedPull += available.y
+                    if (accumulatedPull > 90f) {
+                        storiesExpanded = true
+                        accumulatedPull = 0f
+                    }
+                } else if (available.y < 0f) {
+                    accumulatedPull = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .nestedScroll(storyPullConnection)
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Brand Header
             Row(
@@ -166,11 +258,23 @@ fun ChatsTabScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "UChat",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "UChat",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (storyGroups.isNotEmpty() && !storiesExpanded) {
+                        CollapsedHeaderStoryAvatar(
+                            groups = storyGroups,
+                            profileByUid = profileByUid,
+                            onClick = { activeStoryViewerAuthorId = storyGroups.first().authorId }
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = { viewModel.openSelfChat() },
@@ -204,6 +308,14 @@ fun ChatsTabScreen(
                     }
                 }
             }
+
+            // Telegram-style stories row revealed on pull-down (no "My Story" circle)
+            ExpandedStoriesRow(
+                visible = storiesExpanded,
+                groups = storyGroups,
+                profileByUid = profileByUid,
+                onSelectGroup = { grp -> activeStoryViewerAuthorId = grp.authorId }
+            )
 
             // Search bar
             OutlinedTextField(
@@ -455,19 +567,96 @@ fun ChatsTabScreen(
             }
         }
 
-        // Primary Compose FAB
-        FloatingActionButton(
-            onClick = { showNewChatSheet = true },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = RoundedCornerShape(18.dp),
+        // Bottom-Right Floating Action Buttons (Admin/Affiliate Story Camera + Compose)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(20.dp)
-                .testTag("fab_new_chat")
         ) {
-            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Start new conversation")
+            if (canUploadStory) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        storyMediaPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    },
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape)
+                        .testTag("fab_add_story")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CameraAlt,
+                        contentDescription = "Add story (photo or video)"
+                    )
+                }
+            }
+
+            FloatingActionButton(
+                onClick = { showNewChatSheet = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.testTag("fab_new_chat")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Start new conversation")
+            }
+        }
+    }
+
+    // Full-screen Story Preview & Editor (Admin & Affiliates only)
+    pendingStoryMedia?.let { (mediaUri, isVideo) ->
+        Dialog(
+            onDismissRequest = { if (!isStoryUploading) pendingStoryMedia = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            StoryEditorOverlay(
+                mediaUri = mediaUri,
+                isVideo = isVideo,
+                isUploading = isStoryUploading,
+                uploadProgress = storyUploadProgress,
+                onDismiss = { if (!isStoryUploading) pendingStoryMedia = null },
+                onPublish = { caption, overlays ->
+                    viewModel.publishStory(
+                        mediaUri = mediaUri,
+                        isVideo = isVideo,
+                        caption = caption,
+                        overlays = overlays,
+                        onSuccess = { pendingStoryMedia = null }
+                    )
+                }
+            )
+        }
+    }
+
+    // Full-screen Story Viewer (All users)
+    activeStoryViewerAuthorId?.let { startAuthorId ->
+        Dialog(
+            onDismissRequest = { activeStoryViewerAuthorId = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            StoryViewerOverlay(
+                groups = storyGroups,
+                initialAuthorId = startAuthorId,
+                profileByUid = profileByUid,
+                currentUserId = myUid,
+                isCurrentUserAdmin = myProfile?.isAdminAccount() == true,
+                onMarkSeen = { id -> viewModel.markStorySeen(id) },
+                onDeleteStory = { item -> viewModel.deleteStory(item) },
+                onDismiss = { activeStoryViewerAuthorId = null }
+            )
         }
     }
 

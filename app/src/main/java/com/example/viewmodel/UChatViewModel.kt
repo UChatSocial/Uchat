@@ -25,6 +25,8 @@ import com.example.data.model.LinkedDevice
 import com.example.data.model.LocalStorageSummary
 import com.example.data.model.MainTab
 import com.example.data.model.ReservedUsernameRecord
+import com.example.data.model.StoryItem
+import com.example.data.model.StoryTextOverlay
 import com.example.data.model.TesterApkReleaseConfig
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
@@ -37,6 +39,7 @@ import com.example.data.repository.ChatRepository
 import com.example.data.repository.HistorySyncState
 import com.example.data.repository.LinkedDeviceRepository
 import com.example.data.repository.ProfileRepository
+import com.example.data.repository.StoryRepository
 import com.example.data.update.ApkVerificationResult
 import com.example.data.update.AppReleaseInfo
 import com.example.data.update.AppUpdateChecker
@@ -91,7 +94,8 @@ class UChatViewModel(
     private val linkedDeviceRepo: LinkedDeviceRepository? = null,
     private val localCache: LocalChatCache? = null,
     private val updateChecker: AppUpdateChecker? = null,
-    private val adminRepo: AdminRepository? = null
+    private val adminRepo: AdminRepository? = null,
+    private val storyRepo: StoryRepository? = null
 ) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(MainTab.CHATS)
@@ -271,6 +275,19 @@ class UChatViewModel(
 
     private val _historySyncState = MutableStateFlow(HistorySyncState())
     val historySyncState: StateFlow<HistorySyncState> = _historySyncState.asStateFlow()
+
+    private val _storiesState = MutableStateFlow<List<StoryItem>>(emptyList())
+    val storiesState: StateFlow<List<StoryItem>> = _storiesState.asStateFlow()
+
+    val seenStoryIdsState: StateFlow<Set<String>> =
+        storyRepo?.seenStoryIdsFlow(currentUserId)
+            ?: MutableStateFlow<Set<String>>(emptySet()).asStateFlow()
+
+    private val _isStoryUploading = MutableStateFlow(false)
+    val isStoryUploading: StateFlow<Boolean> = _isStoryUploading.asStateFlow()
+
+    private val _storyUploadProgress = MutableStateFlow(0f)
+    val storyUploadProgress: StateFlow<Float> = _storyUploadProgress.asStateFlow()
 
     private fun <T> Flow<T>.toUiState(
         label: String,
@@ -2792,6 +2809,85 @@ class UChatViewModel(
                 showStatus(err.message ?: "Run supabase_update_rollout.sql in Supabase first")
             }
             _adminActionBusy.value = false
+        }
+    }
+
+    fun startObservingStoriesIfNeeded() {
+        val repo = storyRepo ?: return
+        viewModelScope.launch {
+            repo.observeActiveStories()
+                .catch { /* Keep last good stories list */ }
+                .collect { items ->
+                    _storiesState.value = items
+                }
+        }
+    }
+
+    fun refreshStories() {
+        val repo = storyRepo ?: return
+        viewModelScope.launch {
+            val latest = repo.fetchActiveStories()
+            _storiesState.value = latest
+        }
+    }
+
+    fun markStorySeen(storyId: String) {
+        storyRepo?.markStorySeen(currentUserId, storyId)
+    }
+
+    fun publishStory(
+        mediaUri: Uri,
+        isVideo: Boolean,
+        caption: String,
+        overlays: List<StoryTextOverlay>,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = storyRepo ?: return
+        if (_isStoryUploading.value) return
+        val myProfile = (myProfileState.value as? UiState.Success)?.data
+        val allowed = myProfile?.hasPrivilegedMessagingPerks() == true
+        if (!allowed) {
+            showStatus("Only UChat Admins and Affiliates can upload stories.")
+            return
+        }
+        viewModelScope.launch {
+            _isStoryUploading.value = true
+            _storyUploadProgress.value = 0.05f
+            repo.publishStory(
+                authorId = currentUserId,
+                mediaUri = mediaUri,
+                isVideo = isVideo,
+                caption = caption,
+                overlays = overlays,
+                onProgress = { p -> _storyUploadProgress.value = p }
+            ).onSuccess { created ->
+                _storiesState.update { current ->
+                    (current.filterNot { it.id == created.id } + created).sortedBy { it.createdAtMs }
+                }
+                showStatus("Story shared!")
+                onSuccess()
+            }.onFailure { err ->
+                showStatus(err.message ?: "Unable to share story right now.")
+            }
+            _isStoryUploading.value = false
+            _storyUploadProgress.value = 0f
+        }
+    }
+
+    fun deleteStory(story: StoryItem) {
+        val repo = storyRepo ?: return
+        val myProfile = (myProfileState.value as? UiState.Success)?.data
+        val canDelete = story.authorId == currentUserId || myProfile?.isAdminAccount() == true
+        if (!canDelete) return
+        viewModelScope.launch {
+            repo.deleteStory(story)
+                .onSuccess {
+                    _storiesState.update { list -> list.filterNot { it.id == story.id } }
+                    showStatus("Story deleted.")
+                }
+                .onFailure { err ->
+                    showStatus(err.message ?: "Could not delete story.")
+                }
         }
     }
 }

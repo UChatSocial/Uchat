@@ -765,7 +765,8 @@ private fun AuthenticatedUChatApp(
                     linkedDeviceRepo = LinkedDeviceRepository(supabase, localDatabase, context.applicationContext),
                     localCache = localCache,
                     updateChecker = updateChecker,
-                    adminRepo = AdminRepository(supabase)
+                    adminRepo = AdminRepository(supabase),
+                    storyRepo = com.example.data.repository.StoryRepository(supabase, context.applicationContext)
                 )
             }
         }
