@@ -3,26 +3,30 @@ package com.example.ui.components
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +44,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,15 +83,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -97,24 +108,30 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.data.model.StoryAuthorGroup
 import com.example.data.model.StoryItem
 import com.example.data.model.StoryTextOverlay
 import com.example.data.model.UserProfile
+import com.example.media.StoryMediaPreloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URL
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val StoryUnseenRingBrush = Brush.sweepGradient(
@@ -126,9 +143,7 @@ private val StoryUnseenRingBrush = Brush.sweepGradient(
     )
 )
 
-private val StorySeenRingBrush = Brush.linearGradient(
-    colors = listOf(Color(0xFF6B7280), Color(0xFF4B5563))
-)
+private val StorySeenSegmentColor = Color(0xFF6B7280)
 
 private fun parseColorHexSafe(hex: String, fallback: Color = Color.White): Color =
     runCatching { Color(AndroidColor.parseColor(hex)) }.getOrDefault(fallback)
@@ -160,142 +175,233 @@ private fun formatStoryRelativeTime(createdAtMs: Long, nowMs: Long = System.curr
 }
 
 /**
- * Compact glowing circular story indicator displayed directly beside the "UChat" brand title
- * in the collapsed home header whenever active stories exist.
+ * Draws a segmented circular border divided into equal arcs matching the author's story count.
+ * Unseen story arcs glow cyan/emerald/blue; seen arcs turn muted grey.
  */
 @Composable
-fun CollapsedHeaderStoryAvatar(
-    groups: List<StoryAuthorGroup>,
-    profileByUid: Map<String, UserProfile>,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+fun SegmentedStoryRing(
+    stories: List<StoryItem>,
+    seenStoryIds: Set<String>,
+    size: Dp,
+    strokeWidth: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
 ) {
-    if (groups.isEmpty()) return
-    val visibleGroups = remember(groups) { groups.take(2) }
-    val rowWidth = if (visibleGroups.size > 1) 56.dp else 38.dp
-
+    val innerPadding = strokeWidth + 2.5.dp
     Box(
-        contentAlignment = Alignment.CenterStart,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .width(rowWidth)
-            .height(38.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClickLabel = "Open stories", onClick = onClick)
-            .testTag("header_collapsed_story_avatar")
+        contentAlignment = Alignment.Center,
+        modifier = modifier.size(size)
     ) {
-        visibleGroups.asReversed().forEachIndexed { revIdx, group ->
-            val actualIdx = visibleGroups.lastIndex - revIdx
-            val profile = profileByUid[group.authorId]
-            val authorName = profile?.displayName?.ifBlank { profile.username } ?: "UChat"
-            val ringBrush = if (group.hasUnseen) StoryUnseenRingBrush else StorySeenRingBrush
-            Box(
-                modifier = Modifier
-                    .offset(x = (actualIdx * 18).dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(ringBrush)
-                    .padding(2.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                UserAvatar(
-                    name = authorName,
-                    avatarBase64 = profile?.avatarBase64,
-                    size = 26.dp,
-                    online = false,
-                    showOfflineDot = false,
-                    isServiceNotification = profile?.isServiceNotificationAccount() == true
-                )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val count = stories.size.coerceAtLeast(1)
+            val strokePx = strokeWidth.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+            val gapDeg = if (count <= 1) 0f else if (count <= 6) 8f else 5f
+            val sweepDeg = ((360f - gapDeg * count) / count).coerceAtLeast(4f)
+            val strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Round)
+
+            for (i in 0 until count) {
+                val startAngle = -90f + i * (sweepDeg + gapDeg) + gapDeg / 2f
+                val isSeen = i < stories.size && stories[i].id in seenStoryIds
+                if (isSeen) {
+                    drawArc(
+                        color = StorySeenSegmentColor,
+                        startAngle = startAngle,
+                        sweepAngle = sweepDeg,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = strokeStyle
+                    )
+                } else {
+                    drawArc(
+                        brush = StoryUnseenRingBrush,
+                        startAngle = startAngle,
+                        sweepAngle = sweepDeg,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = strokeStyle
+                    )
+                }
             }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size((size - innerPadding * 2).coerceAtLeast(18.dp))
+                .clip(CircleShape)
+        ) {
+            content()
         }
     }
 }
 
 /**
- * Telegram-style expanded stories row revealed when pulling down on the home Chats screen.
- * Intentionally omits "My Story" — shows only uploaded Admin & Affiliate stories with verification badges.
+ * Exact Telegram-style pull-down morphing header for UChat home Chats.
+ * Driven continuously by [expandProgress] in `0f..1f`:
+ * - At 0f: compact circular story avatar sits inline beside the "UChat" brand title.
+ * - While pulling down: title shifts up smoothly and the avatar grows & glides straight down
+ *   into the expanded horizontal stories row (with NO "My Story" circle).
  */
 @Composable
-fun ExpandedStoriesRow(
-    visible: Boolean,
+fun MorphingTelegramStoryHeader(
+    expandProgress: Float,
+    statusBarTop: Dp,
     groups: List<StoryAuthorGroup>,
+    seenStoryIds: Set<String>,
     profileByUid: Map<String, UserProfile>,
-    onSelectGroup: (StoryAuthorGroup) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenStoryGroup: (StoryAuthorGroup) -> Unit,
+    trailingActions: @Composable () -> Unit
 ) {
-    AnimatedVisibility(
-        visible = visible && groups.isNotEmpty(),
-        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-        modifier = modifier
-    ) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("expanded_stories_row")
-        ) {
-            items(groups, key = { it.authorId }) { group ->
-                val profile = profileByUid[group.authorId]
-                val displayName = profile?.displayName?.ifBlank { profile.username } ?: "UChat"
-                val isVerified = profile?.hasVerifiedBadge() == true || profile == null
-                val ringBrush = if (group.hasUnseen) StoryUnseenRingBrush else StorySeenRingBrush
+    val p = expandProgress.coerceIn(0f, 1f)
+    val hasStories = groups.isNotEmpty()
+    val effectiveP = if (hasStories) p else 0f
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .width(74.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelectGroup(group) }
-                        .padding(vertical = 4.dp)
-                        .testTag("story_avatar_item_${group.authorId}")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
+    val collapsedHeaderHeight = 58.dp
+    val expandedHeaderHeight = 148.dp
+    val totalHeight = lerp(collapsedHeaderHeight, expandedHeaderHeight, effectiveP)
+
+    val firstGroup = groups.firstOrNull()
+    val firstProfile = firstGroup?.let { profileByUid[it.authorId] }
+    val firstName = firstProfile?.displayName?.ifBlank { firstProfile.username } ?: "UChat"
+
+    // Continuous morph values for the lead story avatar (inline beside title -> expanded row slot)
+    val avatarSize = lerp(34.dp, 62.dp, effectiveP)
+    val avatarStroke = lerp(2.dp, 2.8.dp, effectiveP)
+    val avatarX = lerp(16.dp, 18.dp, effectiveP)
+    val avatarY = lerp(12.dp, 54.dp, effectiveP)
+
+    // Continuous morph values for the "UChat" title (next to avatar -> top-left above expanded row)
+    val titleX = lerp(if (hasStories) 58.dp else 20.dp, 20.dp, effectiveP)
+    val titleY = lerp(14.dp, 10.dp, effectiveP)
+    val titleSizeSp = 23f - (1.5f * effectiveP)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = statusBarTop)
+            .height(totalHeight)
+            .testTag("morphing_story_header")
+    ) {
+        // Brand Title ("UChat") smoothly shifting upward as stories expand
+        Text(
+            text = "UChat",
+            style = MaterialTheme.typography.headlineMedium.copy(fontSize = titleSizeSp.sp),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .offset(x = titleX, y = titleY)
+                .clickable(enabled = hasStories) {
+                    firstGroup?.let(onOpenStoryGroup)
+                }
+        )
+
+        // Trailing header icons stay crisp on the top-right
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 5.dp, end = 8.dp)
+        ) {
+            trailingActions()
+        }
+
+        // Expanded horizontal row for remaining authors (and first author name/badge when expanded)
+        if (hasStories && effectiveP > 0.08f) {
+            val rowAlpha = ((effectiveP - 0.12f) / 0.88f).coerceIn(0f, 1f)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = 54.dp)
+                    .graphicsLayer { alpha = rowAlpha }
+                    .testTag("expanded_stories_row")
+            ) {
+                itemsIndexed(groups, key = { _, g -> g.authorId }) { idx, group ->
+                    val profile = profileByUid[group.authorId]
+                    val displayName = profile?.displayName?.ifBlank { profile.username } ?: "UChat"
+                    val isVerified = profile?.hasVerifiedBadge() == true || profile == null
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(ringBrush)
-                            .padding(2.5.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.background)
-                            .padding(2.5.dp)
+                            .width(68.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenStoryGroup(group) }
+                            .testTag("story_avatar_item_${group.authorId}")
                     ) {
-                        UserAvatar(
-                            name = displayName,
-                            avatarBase64 = profile?.avatarBase64,
-                            size = 54.dp,
-                            online = false,
-                            showOfflineDot = false,
-                            isServiceNotification = profile?.isServiceNotificationAccount() == true
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontWeight = if (group.hasUnseen) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (isVerified) {
-                            Spacer(Modifier.width(3.dp))
-                            VerifiedBlueBadge(size = 12.dp)
+                        // Index 0 renders its ring via the morphing hero avatar below for seamless continuity
+                        if (idx == 0 && effectiveP < 0.99f) {
+                            Spacer(modifier = Modifier.size(62.dp))
+                        } else {
+                            SegmentedStoryRing(
+                                stories = group.stories,
+                                seenStoryIds = seenStoryIds,
+                                size = 62.dp,
+                                strokeWidth = 2.8.dp
+                            ) {
+                                UserAvatar(
+                                    name = displayName,
+                                    avatarBase64 = profile?.avatarBase64,
+                                    size = 52.dp,
+                                    online = false,
+                                    showOfflineDot = false,
+                                    isServiceNotification = profile?.isServiceNotificationAccount() == true
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = if (group.hasUnseen) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isVerified) {
+                                Spacer(Modifier.width(3.dp))
+                                VerifiedBlueBadge(size = 12.dp)
+                            }
                         }
                     }
+                }
+            }
+        }
+
+        // Morphing lead avatar — stays continuously rendered between collapsed (0f) and expanded (0.99f)
+        if (firstGroup != null && effectiveP < 0.99f) {
+            Box(
+                modifier = Modifier
+                    .offset(x = avatarX, y = avatarY)
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = "Open stories") {
+                        onOpenStoryGroup(firstGroup)
+                    }
+                    .testTag("header_collapsed_story_avatar")
+            ) {
+                SegmentedStoryRing(
+                    stories = firstGroup.stories,
+                    seenStoryIds = seenStoryIds,
+                    size = avatarSize,
+                    strokeWidth = avatarStroke
+                ) {
+                    UserAvatar(
+                        name = firstName,
+                        avatarBase64 = firstProfile?.avatarBase64,
+                        size = (avatarSize - avatarStroke * 2 - 5.dp).coerceAtLeast(22.dp),
+                        online = false,
+                        showOfflineDot = false,
+                        isServiceNotification = firstProfile?.isServiceNotificationAccount() == true
+                    )
                 }
             }
         }
@@ -304,9 +410,9 @@ fun ExpandedStoriesRow(
 
 /**
  * Full-screen Story Preview & Editor for Admins and Affiliates.
- * Fixes system navigation bar insets on all Android devices (including 3-button nav),
- * supports drag-to-top-left delete, full HSV color pickers for text & container,
- * adjustable rounded corners, container size padding, and silent embedded clickable links.
+ * Supports drag + pinch-to-zoom text boxes, drag-to-top-left delete trash zone,
+ * full HSV color picker (pure white solid #FFFFFF support), rounded corner slider,
+ * and silent clickable embedded URLs.
  */
 @Composable
 fun StoryEditorOverlay(
@@ -367,7 +473,7 @@ fun StoryEditorOverlay(
             .pointerInput(Unit) { detectTapGestures { } }
             .testTag("story_editor_overlay")
     ) {
-        // Media Stage + Draggable Text Overlays
+        // Media Stage + Draggable & Pinch-Zoomable Text Overlays
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -375,7 +481,7 @@ fun StoryEditorOverlay(
             val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
             val deleteZoneCenterX = with(density) { 40.dp.toPx() }
             val deleteZoneCenterY = with(density) { (statusBarTop + 34.dp).toPx() }
-            val deleteZoneHitRadiusPx = with(density) { 68.dp.toPx() }
+            val deleteZoneHitRadiusPx = with(density) { 74.dp.toPx() }
 
             if (isVideo) {
                 AndroidView(
@@ -418,19 +524,21 @@ fun StoryEditorOverlay(
                 }
             }
 
-            // Draggable text boxes (drag to top-left trash icon to delete)
+            // Draggable + Pinch-to-Zoom text boxes (drag to top-left trash icon to delete)
             overlays.forEach { boxItem ->
                 var boxSize by remember(boxItem.id) { mutableStateOf(IntSize.Zero) }
                 var liveX by remember(boxItem.id) { mutableFloatStateOf(boxItem.xFraction) }
                 var liveY by remember(boxItem.id) { mutableFloatStateOf(boxItem.yFraction) }
-                LaunchedEffect(boxItem.xFraction, boxItem.yFraction) {
+                var liveScale by remember(boxItem.id) { mutableFloatStateOf(boxItem.scale) }
+                LaunchedEffect(boxItem.xFraction, boxItem.yFraction, boxItem.scale) {
                     liveX = boxItem.xFraction
                     liveY = boxItem.yFraction
+                    liveScale = boxItem.scale
                 }
                 val isBeingDragged = draggingOverlayId == boxItem.id
                 val shrinkForDelete = isBeingDragged && isOverDeleteZone
-                val dragBoxScale by animateFloatAsState(
-                    targetValue = if (shrinkForDelete) 0.72f else if (isBeingDragged) 1.04f else 1f,
+                val visualScale by animateFloatAsState(
+                    targetValue = if (shrinkForDelete) 0.68f else 1f,
                     animationSpec = tween(120),
                     label = "drag_box_scale_${boxItem.id}"
                 )
@@ -444,55 +552,81 @@ fun StoryEditorOverlay(
                             IntOffset(pxX, pxY)
                         }
                         .graphicsLayer {
-                            scaleX = dragBoxScale
-                            scaleY = dragBoxScale
-                            alpha = if (shrinkForDelete) 0.55f else 1f
+                            scaleX = visualScale
+                            scaleY = visualScale
+                            alpha = if (shrinkForDelete) 0.50f else 1f
                         }
                         .pointerInput(boxItem.id, containerWidthPx, containerHeightPx) {
-                            detectDragGestures(
-                                onDragStart = {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val isSinglePan = abs(zoom - 1f) < 0.015f
+                                if (draggingOverlayId == null && isSinglePan) {
                                     draggingOverlayId = boxItem.id
                                     isOverDeleteZone = false
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    liveX = (liveX + dragAmount.x / containerWidthPx).coerceIn(0.05f, 0.94f)
-                                    liveY = (liveY + dragAmount.y / containerHeightPx).coerceIn(0.04f, 0.85f)
-                                    val boxCenterPxX = liveX * containerWidthPx
-                                    val boxCenterPxY = liveY * containerHeightPx
-                                    val dx = boxCenterPxX - deleteZoneCenterX
-                                    val dy = boxCenterPxY - deleteZoneCenterY
-                                    val hitDelete = (dx * dx + dy * dy) <= (deleteZoneHitRadiusPx * deleteZoneHitRadiusPx)
-                                    if (hitDelete != isOverDeleteZone) {
-                                        isOverDeleteZone = hitDelete
-                                        if (hitDelete) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    draggingOverlayId = null
-                                    isOverDeleteZone = false
-                                },
-                                onDragEnd = {
-                                    if (isOverDeleteZone) {
-                                        overlays.removeAll { it.id == boxItem.id }
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    } else {
-                                        val idx = overlays.indexOfFirst { it.id == boxItem.id }
-                                        if (idx >= 0) {
-                                            overlays[idx] = overlays[idx].copy(xFraction = liveX, yFraction = liveY)
-                                        }
-                                    }
-                                    draggingOverlayId = null
-                                    isOverDeleteZone = false
                                 }
+                                if (zoom != 1f) {
+                                    liveScale = (liveScale * zoom).coerceIn(0.45f, 2.8f)
+                                }
+                                liveX = (liveX + pan.x / containerWidthPx).coerceIn(0.05f, 0.95f)
+                                liveY = (liveY + pan.y / containerHeightPx).coerceIn(0.04f, 0.86f)
+
+                                val boxCenterPxX = liveX * containerWidthPx
+                                val boxCenterPxY = liveY * containerHeightPx
+                                val dx = boxCenterPxX - deleteZoneCenterX
+                                val dy = boxCenterPxY - deleteZoneCenterY
+                                val hitDelete = isSinglePan &&
+                                    (dx * dx + dy * dy) <= (deleteZoneHitRadiusPx * deleteZoneHitRadiusPx)
+                                if (hitDelete != isOverDeleteZone) {
+                                    isOverDeleteZone = hitDelete
+                                    if (hitDelete) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(boxItem.id) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val anyPressed = event.changes.any { it.pressed }
+                                    if (!anyPressed && draggingOverlayId == boxItem.id) {
+                                        if (isOverDeleteZone) {
+                                            overlays.removeAll { it.id == boxItem.id }
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else {
+                                            val idx = overlays.indexOfFirst { it.id == boxItem.id }
+                                            if (idx >= 0) {
+                                                overlays[idx] = overlays[idx].copy(
+                                                    xFraction = liveX,
+                                                    yFraction = liveY,
+                                                    scale = liveScale
+                                                )
+                                            }
+                                        }
+                                        draggingOverlayId = null
+                                        isOverDeleteZone = false
+                                    } else if (!anyPressed) {
+                                        val idx = overlays.indexOfFirst { it.id == boxItem.id }
+                                        if (idx >= 0 && (overlays[idx].scale != liveScale || overlays[idx].xFraction != liveX || overlays[idx].yFraction != liveY)) {
+                                            overlays[idx] = overlays[idx].copy(
+                                                xFraction = liveX,
+                                                yFraction = liveY,
+                                                scale = liveScale
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .clickable {
+                            editingOverlay = boxItem.copy(
+                                xFraction = liveX,
+                                yFraction = liveY,
+                                scale = liveScale
                             )
                         }
-                        .clickable { editingOverlay = boxItem }
                         .testTag("story_editor_overlay_box_${boxItem.id}")
                 ) {
-                    StoryOverlayBoxVisual(overlay = boxItem)
+                    StoryOverlayBoxVisual(overlay = boxItem.copy(scale = liveScale))
                 }
             }
         }
@@ -588,15 +722,14 @@ fun StoryEditorOverlay(
                                     xFraction = 0.5f,
                                     yFraction = (0.38f + (overlays.size % 3) * 0.12f).coerceIn(0.25f, 0.70f),
                                     fontSizeSp = 22f,
+                                    scale = 1.0f,
                                     textColorHex = "#FFFFFF",
                                     bgStyle = StoryTextOverlay.BG_CUSTOM,
-                                    bgColorHex = "#000000",
-                                    bgAlpha = 0.68f,
-                                    cornerRadiusDp = 14f,
-                                    paddingHDp = 14f,
-                                    paddingVDp = 8f
+                                    bgColorHex = "#FFFFFF",
+                                    bgAlpha = 1.0f,
+                                    cornerRadiusDp = 14f
                                 )
-                                editingOverlay = newBox
+                                editingOverlay = newBox.copy(textColorHex = "#000000")
                             }
                             .testTag("story_editor_add_text_btn")
                     ) {
@@ -613,7 +746,7 @@ fun StoryEditorOverlay(
             }
         }
 
-        // Bottom Caption & Share Bar (properly padded above Android 3-button nav bar AND keyboard!)
+        // Bottom Caption & Share Bar (cleared above Android 3-button nav bar AND keyboard)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -629,7 +762,7 @@ fun StoryEditorOverlay(
         ) {
             if (overlays.isNotEmpty() && !isUploading && draggingOverlayId == null) {
                 Text(
-                    text = "Drag to move or top-left to delete • Tap to edit",
+                    text = "Pinch to zoom • Drag to move or top-left to delete • Tap to edit",
                     color = Color.White.copy(alpha = 0.74f),
                     fontSize = 11.5.sp,
                     textAlign = TextAlign.Center,
@@ -695,7 +828,6 @@ fun StoryEditorOverlay(
         }
     }
 
-    // Text Box Add/Edit Dialog with Full HSV Color Picker, Corner Radius, Container Size & Link
     editingOverlay?.let { target ->
         val isExisting = overlays.any { it.id == target.id }
         StoryTextBoxEditDialog(
@@ -733,8 +865,6 @@ private fun StoryTextBoxEditDialog(
     var bgColorHex by remember(initial.id) { mutableStateOf(initial.bgColorHex) }
     var bgAlpha by remember(initial.id) { mutableFloatStateOf(initial.bgAlpha) }
     var cornerRadius by remember(initial.id) { mutableFloatStateOf(initial.cornerRadiusDp) }
-    var padH by remember(initial.id) { mutableFloatStateOf(initial.paddingHDp) }
-    var padV by remember(initial.id) { mutableFloatStateOf(initial.paddingVDp) }
     var linkInput by remember(initial.id) { mutableStateOf(initial.linkUrl.orEmpty()) }
     var linkError by remember { mutableStateOf<String?>(null) }
     var editingBgColorTab by remember { mutableStateOf(false) }
@@ -774,13 +904,12 @@ private fun StoryTextBoxEditDialog(
                         overlay = initial.copy(
                             text = text.ifBlank { "Preview" },
                             fontSizeSp = fontSize,
+                            scale = 1.0f,
                             textColorHex = textColorHex,
-                            bgStyle = StoryTextOverlay.BG_CUSTOM,
+                            bgStyle = if (bgAlpha <= 0.01f) StoryTextOverlay.BG_NONE else StoryTextOverlay.BG_CUSTOM,
                             bgColorHex = bgColorHex,
                             bgAlpha = bgAlpha,
                             cornerRadiusDp = cornerRadius,
-                            paddingHDp = padH,
-                            paddingVDp = padV,
                             linkUrl = linkInput.trim().takeIf { it.isNotEmpty() }
                         )
                     )
@@ -858,20 +987,21 @@ private fun StoryTextBoxEditDialog(
                     }
                 }
 
-                // Full Custom HSV Color Picker
+                // Full Custom HSV Color Picker (solid pure #FFFFFF stays 100% opaque!)
                 StoryHsvColorPicker(
                     hexColor = if (editingBgColorTab) bgColorHex else textColorHex,
                     onHexColorChanged = { newHex ->
                         if (editingBgColorTab) {
                             bgColorHex = newHex
-                            if (bgAlpha < 0.05f) bgAlpha = 0.72f
+                            if (newHex.equals("#FFFFFF", ignoreCase = true) || bgAlpha < 0.05f) {
+                                bgAlpha = 1.0f
+                            }
                         } else {
                             textColorHex = newHex
                         }
                     }
                 )
 
-                // Opacity slider for Container background
                 if (editingBgColorTab) {
                     Column {
                         Row(
@@ -924,41 +1054,13 @@ private fun StoryTextBoxEditDialog(
                     )
                 }
 
-                // Container Width Slider (Horizontal Size)
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Container width", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${padH.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Slider(
-                        value = padH,
-                        onValueChange = { padH = it },
-                        valueRange = 4f..44f,
-                        modifier = Modifier.testTag("story_textbox_width_slider")
-                    )
-                }
+                Text(
+                    text = "Tip: Pinch in or out on the text box to resize it.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-                // Container Height Slider (Vertical Size)
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Container height", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("${padV.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Slider(
-                        value = padV,
-                        onValueChange = { padV = it },
-                        valueRange = 2f..32f,
-                        modifier = Modifier.testTag("story_textbox_height_slider")
-                    )
-                }
-
-                // Optional Embedded Link (silent — no "Open link" badge rendered on the box)
+                // Optional Embedded Link (silent — no "Open link" badge rendered)
                 OutlinedTextField(
                     value = linkInput,
                     onValueChange = {
@@ -1002,8 +1104,6 @@ private fun StoryTextBoxEditDialog(
                             bgColorHex = bgColorHex,
                             bgAlpha = bgAlpha.coerceIn(0f, 1f),
                             cornerRadiusDp = cornerRadius.coerceIn(0f, 40f),
-                            paddingHDp = padH.coerceIn(4f, 44f),
-                            paddingVDp = padV.coerceIn(2f, 32f),
                             linkUrl = finalLink
                         )
                     )
@@ -1032,9 +1132,6 @@ private fun StoryTextBoxEditDialog(
     )
 }
 
-/**
- * Interactive 2D Saturation/Value + Hue spectrum color picker with live hex input.
- */
 @Composable
 private fun StoryHsvColorPicker(
     hexColor: String,
@@ -1076,11 +1173,10 @@ private fun StoryHsvColorPicker(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 2D Saturation / Value gradient pad
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(128.dp)
+                .height(124.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                 .pointerInput(Unit) {
@@ -1118,7 +1214,6 @@ private fun StoryHsvColorPicker(
             )
         }
 
-        // Hue Spectrum Bar
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1153,7 +1248,6 @@ private fun StoryHsvColorPicker(
             )
         }
 
-        // Live color swatch + Hex input
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1194,27 +1288,28 @@ private fun StoryOverlayBoxVisual(
     overlay: StoryTextOverlay,
     modifier: Modifier = Modifier
 ) {
+    val s = overlay.scale.coerceIn(0.45f, 2.8f)
     val textColor = parseColorHexSafe(overlay.textColorHex, Color.White)
     val baseBgColor = parseColorHexSafe(overlay.bgColorHex, Color.Black)
     val resolvedBgAlpha = if (overlay.bgStyle == StoryTextOverlay.BG_NONE) 0f else overlay.bgAlpha.coerceIn(0f, 1f)
-    val bgColor = baseBgColor.copy(alpha = resolvedBgAlpha)
-    val shape = RoundedCornerShape(overlay.cornerRadiusDp.coerceIn(0f, 40f).dp)
+    val bgColor = if (resolvedBgAlpha >= 0.99f) baseBgColor else baseBgColor.copy(alpha = resolvedBgAlpha)
+    val shape = RoundedCornerShape((overlay.cornerRadiusDp.coerceIn(0f, 40f) * s).dp)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .widthIn(max = 330.dp)
+            .widthIn(max = 350.dp)
             .clip(shape)
             .background(bgColor)
             .padding(
-                horizontal = overlay.paddingHDp.coerceIn(4f, 44f).dp,
-                vertical = overlay.paddingVDp.coerceIn(2f, 32f).dp
+                horizontal = (14f * s).dp,
+                vertical = (8f * s).dp
             )
     ) {
         Text(
             text = overlay.text,
             color = textColor,
-            fontSize = overlay.fontSizeSp.coerceIn(12f, 48f).sp,
+            fontSize = (overlay.fontSizeSp.coerceIn(12f, 48f) * s).sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge.copy(
@@ -1227,10 +1322,10 @@ private fun StoryOverlayBoxVisual(
 }
 
 /**
- * Full-screen Story Viewer accessible to all UChat users.
- * Shows verification badges for Admin & Affiliate authors, segmented progress bars,
- * photo/video playback, tap left/right navigation, and silent clickable embedded links on text boxes.
+ * Full-screen Story Viewer with smooth 3D cuboidal transitions between profiles,
+ * preloaded zero-lag photos & TextureView video playback (compatible with 3D cube rotation!).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StoryViewerOverlay(
     groups: List<StoryAuthorGroup>,
@@ -1244,9 +1339,20 @@ fun StoryViewerOverlay(
 ) {
     ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
 
+    // Keep dialog window protected from capture while stories are open
+    val hostView = LocalView.current
+    DisposableEffect(hostView) {
+        val win = (hostView.parent as? DialogWindowProvider)?.window
+        win?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     val context = LocalContext.current
     val density = LocalDensity.current
     val statusBarTop = rememberSafeStatusBarTopDp()
+    val scope = rememberCoroutineScope()
 
     BackHandler { onDismiss() }
 
@@ -1255,97 +1361,167 @@ fun StoryViewerOverlay(
         return
     }
 
-    var groupIndex by remember(initialAuthorId) {
-        mutableIntStateOf(groups.indexOfFirst { it.authorId == initialAuthorId }.coerceAtLeast(0))
+    val initialPage = remember(initialAuthorId) {
+        groups.indexOfFirst { it.authorId == initialAuthorId }.coerceIn(0, groups.lastIndex)
     }
-    if (groupIndex >= groups.size) groupIndex = groups.lastIndex
-    val currentGroup = groups[groupIndex]
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { groups.size }
+    )
 
-    var storyIndex by remember(currentGroup.authorId) {
-        mutableIntStateOf(0)
+    // Preload all active story media in the background for smooth playback
+    LaunchedEffect(groups) {
+        StoryMediaPreloader.preloadStories(context, groups.flatMap { it.stories })
     }
-    if (storyIndex >= currentGroup.stories.size) storyIndex = currentGroup.stories.lastIndex
-    val currentStory = currentGroup.stories[storyIndex]
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("story_viewer_overlay")
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val group = groups.getOrNull(page) ?: return@HorizontalPager
+            val isActivePage = pagerState.currentPage == page
+            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        cameraDistance = 16f * density.density
+                        transformOrigin = TransformOrigin(
+                            pivotFractionX = if (pageOffset > 0f) 0f else 1f,
+                            pivotFractionY = 0.5f
+                        )
+                        rotationY = (-pageOffset * 88f).coerceIn(-90f, 90f)
+                    }
+            ) {
+                StoryGroupPageContent(
+                    group = group,
+                    isActivePage = isActivePage,
+                    statusBarTop = statusBarTop,
+                    profileByUid = profileByUid,
+                    currentUserId = currentUserId,
+                    isCurrentUserAdmin = isCurrentUserAdmin,
+                    onMarkSeen = onMarkSeen,
+                    onDeleteStory = onDeleteStory,
+                    onRequestNextGroup = {
+                        if (page < groups.lastIndex) {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page + 1,
+                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                    onRequestPrevGroup = {
+                        if (page > 0) {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page - 1,
+                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        }
+                    },
+                    onDismiss = onDismiss
+                )
+
+                // Realistic cuboidal shading while rotating between profiles
+                val dimAlpha = (abs(pageOffset) * 0.55f).coerceIn(0f, 0.55f)
+                if (dimAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = dimAlpha))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryGroupPageContent(
+    group: StoryAuthorGroup,
+    isActivePage: Boolean,
+    statusBarTop: Dp,
+    profileByUid: Map<String, UserProfile>,
+    currentUserId: String,
+    isCurrentUserAdmin: Boolean,
+    onMarkSeen: (String) -> Unit,
+    onDeleteStory: (StoryItem) -> Unit,
+    onRequestNextGroup: () -> Unit,
+    onRequestPrevGroup: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+
+    var storyIndex by remember(group.authorId) { mutableIntStateOf(0) }
+    if (storyIndex >= group.stories.size) storyIndex = group.stories.lastIndex
+    val currentStory = group.stories[storyIndex]
 
     var isPaused by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var progress by remember(currentStory.id) { mutableFloatStateOf(0f) }
-    var remoteBitmap by remember(currentStory.id) { mutableStateOf<Bitmap?>(null) }
+    var imageBitmap by remember(currentStory.id) {
+        mutableStateOf(
+            if (!currentStory.isVideo) StoryMediaPreloader.getCachedBitmap(currentStory.mediaUrl) else null
+        )
+    }
     var imageFailed by remember(currentStory.id) { mutableStateOf(false) }
-    var videoDurationMs by remember(currentStory.id) { mutableIntStateOf(15_000) }
-    var mediaPlayerRef by remember(currentStory.id) { mutableStateOf<MediaPlayer?>(null) }
+    var videoDurationMs by remember(currentStory.id) { mutableIntStateOf(0) }
+    var videoCurrentPosMs by remember(currentStory.id) { mutableIntStateOf(0) }
+    var videoError by remember(currentStory.id) { mutableStateOf(false) }
 
     val authorProfile = profileByUid[currentStory.authorId]
     val authorName = authorProfile?.displayName?.ifBlank { authorProfile.username } ?: "UChat"
     val canDelete = currentStory.authorId == currentUserId || isCurrentUserAdmin
 
     fun goNext() {
-        if (storyIndex < currentGroup.stories.lastIndex) {
+        if (storyIndex < group.stories.lastIndex) {
             storyIndex++
-        } else if (groupIndex < groups.lastIndex) {
-            groupIndex++
-            storyIndex = 0
         } else {
-            onDismiss()
+            onRequestNextGroup()
         }
     }
 
     fun goPrevious() {
         if (storyIndex > 0) {
             storyIndex--
-        } else if (groupIndex > 0) {
-            groupIndex--
-            storyIndex = groups[groupIndex].stories.lastIndex
         } else {
-            progress = 0f
+            onRequestPrevGroup()
         }
     }
 
-    LaunchedEffect(currentStory.id) {
-        onMarkSeen(currentStory.id)
+    LaunchedEffect(currentStory.id, isActivePage) {
+        if (isActivePage) {
+            onMarkSeen(currentStory.id)
+        }
         progress = 0f
         imageFailed = false
-        if (!currentStory.isVideo) {
-            remoteBitmap = withContext(Dispatchers.IO) {
-                runCatching {
-                    val conn = URL(currentStory.mediaUrl).openConnection().apply {
-                        connectTimeout = 10_000
-                        readTimeout = 15_000
-                    }
-                    conn.getInputStream().use { BitmapFactory.decodeStream(it) }
-                }.getOrNull()
-            }
-            if (remoteBitmap == null) imageFailed = true
+        videoError = false
+        if (!currentStory.isVideo && imageBitmap == null) {
+            val loaded = StoryMediaPreloader.loadBitmap(context, currentStory.mediaUrl)
+            imageBitmap = loaded
+            if (loaded == null) imageFailed = true
         }
     }
 
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        runCatching {
-            val vol = if (isMuted) 0f else 1f
-            mediaPlayerRef?.setVolume(vol, vol)
-        }
-    }
-
-    LaunchedEffect(isPaused, mediaPlayerRef) {
-        runCatching {
-            val mp = mediaPlayerRef ?: return@LaunchedEffect
-            if (isPaused && mp.isPlaying) mp.pause()
-            else if (!isPaused && !mp.isPlaying) mp.start()
-        }
-    }
-
-    // Progress ticker
-    LaunchedEffect(currentStory.id, isPaused, currentStory.isVideo, videoDurationMs) {
+    LaunchedEffect(currentStory.id, isActivePage, isPaused, currentStory.isVideo, videoDurationMs, videoCurrentPosMs) {
+        if (!isActivePage) return@LaunchedEffect
         if (currentStory.isVideo) {
-            while (true) {
-                if (!isPaused) {
-                    val mp = mediaPlayerRef
-                    if (mp != null && videoDurationMs > 0) {
-                        val pos = runCatching { mp.currentPosition }.getOrDefault(0)
-                        progress = (pos.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f)
-                    }
-                }
-                delay(60L)
+            if (videoDurationMs > 0) {
+                progress = (videoCurrentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f)
             }
         } else {
             val totalMs = 6_000L
@@ -1363,12 +1539,7 @@ fun StoryViewerOverlay(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .testTag("story_viewer_overlay")
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -1393,42 +1564,27 @@ fun StoryViewerOverlay(
             val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
             if (currentStory.isVideo) {
-                DisposableEffect(currentStory.id) {
-                    onDispose {
-                        mediaPlayerRef = null
-                    }
-                }
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            val vv = VideoView(ctx).apply {
-                                layoutParams = FrameLayout.LayoutParams(
-                                    FrameLayout.LayoutParams.MATCH_PARENT,
-                                    FrameLayout.LayoutParams.MATCH_PARENT,
-                                    Gravity.CENTER
-                                )
-                                setVideoURI(Uri.parse(currentStory.mediaUrl))
-                                setOnPreparedListener { mp ->
-                                    mediaPlayerRef = mp
-                                    videoDurationMs = mp.duration.coerceAtLeast(1_000)
-                                    val vol = if (isMuted) 0f else 1f
-                                    mp.setVolume(vol, vol)
-                                    start()
-                                }
-                                setOnCompletionListener {
-                                    goNext()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    true
-                                }
-                            }
-                            addView(vv)
-                        }
+                StoryTextureVideoPlayer(
+                    mediaUrl = currentStory.mediaUrl,
+                    isPlaying = isActivePage && !isPaused,
+                    isMuted = isMuted,
+                    onProgress = { posMs, durMs ->
+                        videoCurrentPosMs = posMs
+                        videoDurationMs = durMs
                     },
+                    onCompleted = { goNext() },
+                    onError = { videoError = true },
                     modifier = Modifier.fillMaxSize()
                 )
+                if (videoError) {
+                    Text(
+                        text = "Unable to play this video",
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             } else {
-                val bmp = remoteBitmap
+                val bmp = imageBitmap
                 when {
                     bmp != null -> Image(
                         bitmap = bmp.asImageBitmap(),
@@ -1438,7 +1594,7 @@ fun StoryViewerOverlay(
                     )
                     imageFailed -> Text(
                         text = "Unable to load story media",
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.align(Alignment.Center)
                     )
                     else -> CircularProgressIndicator(
@@ -1491,7 +1647,7 @@ fun StoryViewerOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                currentGroup.stories.forEachIndexed { idx, _ ->
+                group.stories.forEachIndexed { idx, _ ->
                     val segProgress = when {
                         idx < storyIndex -> 1f
                         idx == storyIndex -> progress
@@ -1575,7 +1731,7 @@ fun StoryViewerOverlay(
                         IconButton(
                             onClick = {
                                 onDeleteStory(currentStory)
-                                if (currentGroup.stories.size <= 1 && groups.size <= 1) {
+                                if (group.stories.size <= 1) {
                                     onDismiss()
                                 }
                             },
@@ -1598,7 +1754,7 @@ fun StoryViewerOverlay(
             }
         }
 
-        // Bottom Caption (if any) properly cleared above Android nav bar
+        // Bottom Caption (cleared above Android nav bar)
         if (currentStory.caption.isNotBlank()) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -1620,6 +1776,194 @@ fun StoryViewerOverlay(
                     textAlign = TextAlign.Center
                 )
             }
+        }
+    }
+}
+
+/**
+ * Hardware-accelerated TextureView + MediaPlayer that plays preloaded local cached video files
+ * immediately (falling back to HTTP streaming while caching) and transforms smoothly inside
+ * 3D cuboidal HorizontalPager rotations without SurfaceView black holes.
+ */
+@Composable
+private fun StoryTextureVideoPlayer(
+    mediaUrl: String,
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    onProgress: (posMs: Int, durMs: Int) -> Unit,
+    onCompleted: () -> Unit,
+    onError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val currentOnProgress by rememberUpdatedState(onProgress)
+    val currentOnCompleted by rememberUpdatedState(onCompleted)
+    val currentOnError by rememberUpdatedState(onError)
+    val currentIsPlaying by rememberUpdatedState(isPlaying)
+    val currentIsMuted by rememberUpdatedState(isMuted)
+
+    var playerRef by remember(mediaUrl) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(mediaUrl) { mutableStateOf(false) }
+    var isBuffering by remember(mediaUrl) { mutableStateOf(true) }
+    var surfaceRef by remember(mediaUrl) { mutableStateOf<Surface?>(null) }
+    var textureViewRef by remember(mediaUrl) { mutableStateOf<TextureView?>(null) }
+
+    // Fit video preserving aspect ratio inside the TextureView
+    fun applyAspectFit(tv: TextureView, videoW: Int, videoH: Int) {
+        if (videoW <= 0 || videoH <= 0 || tv.width <= 0 || tv.height <= 0) return
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        val videoAspect = videoW.toFloat() / videoH.toFloat()
+        val viewAspect = viewW / viewH
+        val scaleX: Float
+        val scaleY: Float
+        if (videoAspect > viewAspect) {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        } else {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        }
+        val matrix = Matrix().apply {
+            setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
+    // Create & prepare MediaPlayer cleanly whenever surface & mediaUrl are ready
+    DisposableEffect(mediaUrl, surfaceRef) {
+        val surface = surfaceRef
+        if (surface == null) {
+            return@DisposableEffect onDispose { }
+        }
+        val cachedFile = StoryMediaPreloader.getCachedVideoFile(context, mediaUrl)
+        val mp = MediaPlayer()
+        playerRef = mp
+        isPrepared = false
+        isBuffering = true
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            mp.setSurface(surface)
+            mp.setOnVideoSizeChangedListener { _, w, h ->
+                textureViewRef?.let { tv -> applyAspectFit(tv, w, h) }
+            }
+            mp.setOnInfoListener { _, what, _ ->
+                when (what) {
+                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
+                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
+                }
+                false
+            }
+            mp.setOnPreparedListener { readyMp ->
+                isPrepared = true
+                isBuffering = false
+                textureViewRef?.let { tv -> applyAspectFit(tv, readyMp.videoWidth, readyMp.videoHeight) }
+                val vol = if (currentIsMuted) 0f else 1f
+                readyMp.setVolume(vol, vol)
+                if (currentIsPlaying) {
+                    runCatching { readyMp.start() }
+                }
+            }
+            mp.setOnCompletionListener {
+                currentOnCompleted()
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                isBuffering = false
+                currentOnError()
+                true
+            }
+            if (cachedFile != null) {
+                mp.setDataSource(cachedFile.absolutePath)
+            } else {
+                mp.setDataSource(context, Uri.parse(mediaUrl))
+            }
+            mp.prepareAsync()
+        } catch (_: Exception) {
+            isBuffering = false
+            currentOnError()
+        }
+
+        onDispose {
+            playerRef = null
+            isPrepared = false
+            runCatching { mp.stop() }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+        }
+    }
+
+    LaunchedEffect(playerRef, isPrepared, isMuted) {
+        val mp = playerRef ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mp.setVolume(vol, vol) }
+    }
+
+    LaunchedEffect(playerRef, isPrepared, isPlaying) {
+        val mp = playerRef ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        runCatching {
+            if (isPlaying && !mp.isPlaying) mp.start()
+            else if (!isPlaying && mp.isPlaying) mp.pause()
+        }
+    }
+
+    LaunchedEffect(playerRef, isPrepared, isPlaying) {
+        while (true) {
+            val mp = playerRef
+            if (mp != null && isPrepared && isPlaying) {
+                val pos = runCatching { mp.currentPosition }.getOrDefault(0)
+                val dur = runCatching { mp.duration }.getOrDefault(0)
+                if (dur > 0) currentOnProgress(pos, dur)
+            }
+            delay(50L)
+        }
+    }
+
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    textureViewRef = this
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            surfaceRef = Surface(st)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                            val mp = playerRef
+                            if (mp != null && isPrepared) {
+                                applyAspectFit(this@apply, mp.videoWidth, mp.videoHeight)
+                            }
+                        }
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            val old = surfaceRef
+                            surfaceRef = null
+                            old?.release()
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
+                    if (isAvailable && surfaceTexture != null) {
+                        surfaceRef = Surface(surfaceTexture)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
     }
 }

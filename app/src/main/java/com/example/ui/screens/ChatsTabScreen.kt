@@ -108,16 +108,20 @@ import com.example.ui.components.WipeSwipeChatRow
 import com.example.ui.components.formatTimeOnly
 import com.example.ui.components.formatTimestampShort
 import com.example.ui.components.stripRichFormatting
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.StoryAuthorGroup
-import com.example.ui.components.CollapsedHeaderStoryAvatar
-import com.example.ui.components.ExpandedStoriesRow
+import com.example.media.StoryMediaPreloader
+import com.example.ui.components.MorphingTelegramStoryHeader
 import com.example.ui.components.StoryEditorOverlay
 import com.example.ui.components.StoryViewerOverlay
 import com.example.ui.theme.ChatSwipeAction
@@ -199,9 +203,23 @@ fun ChatsTabScreen(
     }
 
     val context = LocalContext.current
-    var storiesExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val expandAnim = remember { Animatable(0f) }
     var activeStoryViewerAuthorId by remember { mutableStateOf<String?>(null) }
     var pendingStoryMedia by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
+
+    // Proactively preload all active story photos & videos for smooth instant playback
+    LaunchedEffect(stories) {
+        if (stories.isNotEmpty()) {
+            StoryMediaPreloader.preloadStories(context, stories)
+        }
+    }
+
+    LaunchedEffect(storyGroups.isEmpty()) {
+        if (storyGroups.isEmpty() && expandAnim.value > 0f) {
+            expandAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
 
     val storyMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -213,15 +231,20 @@ fun ChatsTabScreen(
         }
     }
 
-    val storyPullConnection = remember(storyGroups.isNotEmpty()) {
-        var accumulatedPull = 0f
+    val pullRangePx = with(androidx.compose.ui.platform.LocalDensity.current) { 104.dp.toPx() }.coerceAtLeast(1f)
+    val storyPullConnection = remember(storyGroups.isNotEmpty(), pullRangePx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (storiesExpanded && available.y < -28f) {
-                    storiesExpanded = false
-                    accumulatedPull = 0f
+                if (storyGroups.isEmpty() || available.y >= 0f || expandAnim.value <= 0f) {
+                    return Offset.Zero
                 }
-                return Offset.Zero
+                val currentPx = expandAnim.value * pullRangePx
+                val nextPx = (currentPx + available.y).coerceIn(0f, pullRangePx)
+                val consumedY = nextPx - currentPx
+                scope.launch {
+                    expandAnim.snapTo(nextPx / pullRangePx)
+                }
+                return Offset(0f, consumedY)
             }
 
             override fun onPostScroll(
@@ -229,16 +252,37 @@ fun ChatsTabScreen(
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (storyGroups.isNotEmpty() && !storiesExpanded && available.y > 0f && source == NestedScrollSource.UserInput) {
-                    accumulatedPull += available.y
-                    if (accumulatedPull > 90f) {
-                        storiesExpanded = true
-                        accumulatedPull = 0f
-                    }
-                } else if (available.y < 0f) {
-                    accumulatedPull = 0f
+                if (storyGroups.isEmpty() || source != NestedScrollSource.UserInput || available.y <= 0f) {
+                    return Offset.Zero
                 }
-                return Offset.Zero
+                if (expandAnim.value >= 1f) return Offset.Zero
+                val currentPx = expandAnim.value * pullRangePx
+                val nextPx = (currentPx + available.y * 0.85f).coerceIn(0f, pullRangePx)
+                val consumedY = nextPx - currentPx
+                scope.launch {
+                    expandAnim.snapTo(nextPx / pullRangePx)
+                }
+                return Offset(0f, consumedY)
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (storyGroups.isEmpty()) return Velocity.Zero
+                val target = when {
+                    available.y > 450f -> 1f
+                    available.y < -450f -> 0f
+                    expandAnim.value >= 0.36f -> 1f
+                    else -> 0f
+                }
+                if (expandAnim.value != target) {
+                    expandAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+                return Velocity.Zero
             }
         }
     }
@@ -250,71 +294,48 @@ fun ChatsTabScreen(
             .nestedScroll(storyPullConnection)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Brand Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = statusBarTop + 10.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "UChat",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (storyGroups.isNotEmpty() && !storiesExpanded) {
-                        CollapsedHeaderStoryAvatar(
-                            groups = storyGroups,
-                            profileByUid = profileByUid,
-                            onClick = { activeStoryViewerAuthorId = storyGroups.first().authorId }
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = { viewModel.openSelfChat() },
-                        modifier = Modifier.testTag("header_saved_messages_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bookmark,
-                            contentDescription = "Saved Messages (Message yourself)",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(
-                        onClick = { showNewGroupSheet = true },
-                        modifier = Modifier.testTag("header_new_group_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.GroupAdd,
-                            contentDescription = "New group chat",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    IconButton(
-                        onClick = { showNewChatSheet = true },
-                        modifier = Modifier.testTag("header_find_users_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PersonAdd,
-                            contentDescription = "Find UChat users",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            // Telegram-style stories row revealed on pull-down (no "My Story" circle)
-            ExpandedStoriesRow(
-                visible = storiesExpanded,
+            // Exact Telegram-style morphing header (collapsed avatar beside UChat -> expanded row on pull)
+            MorphingTelegramStoryHeader(
+                expandProgress = expandAnim.value,
+                statusBarTop = statusBarTop,
                 groups = storyGroups,
+                seenStoryIds = seenStoryIds,
                 profileByUid = profileByUid,
-                onSelectGroup = { grp -> activeStoryViewerAuthorId = grp.authorId }
+                onOpenStoryGroup = { grp -> activeStoryViewerAuthorId = grp.authorId },
+                trailingActions = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            onClick = { viewModel.openSelfChat() },
+                            modifier = Modifier.testTag("header_saved_messages_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmark,
+                                contentDescription = "Saved Messages (Message yourself)",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = { showNewGroupSheet = true },
+                            modifier = Modifier.testTag("header_new_group_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GroupAdd,
+                                contentDescription = "New group chat",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        IconButton(
+                            onClick = { showNewChatSheet = true },
+                            modifier = Modifier.testTag("header_find_users_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = "Find UChat users",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             )
 
             // Search bar

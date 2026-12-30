@@ -12,28 +12,26 @@ data class StoryTextOverlay(
     val xFraction: Float = 0.5f,
     val yFraction: Float = 0.45f,
     val fontSizeSp: Float = 22f,
+    val scale: Float = 1.0f,
     val textColorHex: String = "#FFFFFF",
-    val bgStyle: String = BG_DARK_PILL,
+    val bgStyle: String = BG_CUSTOM,
     val bgColorHex: String = "#000000",
-    val bgAlpha: Float = 0.68f,
+    val bgAlpha: Float = 0.78f,
     val cornerRadiusDp: Float = 14f,
-    val paddingHDp: Float = 14f,
-    val paddingVDp: Float = 8f,
     val linkUrl: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("text", text)
-        put("x", xFraction.coerceIn(0.08f, 0.92f).toDouble())
-        put("y", yFraction.coerceIn(0.10f, 0.88f).toDouble())
+        put("x", xFraction.coerceIn(0.05f, 0.95f).toDouble())
+        put("y", yFraction.coerceIn(0.06f, 0.90f).toDouble())
         put("size", fontSizeSp.coerceIn(12f, 48f).toDouble())
+        put("scale", scale.coerceIn(0.45f, 2.8f).toDouble())
         put("color", textColorHex)
         put("bg", bgStyle)
         put("bgColor", bgColorHex)
         put("bgAlpha", bgAlpha.coerceIn(0f, 1f).toDouble())
         put("radius", cornerRadiusDp.coerceIn(0f, 40f).toDouble())
-        put("padH", paddingHDp.coerceIn(4f, 44f).toDouble())
-        put("padV", paddingVDp.coerceIn(2f, 32f).toDouble())
         if (!linkUrl.isNullOrBlank()) {
             put("link", linkUrl.trim())
         }
@@ -58,9 +56,9 @@ data class StoryTextOverlay(
             }
             val defaultBgAlpha = when (legacyStyle) {
                 BG_NONE -> 0f
-                BG_LIGHT_PILL -> 0.88f
-                BG_ACCENT -> 0.90f
-                else -> 0.68f
+                BG_LIGHT_PILL -> 1.0f
+                BG_ACCENT -> 1.0f
+                else -> 0.78f
             }
             val parsedBgHex = obj.optString("bgColor", "").ifBlank { defaultBgHex }
             val parsedBgAlpha = if (obj.has("bgAlpha") && !obj.isNull("bgAlpha")) {
@@ -71,16 +69,15 @@ data class StoryTextOverlay(
             return StoryTextOverlay(
                 id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() },
                 text = txt.take(280),
-                xFraction = obj.optDouble("x", 0.5).toFloat().coerceIn(0.08f, 0.92f),
-                yFraction = obj.optDouble("y", 0.45).toFloat().coerceIn(0.10f, 0.88f),
+                xFraction = obj.optDouble("x", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                yFraction = obj.optDouble("y", 0.45).toFloat().coerceIn(0.06f, 0.90f),
                 fontSizeSp = obj.optDouble("size", 22.0).toFloat().coerceIn(12f, 48f),
+                scale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.45f, 2.8f),
                 textColorHex = obj.optString("color", "#FFFFFF").ifBlank { "#FFFFFF" },
                 bgStyle = legacyStyle,
                 bgColorHex = parsedBgHex,
                 bgAlpha = parsedBgAlpha,
                 cornerRadiusDp = obj.optDouble("radius", 14.0).toFloat().coerceIn(0f, 40f),
-                paddingHDp = obj.optDouble("padH", 14.0).toFloat().coerceIn(4f, 44f),
-                paddingVDp = obj.optDouble("padV", 8.0).toFloat().coerceIn(2f, 32f),
                 linkUrl = rawLink
             )
         }
