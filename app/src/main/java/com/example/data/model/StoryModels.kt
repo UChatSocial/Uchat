@@ -14,6 +14,11 @@ data class StoryTextOverlay(
     val fontSizeSp: Float = 22f,
     val textColorHex: String = "#FFFFFF",
     val bgStyle: String = BG_DARK_PILL,
+    val bgColorHex: String = "#000000",
+    val bgAlpha: Float = 0.68f,
+    val cornerRadiusDp: Float = 14f,
+    val paddingHDp: Float = 14f,
+    val paddingVDp: Float = 8f,
     val linkUrl: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -21,9 +26,14 @@ data class StoryTextOverlay(
         put("text", text)
         put("x", xFraction.coerceIn(0.08f, 0.92f).toDouble())
         put("y", yFraction.coerceIn(0.10f, 0.88f).toDouble())
-        put("size", fontSizeSp.coerceIn(14f, 44f).toDouble())
+        put("size", fontSizeSp.coerceIn(12f, 48f).toDouble())
         put("color", textColorHex)
         put("bg", bgStyle)
+        put("bgColor", bgColorHex)
+        put("bgAlpha", bgAlpha.coerceIn(0f, 1f).toDouble())
+        put("radius", cornerRadiusDp.coerceIn(0f, 40f).toDouble())
+        put("padH", paddingHDp.coerceIn(4f, 44f).toDouble())
+        put("padV", paddingVDp.coerceIn(2f, 32f).toDouble())
         if (!linkUrl.isNullOrBlank()) {
             put("link", linkUrl.trim())
         }
@@ -34,19 +44,43 @@ data class StoryTextOverlay(
         const val BG_DARK_PILL = "dark_pill"
         const val BG_LIGHT_PILL = "light_pill"
         const val BG_ACCENT = "accent"
+        const val BG_CUSTOM = "custom"
 
         fun fromJson(obj: JSONObject): StoryTextOverlay? {
             val txt = obj.optString("text", "").trim()
             if (txt.isEmpty()) return null
             val rawLink = obj.optString("link", "").trim().takeIf { it.isNotEmpty() }
+            val legacyStyle = obj.optString("bg", BG_DARK_PILL).ifBlank { BG_DARK_PILL }
+            val defaultBgHex = when (legacyStyle) {
+                BG_LIGHT_PILL -> "#FFFFFF"
+                BG_ACCENT -> "#1D9BF0"
+                else -> "#000000"
+            }
+            val defaultBgAlpha = when (legacyStyle) {
+                BG_NONE -> 0f
+                BG_LIGHT_PILL -> 0.88f
+                BG_ACCENT -> 0.90f
+                else -> 0.68f
+            }
+            val parsedBgHex = obj.optString("bgColor", "").ifBlank { defaultBgHex }
+            val parsedBgAlpha = if (obj.has("bgAlpha") && !obj.isNull("bgAlpha")) {
+                obj.optDouble("bgAlpha", defaultBgAlpha.toDouble()).toFloat().coerceIn(0f, 1f)
+            } else {
+                defaultBgAlpha
+            }
             return StoryTextOverlay(
                 id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() },
                 text = txt.take(280),
                 xFraction = obj.optDouble("x", 0.5).toFloat().coerceIn(0.08f, 0.92f),
                 yFraction = obj.optDouble("y", 0.45).toFloat().coerceIn(0.10f, 0.88f),
-                fontSizeSp = obj.optDouble("size", 22.0).toFloat().coerceIn(14f, 44f),
+                fontSizeSp = obj.optDouble("size", 22.0).toFloat().coerceIn(12f, 48f),
                 textColorHex = obj.optString("color", "#FFFFFF").ifBlank { "#FFFFFF" },
-                bgStyle = obj.optString("bg", BG_DARK_PILL).ifBlank { BG_DARK_PILL },
+                bgStyle = legacyStyle,
+                bgColorHex = parsedBgHex,
+                bgAlpha = parsedBgAlpha,
+                cornerRadiusDp = obj.optDouble("radius", 14.0).toFloat().coerceIn(0f, 40f),
+                paddingHDp = obj.optDouble("padH", 14.0).toFloat().coerceIn(4f, 44f),
+                paddingVDp = obj.optDouble("padV", 8.0).toFloat().coerceIn(2f, 32f),
                 linkUrl = rawLink
             )
         }
