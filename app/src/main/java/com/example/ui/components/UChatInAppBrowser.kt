@@ -16,6 +16,7 @@ import android.os.Message
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -81,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -304,6 +306,7 @@ fun UChatInAppBrowserDialog(
     var showPageInfo by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewInstanceKey by remember(initialUrl) { mutableIntStateOf(0) }
     var isViewportLockedSpa by remember(initialUrl) { mutableStateOf(initialDesktop) }
     val autoDesktopAppliedHosts = remember(initialUrl) {
         mutableSetOf<String>().apply {
@@ -568,6 +571,7 @@ fun UChatInAppBrowserDialog(
                 .fillMaxWidth()
                 .background(Color.White)
         ) {
+            key(initialUrl, webViewInstanceKey) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -665,7 +669,7 @@ fun UChatInAppBrowserDialog(
                         }
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                         }
 
                         val currentWebView = this
@@ -714,7 +718,21 @@ fun UChatInAppBrowserDialog(
                                 resultMsg: Message?
                             ): Boolean {
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                var popupDestroyed = false
+                                var popupRef: WebView? = null
+                                fun destroyPopup() {
+                                    if (popupDestroyed) return
+                                    popupDestroyed = true
+                                    val pv = popupRef ?: return
+                                    popupRef = null
+                                    runCatching {
+                                        pv.stopLoading()
+                                        (pv.parent as? ViewGroup)?.removeView(pv)
+                                        pv.destroy()
+                                    }
+                                }
                                 val tempView = WebView(ctx).apply {
+                                    popupRef = this
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             popupView: WebView?,
@@ -726,10 +744,19 @@ fun UChatInAppBrowserDialog(
                                             } else if (popupUrl.startsWith("mailto:", true)) {
                                                 UChatBrowserController.openEmailApp(ctx, popupUrl)
                                             }
-                                            popupView?.post { runCatching { popupView.destroy() } }
+                                            popupView?.post { destroyPopup() }
+                                            return true
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            popupView: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
+                                            destroyPopup()
                                             return true
                                         }
                                     }
+                                    postDelayed({ destroyPopup() }, 8_000L)
                                 }
                                 transport.webView = tempView
                                 resultMsg.sendToTarget()
@@ -870,6 +897,15 @@ fun UChatInAppBrowserDialog(
                                 view: WebView?,
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
+                                if (view != null) {
+                                    runCatching {
+                                        (view.parent as? ViewGroup)?.removeView(view)
+                                        view.destroy()
+                                    }
+                                }
+                                if (webViewRef === view) {
+                                    webViewRef = null
+                                }
                                 isLoading = false
                                 isPullRefreshing = false
                                 pageVisualReady = true
@@ -928,11 +964,12 @@ fun UChatInAppBrowserDialog(
                                 }
                             }
                         }
-                        loadUrl(initialUrl)
+                        loadUrl(currentUrl)
                     }
                 },
                 update = { /* keep live navigation state intact */ }
             )
+            }
 
             // Smooth swipe-down-to-refresh indicator badge
             val targetOffsetDp = when {
@@ -1070,7 +1107,13 @@ fun UChatInAppBrowserDialog(
                                 onClick = {
                                     errorMessage = null
                                     pageVisualReady = false
-                                    webViewRef?.loadUrl(currentUrl)
+                                    isLoading = true
+                                    val wv = webViewRef
+                                    if (wv != null) {
+                                        wv.loadUrl(currentUrl)
+                                    } else {
+                                        webViewInstanceKey++
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -1097,13 +1140,20 @@ fun UChatInAppBrowserDialog(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(initialUrl, webViewInstanceKey) {
         onDispose {
-            runCatching {
-                webViewRef?.stopLoading()
-                webViewRef?.destroy()
-            }
+            val wv = webViewRef
             webViewRef = null
+            if (wv != null) {
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.onPause()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
         }
     }
 

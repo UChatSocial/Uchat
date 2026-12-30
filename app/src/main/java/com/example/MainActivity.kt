@@ -10,6 +10,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -18,14 +19,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -343,6 +350,13 @@ class MainActivity : ComponentActivity() {
         if (hasTarget) {
             _pendingNotificationIntent.value = Intent(intent)
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (com.example.ui.components.StoryVolumeController.handleKeyEvent(this, event.keyCode, event.action)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -1317,6 +1331,7 @@ private fun AuthenticatedUChatApp(
                             MainTab.SETTINGS -> appStrings.tabSettings
                         }
 
+                        val telegramEase = remember { CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f) }
                         Column(modifier = Modifier.fillMaxSize()) {
                             // WhatsApp-style green top call timer bar when the user presses Back on a running call
                             AnimatedVisibility(
@@ -1347,19 +1362,63 @@ private fun AuthenticatedUChatApp(
                             }
 
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (!isExpanded && activeConversation != null) {
-                            // Full-screen Chat Detail on compact mobile
+                        var lastActiveConversation by remember { mutableStateOf(activeConversation) }
+                        var lastActiveChannel by remember { mutableStateOf(activeChannel) }
+                        if (activeConversation != null) lastActiveConversation = activeConversation
+                        if (activeChannel != null) lastActiveChannel = activeChannel
+                        val compactRouteKey = when {
+                            isExpanded -> "expanded"
+                            activeConversation != null -> "chat:${activeConversation.id}"
+                            activeChannel != null -> "channel:${activeChannel.id}"
+                            else -> "home"
+                        }
+                        AnimatedContent(
+                            targetState = compactRouteKey,
+                            transitionSpec = {
+                                val enteringDetail = targetState.startsWith("chat:") || targetState.startsWith("channel:")
+                                val leavingDetail = initialState.startsWith("chat:") || initialState.startsWith("channel:")
+                                when {
+                                    enteringDetail && !leavingDetail -> {
+                                        (slideInHorizontally(tween(240, easing = telegramEase)) { fullWidth -> (fullWidth * 0.28f).toInt() } +
+                                            fadeIn(tween(180, easing = telegramEase))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = telegramEase)) { fullWidth -> -(fullWidth * 0.14f).toInt() } +
+                                                fadeOut(tween(180, easing = telegramEase)))
+                                    }
+                                    leavingDetail && !enteringDetail -> {
+                                        (slideInHorizontally(tween(220, easing = telegramEase)) { fullWidth -> -(fullWidth * 0.14f).toInt() } +
+                                            fadeIn(tween(180, easing = telegramEase))) togetherWith
+                                            (slideOutHorizontally(tween(220, easing = telegramEase)) { fullWidth -> (fullWidth * 0.30f).toInt() } +
+                                                fadeOut(tween(160, easing = telegramEase)))
+                                    }
+                                    else -> {
+                                        fadeIn(tween(180, easing = telegramEase)) togetherWith
+                                            fadeOut(tween(140, easing = telegramEase))
+                                    }
+                                }
+                            },
+                            label = "uchat_main_route_transition"
+                        ) { routeKey ->
+                        val renderedConv = if (routeKey.startsWith("chat:")) {
+                            val id = routeKey.removePrefix("chat:")
+                            conversations.firstOrNull { it.id == id } ?: lastActiveConversation?.takeIf { it.id == id }
+                        } else null
+                        val renderedChan = if (routeKey.startsWith("channel:")) {
+                            val id = routeKey.removePrefix("channel:")
+                            channels.firstOrNull { it.id == id } ?: lastActiveChannel?.takeIf { it.id == id }
+                        } else null
+                        if (renderedConv != null) {
+                            // Full-screen Chat Detail on compact mobile with Telegram slide transition
                             ChatDetailScreen(
-                                conversation = activeConversation,
+                                conversation = renderedConv,
                                 viewModel = viewModel,
                                 showBackButton = true,
                                 onBack = { viewModel.openConversation(null) }
                             )
-                        } else if (!isExpanded && activeChannel != null) {
-                            // Full-screen Channel Detail on compact mobile
+                        } else if (renderedChan != null) {
+                            // Full-screen Channel Detail on compact mobile with Telegram slide transition
                             ChannelDetailScreen(
-                                channel = activeChannel,
-                                following = activeChannel.id in followedChannelIds,
+                                channel = renderedChan,
+                                following = renderedChan.id in followedChannelIds,
                                 viewModel = viewModel,
                                 showBackButton = true,
                                 onBack = { viewModel.openChannel(null) }
@@ -1510,7 +1569,7 @@ private fun AuthenticatedUChatApp(
                                     } else {
                                         pagerState.animateScrollToPage(
                                             page = targetIndex,
-                                            animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                            animationSpec = tween(durationMillis = 230, easing = telegramEase)
                                         )
                                     }
                                 }
@@ -1542,7 +1601,7 @@ private fun AuthenticatedUChatApp(
                                                             } else {
                                                                 pagerState.animateScrollToPage(
                                                                     page = index,
-                                                                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                                                    animationSpec = tween(durationMillis = 230, easing = telegramEase)
                                                                 )
                                                             }
                                                         }
@@ -1632,11 +1691,16 @@ private fun AuthenticatedUChatApp(
                                 }
                             }
                         }
+                        } // end AnimatedContent
                             } // end Box(weight(1f))
                         } // end Column
 
                         // Piracy-Proof Admin Passcode Screen (FLAG_SECURE + Numeric Pad Only)
-                        if (adminOverlayStage == 1) {
+                        AnimatedVisibility(
+                            visible = adminOverlayStage == 1,
+                            enter = fadeIn(tween(180)) + scaleIn(tween(220, easing = telegramEase), initialScale = 0.96f),
+                            exit = fadeOut(tween(150))
+                        ) {
                             Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
                                 AdminPasscodeScreen(
                                     onVerifyPasscode = { pin, callback ->
@@ -1653,7 +1717,11 @@ private fun AuthenticatedUChatApp(
                         }
 
                         // 3-Tab UChat Admin Panel (Dashboard, Service Channels, All Members)
-                        if (adminOverlayStage == 2) {
+                        AnimatedVisibility(
+                            visible = adminOverlayStage == 2,
+                            enter = slideInHorizontally(tween(240, easing = telegramEase)) { (it * 0.25f).toInt() } + fadeIn(tween(180)),
+                            exit = slideOutHorizontally(tween(200, easing = telegramEase)) { (it * 0.25f).toInt() } + fadeOut(tween(160))
+                        ) {
                             Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
                                 AdminPanelScreen(
                                     viewModel = viewModel,
@@ -1671,7 +1739,11 @@ private fun AuthenticatedUChatApp(
                         }
 
                         // Full-Screen Telegram-Style Profile QR Code Studio + In-App QR Scanner
-                        if (showProfileQrOverlay) {
+                        AnimatedVisibility(
+                            visible = showProfileQrOverlay,
+                            enter = fadeIn(tween(180)) + scaleIn(tween(220, easing = telegramEase), initialScale = 0.95f),
+                            exit = fadeOut(tween(160))
+                        ) {
                             val qrProfile = pState.data
                             Box(modifier = Modifier.fillMaxSize().blockBackgroundTouches()) {
                                 ProfileQrCodeScreen(

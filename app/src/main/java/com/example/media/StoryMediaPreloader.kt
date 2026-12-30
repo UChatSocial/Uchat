@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,6 +28,7 @@ object StoryMediaPreloader {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightDownloads = ConcurrentHashMap.newKeySet<String>()
+    private val preloadSemaphore = Semaphore(2)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -78,27 +81,31 @@ object StoryMediaPreloader {
     fun preloadStories(context: Context, stories: List<StoryItem>) {
         if (stories.isEmpty()) return
         val appCtx = context.applicationContext
-        stories.take(24).forEach { story ->
+        stories.take(12).forEach { story ->
             val url = story.mediaUrl.trim()
             if (url.isBlank() || (!url.startsWith("https://") && !url.startsWith("http://"))) return@forEach
             if (story.isVideo) {
                 if (getCachedVideoFile(appCtx, url) == null && inFlightDownloads.add(url)) {
                     scope.launch {
-                        try {
-                            downloadToCacheFile(appCtx, url, isVideo = true)
-                            trimDiskCache(appCtx)
-                        } finally {
-                            inFlightDownloads.remove(url)
+                        preloadSemaphore.withPermit {
+                            try {
+                                downloadToCacheFile(appCtx, url, isVideo = true)
+                                trimDiskCache(appCtx)
+                            } finally {
+                                inFlightDownloads.remove(url)
+                            }
                         }
                     }
                 }
             } else {
                 if (bitmapCache.get(url) == null && inFlightDownloads.add(url)) {
                     scope.launch {
-                        try {
-                            loadBitmapInternal(appCtx, url)
-                        } finally {
-                            inFlightDownloads.remove(url)
+                        preloadSemaphore.withPermit {
+                            try {
+                                loadBitmapInternal(appCtx, url)
+                            } finally {
+                                inFlightDownloads.remove(url)
+                            }
                         }
                     }
                 }
@@ -135,12 +142,15 @@ object StoryMediaPreloader {
     private fun decodeSampledBitmap(file: File): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val maxSide = 1920
+        val maxSide = 1080
         var sample = 1
         while (bounds.outWidth / sample > maxSide || bounds.outHeight / sample > maxSide) {
             sample *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
         BitmapFactory.decodeFile(file.absolutePath, opts)
     }.getOrNull()
 

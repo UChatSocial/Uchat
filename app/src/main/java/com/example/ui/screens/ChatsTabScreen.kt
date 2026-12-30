@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -204,11 +205,12 @@ fun ChatsTabScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val pullProgress = remember { mutableFloatStateOf(0f) }
     val expandAnim = remember { Animatable(0f) }
     var activeStoryViewerAuthorId by remember { mutableStateOf<String?>(null) }
     var pendingStoryMedia by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
 
-    // Proactively preload all active story photos & videos for smooth instant playback
+    // Proactively preload active story photos & videos for smooth instant playback
     LaunchedEffect(stories) {
         if (stories.isNotEmpty()) {
             StoryMediaPreloader.preloadStories(context, stories)
@@ -216,8 +218,11 @@ fun ChatsTabScreen(
     }
 
     LaunchedEffect(storyGroups.isEmpty()) {
-        if (storyGroups.isEmpty() && expandAnim.value > 0f) {
-            expandAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+        if (storyGroups.isEmpty() && pullProgress.floatValue > 0f) {
+            expandAnim.snapTo(pullProgress.floatValue)
+            expandAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) {
+                pullProgress.floatValue = value
+            }
         }
     }
 
@@ -231,19 +236,19 @@ fun ChatsTabScreen(
         }
     }
 
+    val hasStoryGroups = storyGroups.isNotEmpty()
     val pullRangePx = with(androidx.compose.ui.platform.LocalDensity.current) { 104.dp.toPx() }.coerceAtLeast(1f)
-    val storyPullConnection = remember(storyGroups.isNotEmpty(), pullRangePx) {
+    val storyPullConnection = remember(hasStoryGroups, pullRangePx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (storyGroups.isEmpty() || available.y >= 0f || expandAnim.value <= 0f) {
+                val cur = pullProgress.floatValue
+                if (!hasStoryGroups || available.y >= 0f || cur <= 0f) {
                     return Offset.Zero
                 }
-                val currentPx = expandAnim.value * pullRangePx
+                val currentPx = cur * pullRangePx
                 val nextPx = (currentPx + available.y).coerceIn(0f, pullRangePx)
                 val consumedY = nextPx - currentPx
-                scope.launch {
-                    expandAnim.snapTo(nextPx / pullRangePx)
-                }
+                pullProgress.floatValue = nextPx / pullRangePx
                 return Offset(0f, consumedY)
             }
 
@@ -252,35 +257,38 @@ fun ChatsTabScreen(
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (storyGroups.isEmpty() || source != NestedScrollSource.UserInput || available.y <= 0f) {
+                val cur = pullProgress.floatValue
+                if (!hasStoryGroups || source != NestedScrollSource.UserInput || available.y <= 0f) {
                     return Offset.Zero
                 }
-                if (expandAnim.value >= 1f) return Offset.Zero
-                val currentPx = expandAnim.value * pullRangePx
-                val nextPx = (currentPx + available.y * 0.85f).coerceIn(0f, pullRangePx)
+                if (cur >= 1f) return Offset.Zero
+                val currentPx = cur * pullRangePx
+                val nextPx = (currentPx + available.y * 0.90f).coerceIn(0f, pullRangePx)
                 val consumedY = nextPx - currentPx
-                scope.launch {
-                    expandAnim.snapTo(nextPx / pullRangePx)
-                }
+                pullProgress.floatValue = nextPx / pullRangePx
                 return Offset(0f, consumedY)
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (storyGroups.isEmpty()) return Velocity.Zero
+                if (!hasStoryGroups) return Velocity.Zero
+                val cur = pullProgress.floatValue
                 val target = when {
-                    available.y > 450f -> 1f
-                    available.y < -450f -> 0f
-                    expandAnim.value >= 0.36f -> 1f
+                    available.y > 420f -> 1f
+                    available.y < -420f -> 0f
+                    cur >= 0.34f -> 1f
                     else -> 0f
                 }
-                if (expandAnim.value != target) {
+                if (cur != target) {
+                    expandAnim.snapTo(cur)
                     expandAnim.animateTo(
                         targetValue = target,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioLowBouncy,
                             stiffness = Spring.StiffnessMediumLow
                         )
-                    )
+                    ) {
+                        pullProgress.floatValue = value
+                    }
                 }
                 return Velocity.Zero
             }
@@ -294,9 +302,9 @@ fun ChatsTabScreen(
             .nestedScroll(storyPullConnection)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Exact Telegram-style morphing header (collapsed avatar beside UChat -> expanded row on pull)
+            // Exact Telegram-style morphing header (lambda provider prevents chat list recomposition!)
             MorphingTelegramStoryHeader(
-                expandProgress = expandAnim.value,
+                expandProgressProvider = { pullProgress.floatValue },
                 statusBarTop = statusBarTop,
                 groups = storyGroups,
                 seenStoryIds = seenStoryIds,

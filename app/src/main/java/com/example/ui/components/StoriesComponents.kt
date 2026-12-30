@@ -1,32 +1,49 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,6 +95,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -89,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -102,6 +121,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -127,12 +149,68 @@ import com.example.data.model.StoryTextOverlay
 import com.example.data.model.UserProfile
 import com.example.media.StoryMediaPreloader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Intercepts hardware volume keys while the story viewer is open so the device's built-in
+ * system volume bar never appears — instead driving UChat's gradient top status-bar volume bar.
+ */
+object StoryVolumeController {
+    @Volatile
+    var isViewerActive: Boolean = false
+
+    private val _volumeLevel = MutableStateFlow(0.6f)
+    val volumeLevel: StateFlow<Float> = _volumeLevel.asStateFlow()
+
+    private val _indicatorTrigger = MutableStateFlow(0L)
+    val indicatorTrigger: StateFlow<Long> = _indicatorTrigger.asStateFlow()
+
+    fun syncFromSystem(context: Context) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        _volumeLevel.value = cur.toFloat() / max.toFloat()
+    }
+
+    fun handleKeyEvent(context: Context, keyCode: Int, action: Int): Boolean {
+        if (!isViewerActive) return false
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return false
+        }
+        if (action == KeyEvent.ACTION_DOWN) {
+            val dir = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                AudioManager.ADJUST_RAISE
+            } else {
+                AudioManager.ADJUST_LOWER
+            }
+            adjustVolume(context, dir)
+        }
+        // Always consume both DOWN and UP so the system volume HUD never opens
+        return true
+    }
+
+    fun adjustVolume(context: Context, direction: Int) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        _volumeLevel.value = cur.toFloat() / max.toFloat()
+        _indicatorTrigger.value = _indicatorTrigger.value + 1L
+    }
+
+    fun showIndicator() {
+        _indicatorTrigger.value = _indicatorTrigger.value + 1L
+    }
+}
 
 private val StoryUnseenRingBrush = Brush.sweepGradient(
     colors = listOf(
@@ -247,7 +325,7 @@ fun SegmentedStoryRing(
  */
 @Composable
 fun MorphingTelegramStoryHeader(
-    expandProgress: Float,
+    expandProgressProvider: () -> Float,
     statusBarTop: Dp,
     groups: List<StoryAuthorGroup>,
     seenStoryIds: Set<String>,
@@ -255,7 +333,7 @@ fun MorphingTelegramStoryHeader(
     onOpenStoryGroup: (StoryAuthorGroup) -> Unit,
     trailingActions: @Composable () -> Unit
 ) {
-    val p = expandProgress.coerceIn(0f, 1f)
+    val p = expandProgressProvider().coerceIn(0f, 1f)
     val hasStories = groups.isNotEmpty()
     val effectiveP = if (hasStories) p else 0f
 
@@ -438,6 +516,7 @@ fun StoryEditorOverlay(
     var isMuted by remember { mutableStateOf(false) }
     var previewBitmap by remember(mediaUri, isVideo) { mutableStateOf<Bitmap?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var draggingOverlayId by remember { mutableStateOf<String?>(null) }
     var isOverDeleteZone by remember { mutableStateOf(false) }
 
@@ -446,6 +525,17 @@ fun StoryEditorOverlay(
         animationSpec = tween(140),
         label = "story_delete_zone_scale"
     )
+
+    DisposableEffect(mediaUri, isVideo) {
+        onDispose {
+            runCatching {
+                videoViewRef?.setOnPreparedListener(null)
+                videoViewRef?.stopPlayback()
+            }
+            videoViewRef = null
+            mediaPlayerRef = null
+        }
+    }
 
     LaunchedEffect(mediaUri, isVideo) {
         if (!isVideo) {
@@ -501,6 +591,8 @@ fun StoryEditorOverlay(
                                     mp.setVolume(vol, vol)
                                     start()
                                 }
+                                setOnErrorListener { _, _, _ -> true }
+                                videoViewRef = this
                             }
                             addView(vv)
                         }
@@ -1339,20 +1431,68 @@ fun StoryViewerOverlay(
 ) {
     ConfigureEdgeToEdgeDialogWindow(dimAmount = 0f, forceLightSystemBarIcons = false)
 
-    // Keep dialog window protected from capture while stories are open
+    // Keep dialog window protected from capture AND intercept hardware volume keys
+    // so only UChat's custom top status bar gradient volume indicator shows.
     val hostView = LocalView.current
-    DisposableEffect(hostView) {
-        val win = (hostView.parent as? DialogWindowProvider)?.window
-        win?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            win?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
-
     val context = LocalContext.current
     val density = LocalDensity.current
     val statusBarTop = rememberSafeStatusBarTopDp()
     val scope = rememberCoroutineScope()
+
+    var currentVolume by remember { mutableFloatStateOf(StoryVolumeController.volumeLevel.value) }
+    var volumeTrigger by remember { mutableStateOf(0L) }
+    var showVolumeHud by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        StoryVolumeController.syncFromSystem(context)
+        currentVolume = StoryVolumeController.volumeLevel.value
+        launch {
+            StoryVolumeController.volumeLevel.collect { lvl ->
+                currentVolume = lvl
+            }
+        }
+        launch {
+            var lastSeen = StoryVolumeController.indicatorTrigger.value
+            StoryVolumeController.indicatorTrigger.collect { tick ->
+                if (tick != lastSeen) {
+                    lastSeen = tick
+                    volumeTrigger = tick
+                    showVolumeHud = true
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(volumeTrigger) {
+        if (volumeTrigger > 0L) {
+            delay(1750L)
+            showVolumeHud = false
+        }
+    }
+
+    DisposableEffect(hostView, context) {
+        StoryVolumeController.isViewerActive = true
+        val win = (hostView.parent as? DialogWindowProvider)?.window
+        win?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val originalCallback = win?.callback
+        if (win != null && originalCallback != null) {
+            win.callback = object : Window.Callback by originalCallback {
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                    if (StoryVolumeController.handleKeyEvent(context, event.keyCode, event.action)) {
+                        return true
+                    }
+                    return originalCallback.dispatchKeyEvent(event)
+                }
+            }
+        }
+        onDispose {
+            StoryVolumeController.isViewerActive = false
+            if (win != null && originalCallback != null) {
+                runCatching { win.callback = originalCallback }
+            }
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     BackHandler { onDismiss() }
 
@@ -1369,30 +1509,48 @@ fun StoryViewerOverlay(
         pageCount = { groups.size }
     )
 
-    // Preload all active story media in the background for smooth playback
-    LaunchedEffect(groups) {
-        StoryMediaPreloader.preloadStories(context, groups.flatMap { it.stories })
+    // Preload active story group first, then nearby groups in the background
+    LaunchedEffect(groups, initialPage) {
+        val currentGroup = groups.getOrNull(initialPage)
+        val prioritized = buildList {
+            if (currentGroup != null) addAll(currentGroup.stories)
+            groups.forEachIndexed { idx, g ->
+                if (idx != initialPage) addAll(g.stories)
+            }
+        }
+        StoryMediaPreloader.preloadStories(context, prioritized)
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onPreviewKeyEvent { keyEvt ->
+                val native = keyEvt.nativeKeyEvent
+                if (keyEvt.type == KeyEventType.KeyDown || keyEvt.type == KeyEventType.KeyUp) {
+                    StoryVolumeController.handleKeyEvent(context, native.keyCode, native.action)
+                } else {
+                    false
+                }
+            }
             .testTag("story_viewer_overlay")
     ) {
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
+            key = { idx -> groups.getOrNull(idx)?.authorId ?: idx },
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val group = groups.getOrNull(page) ?: return@HorizontalPager
             val isActivePage = pagerState.currentPage == page
-            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
 
+            // Compute pageOffset inside graphicsLayer & drawBehind so 3D cube rotation runs
+            // 100% on the GPU RenderThread with ZERO Compose recompositions per frame!
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                         cameraDistance = 16f * density.density
                         transformOrigin = TransformOrigin(
                             pivotFractionX = if (pageOffset > 0f) 0f else 1f,
@@ -1405,6 +1563,7 @@ fun StoryViewerOverlay(
                     group = group,
                     isActivePage = isActivePage,
                     statusBarTop = statusBarTop,
+                    systemVolumeLevel = currentVolume,
                     profileByUid = profileByUid,
                     currentUserId = currentUserId,
                     isCurrentUserAdmin = isCurrentUserAdmin,
@@ -1415,7 +1574,7 @@ fun StoryViewerOverlay(
                             scope.launch {
                                 pagerState.animateScrollToPage(
                                     page + 1,
-                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
                                 )
                             }
                         } else {
@@ -1427,7 +1586,7 @@ fun StoryViewerOverlay(
                             scope.launch {
                                 pagerState.animateScrollToPage(
                                     page - 1,
-                                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
                                 )
                             }
                         }
@@ -1435,15 +1594,131 @@ fun StoryViewerOverlay(
                     onDismiss = onDismiss
                 )
 
-                // Realistic cuboidal shading while rotating between profiles
-                val dimAlpha = (abs(pageOffset) * 0.55f).coerceIn(0f, 0.55f)
-                if (dimAlpha > 0.01f) {
+                // GPU-only cuboidal shading while rotating between profiles
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                            val dimAlpha = (abs(pageOffset) * 0.55f).coerceIn(0f, 0.55f)
+                            if (dimAlpha > 0.01f) {
+                                drawRect(color = Color.Black.copy(alpha = dimAlpha))
+                            }
+                        }
+                )
+            }
+        }
+
+        // Custom Top Status Bar Gradient Volume Bar (replaces the device's built-in volume HUD)
+        StoryTopGradientVolumeBar(
+            visible = showVolumeHud,
+            volumeLevel = currentVolume,
+            statusBarTop = statusBarTop,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+}
+
+@Composable
+private fun StoryTopGradientVolumeBar(
+    visible: Boolean,
+    volumeLevel: Float,
+    statusBarTop: Dp,
+    modifier: Modifier = Modifier
+) {
+    val animatedLevel by animateFloatAsState(
+        targetValue = volumeLevel.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "story_top_gradient_volume"
+    )
+    val volumeBrush = remember(animatedLevel) {
+        if (animatedLevel <= 0.005f) {
+            Brush.horizontalGradient(listOf(Color(0xFF6B7280), Color(0xFF9CA3AF)))
+        } else {
+            Brush.horizontalGradient(
+                listOf(
+                    Color(0xFF00E5FF),
+                    Color(0xFF22C55E),
+                    Color(0xFF6366F1),
+                    Color(0xFFEC4899)
+                )
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { -it / 2 },
+        exit = fadeOut(tween(260)) + slideOutVertically(tween(220)) { -it / 2 },
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("story_custom_volume_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                    )
+                )
+        ) {
+            // Sleek full-width glowing gradient bar right along the top status bar edge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(statusBarTop.coerceAtLeast(18.dp))
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = dimAlpha))
+                            .fillMaxHeight()
+                            .fillMaxWidth(animatedLevel.coerceAtLeast(0.02f))
+                            .clip(RoundedCornerShape(50))
+                            .background(volumeBrush)
                     )
                 }
+            }
+            // Minimal speaker + percentage pill just under the status bar
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(
+                        width = 1.dp,
+                        brush = volumeBrush,
+                        shape = RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = if (animatedLevel <= 0.005f) {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeUp
+                    },
+                    contentDescription = "Story volume",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "${(animatedLevel * 100f).roundToInt()}%",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
@@ -1454,6 +1729,7 @@ private fun StoryGroupPageContent(
     group: StoryAuthorGroup,
     isActivePage: Boolean,
     statusBarTop: Dp,
+    systemVolumeLevel: Float,
     profileByUid: Map<String, UserProfile>,
     currentUserId: String,
     isCurrentUserAdmin: Boolean,
@@ -1465,13 +1741,15 @@ private fun StoryGroupPageContent(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
 
     var storyIndex by remember(group.authorId) { mutableIntStateOf(0) }
-    if (storyIndex >= group.stories.size) storyIndex = group.stories.lastIndex
-    val currentStory = group.stories[storyIndex]
+    val safeIndex = storyIndex.coerceIn(0, group.stories.lastIndex)
+    if (storyIndex != safeIndex) storyIndex = safeIndex
+    val currentStory = group.stories[safeIndex]
 
     var isPaused by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(systemVolumeLevel <= 0.005f) }
     var progress by remember(currentStory.id) { mutableFloatStateOf(0f) }
     var imageBitmap by remember(currentStory.id) {
         mutableStateOf(
@@ -1483,25 +1761,36 @@ private fun StoryGroupPageContent(
     var videoCurrentPosMs by remember(currentStory.id) { mutableIntStateOf(0) }
     var videoError by remember(currentStory.id) { mutableStateOf(false) }
 
+    // Keep mute state synced when the user adjusts hardware volume buttons
+    LaunchedEffect(systemVolumeLevel) {
+        if (systemVolumeLevel <= 0.005f && !isMuted) {
+            isMuted = true
+        } else if (systemVolumeLevel > 0.005f && isMuted) {
+            isMuted = false
+        }
+    }
+
     val authorProfile = profileByUid[currentStory.authorId]
     val authorName = authorProfile?.displayName?.ifBlank { authorProfile.username } ?: "UChat"
     val canDelete = currentStory.authorId == currentUserId || isCurrentUserAdmin
 
-    fun goNext() {
-        if (storyIndex < group.stories.lastIndex) {
-            storyIndex++
+    val currentGoNext by rememberUpdatedState(newValue = {
+        val idx = storyIndex.coerceIn(0, group.stories.lastIndex)
+        if (idx < group.stories.lastIndex) {
+            storyIndex = idx + 1
         } else {
             onRequestNextGroup()
         }
-    }
+    })
 
-    fun goPrevious() {
-        if (storyIndex > 0) {
-            storyIndex--
+    val currentGoPrev by rememberUpdatedState(newValue = {
+        val idx = storyIndex.coerceIn(0, group.stories.lastIndex)
+        if (idx > 0) {
+            storyIndex = idx - 1
         } else {
             onRequestPrevGroup()
         }
-    }
+    })
 
     LaunchedEffect(currentStory.id, isActivePage) {
         if (isActivePage) {
@@ -1517,94 +1806,188 @@ private fun StoryGroupPageContent(
         }
     }
 
-    LaunchedEffect(currentStory.id, isActivePage, isPaused, currentStory.isVideo, videoDurationMs, videoCurrentPosMs) {
-        if (!isActivePage) return@LaunchedEffect
-        if (currentStory.isVideo) {
-            if (videoDurationMs > 0) {
-                progress = (videoCurrentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f)
-            }
-        } else {
-            val totalMs = 6_000L
-            val tickMs = 50L
-            while (progress < 1f) {
-                if (!isPaused) {
-                    progress = (progress + tickMs.toFloat() / totalMs.toFloat()).coerceAtMost(1f)
-                    if (progress >= 1f) {
-                        goNext()
-                        break
-                    }
+    // Separate progress ticker for photos (so video progress updates don't restart the loop)
+    LaunchedEffect(currentStory.id, isActivePage, isPaused, currentStory.isVideo) {
+        if (!isActivePage || currentStory.isVideo) return@LaunchedEffect
+        val totalMs = 6_000L
+        val tickMs = 50L
+        while (progress < 1f) {
+            if (!isPaused) {
+                progress = (progress + tickMs.toFloat() / totalMs.toFloat()).coerceAtMost(1f)
+                if (progress >= 1f) {
+                    currentGoNext()
+                    break
                 }
-                delay(tickMs)
             }
+            delay(tickMs)
+        }
+    }
+
+    LaunchedEffect(currentStory.isVideo, videoCurrentPosMs, videoDurationMs) {
+        if (currentStory.isVideo && videoDurationMs > 0) {
+            progress = (videoCurrentPosMs.toFloat() / videoDurationMs.toFloat()).coerceIn(0f, 1f)
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(currentStory.id) {
-                    detectTapGestures(
-                        onPress = {
-                            isPaused = true
-                            tryAwaitRelease()
-                            isPaused = false
-                        },
-                        onTap = { offset ->
-                            if (offset.x < size.width * 0.30f) {
-                                goPrevious()
-                            } else {
-                                goNext()
-                            }
-                        }
-                    )
-                }
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-            if (currentStory.isVideo) {
-                StoryTextureVideoPlayer(
-                    mediaUrl = currentStory.mediaUrl,
-                    isPlaying = isActivePage && !isPaused,
-                    isMuted = isMuted,
-                    onProgress = { posMs, durMs ->
-                        videoCurrentPosMs = posMs
-                        videoDurationMs = durMs
-                    },
-                    onCompleted = { goNext() },
-                    onError = { videoError = true },
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (videoError) {
-                    Text(
-                        text = "Unable to play this video",
-                        color = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
-            } else {
-                val bmp = imageBitmap
-                when {
-                    bmp != null -> Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Story by $authorName",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    imageFailed -> Text(
-                        text = "Unable to load story media",
-                        color = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                    else -> CircularProgressIndicator(
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+            // Smooth crossfade + subtle scale between stories inside the same profile
+            AnimatedContent(
+                targetState = currentStory,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.985f)) togetherWith
+                        fadeOut(tween(140))
+                },
+                label = "story_inner_transition",
+                modifier = Modifier.fillMaxSize()
+            ) { story ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (story.isVideo) {
+                        StoryTextureVideoPlayer(
+                            mediaUrl = story.mediaUrl,
+                            isPlaying = isActivePage && !isPaused && story.id == currentStory.id,
+                            isMuted = isMuted,
+                            onProgress = { posMs, durMs ->
+                                if (story.id == currentStory.id) {
+                                    videoCurrentPosMs = posMs
+                                    videoDurationMs = durMs
+                                }
+                            },
+                            onCompleted = {
+                                if (story.id == currentStory.id) currentGoNext()
+                            },
+                            onError = {
+                                if (story.id == currentStory.id) videoError = true
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (videoError && story.id == currentStory.id) {
+                            Text(
+                                text = "Unable to play this video",
+                                color = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                    } else {
+                        val bmp = if (story.id == currentStory.id) {
+                            imageBitmap ?: StoryMediaPreloader.getCachedBitmap(story.mediaUrl)
+                        } else {
+                            StoryMediaPreloader.getCachedBitmap(story.mediaUrl)
+                        }
+                        when {
+                            bmp != null -> Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Story by $authorName",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            imageFailed && story.id == currentStory.id -> Text(
+                                text = "Unable to load story media",
+                                color = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                            else -> CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                    }
                 }
             }
 
-            // Positioned text & silent clickable embedded-link overlays
+            // Dedicated instant Left/Right tap navigation overlay with delayed hold-to-pause.
+            // Normal taps (< 200ms) NEVER pause playback or drop taps; swipes pass freely to HorizontalPager.
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(0.34f)
+                        .fillMaxHeight()
+                        .pointerInput(group.authorId) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startPos = down.position
+                                var pausedByHold = false
+                                var cancelledOrDragged = false
+                                val holdJob: Job = scope.launch {
+                                    delay(200L)
+                                    pausedByHold = true
+                                    isPaused = true
+                                }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed) {
+                                            break
+                                        }
+                                        val delta = change.position - startPos
+                                        if (abs(delta.x) > touchSlop || abs(delta.y) > touchSlop) {
+                                            cancelledOrDragged = true
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    holdJob.cancel()
+                                    if (pausedByHold) {
+                                        isPaused = false
+                                    }
+                                }
+                                if (!cancelledOrDragged && !pausedByHold) {
+                                    currentGoPrev()
+                                }
+                            }
+                        }
+                        .testTag("story_tap_left_zone")
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(0.66f)
+                        .fillMaxHeight()
+                        .pointerInput(group.authorId) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startPos = down.position
+                                var pausedByHold = false
+                                var cancelledOrDragged = false
+                                val holdJob: Job = scope.launch {
+                                    delay(200L)
+                                    pausedByHold = true
+                                    isPaused = true
+                                }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed) {
+                                            break
+                                        }
+                                        val delta = change.position - startPos
+                                        if (abs(delta.x) > touchSlop || abs(delta.y) > touchSlop) {
+                                            cancelledOrDragged = true
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    holdJob.cancel()
+                                    if (pausedByHold) {
+                                        isPaused = false
+                                    }
+                                }
+                                if (!cancelledOrDragged && !pausedByHold) {
+                                    currentGoNext()
+                                }
+                            }
+                        }
+                        .testTag("story_tap_right_zone")
+                )
+            }
+
+            // Positioned text & silent clickable embedded-link overlays (sit ABOVE tap zones so links always work)
             currentStory.overlays.forEach { boxItem ->
                 var boxSize by remember(currentStory.id, boxItem.id) { mutableStateOf(IntSize.Zero) }
                 val targetLink = boxItem.linkUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -1649,15 +2032,10 @@ private fun StoryGroupPageContent(
             ) {
                 group.stories.forEachIndexed { idx, _ ->
                     val segProgress = when {
-                        idx < storyIndex -> 1f
-                        idx == storyIndex -> progress
+                        idx < safeIndex -> 1f
+                        idx == safeIndex -> progress
                         else -> 0f
                     }
-                    val smoothProg by animateFloatAsState(
-                        targetValue = segProgress,
-                        animationSpec = tween(60),
-                        label = "story_seg_$idx"
-                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1668,7 +2046,7 @@ private fun StoryGroupPageContent(
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(smoothProg)
+                                .fillMaxWidth(segProgress.coerceIn(0f, 1f))
                                 .background(Color.White)
                         )
                     }
@@ -1717,7 +2095,10 @@ private fun StoryGroupPageContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (currentStory.isVideo) {
                         IconButton(
-                            onClick = { isMuted = !isMuted },
+                            onClick = {
+                                isMuted = !isMuted
+                                StoryVolumeController.showIndicator()
+                            },
                             modifier = Modifier.testTag("story_viewer_mute_btn")
                         ) {
                             Icon(
@@ -1802,11 +2183,19 @@ private fun StoryTextureVideoPlayer(
     val currentIsPlaying by rememberUpdatedState(isPlaying)
     val currentIsMuted by rememberUpdatedState(isMuted)
 
+    val playerLock = remember(mediaUrl) { Any() }
+    val playerHolder = remember(mediaUrl) {
+        object {
+            @Volatile var disposed = false
+            @Volatile var prepared = false
+            var player: MediaPlayer? = null
+            var surface: Surface? = null
+            var textureView: TextureView? = null
+        }
+    }
     var playerRef by remember(mediaUrl) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(mediaUrl) { mutableStateOf(false) }
     var isBuffering by remember(mediaUrl) { mutableStateOf(true) }
-    var surfaceRef by remember(mediaUrl) { mutableStateOf<Surface?>(null) }
-    var textureViewRef by remember(mediaUrl) { mutableStateOf<TextureView?>(null) }
 
     // Fit video preserving aspect ratio inside the TextureView
     fun applyAspectFit(tv: TextureView, videoW: Int, videoH: Int) {
@@ -1830,14 +2219,59 @@ private fun StoryTextureVideoPlayer(
         tv.setTransform(matrix)
     }
 
-    // Create & prepare MediaPlayer cleanly whenever surface & mediaUrl are ready
-    DisposableEffect(mediaUrl, surfaceRef) {
-        val surface = surfaceRef
-        if (surface == null) {
-            return@DisposableEffect onDispose { }
+    // Synchronously detach MediaPlayer from Surface BEFORE releasing Surface/BufferQueue.
+    fun releasePlayerSynchronously(alsoReleaseSurface: Boolean) {
+        val mpToRelease: MediaPlayer?
+        val surfaceToRelease: Surface?
+        synchronized(playerLock) {
+            mpToRelease = playerHolder.player
+            playerHolder.player = null
+            playerHolder.prepared = false
+            if (alsoReleaseSurface) {
+                surfaceToRelease = playerHolder.surface
+                playerHolder.surface = null
+            } else {
+                surfaceToRelease = null
+            }
+        }
+        playerRef = null
+        isPrepared = false
+        if (mpToRelease != null) {
+            runCatching { mpToRelease.setOnPreparedListener(null) }
+            runCatching { mpToRelease.setOnCompletionListener(null) }
+            runCatching { mpToRelease.setOnErrorListener(null) }
+            runCatching { mpToRelease.setOnInfoListener(null) }
+            runCatching { mpToRelease.setOnVideoSizeChangedListener(null) }
+            runCatching { mpToRelease.setSurface(null) }
+            runCatching { mpToRelease.stop() }
+            runCatching { mpToRelease.reset() }
+            runCatching { mpToRelease.release() }
+        }
+        if (surfaceToRelease != null) {
+            runCatching { surfaceToRelease.release() }
+        }
+    }
+
+    fun attachSurfaceAndStart(st: SurfaceTexture) {
+        releasePlayerSynchronously(alsoReleaseSurface = true)
+        if (playerHolder.disposed) return
+        val newSurface = runCatching { Surface(st) }.getOrNull() ?: return
+        if (!newSurface.isValid || playerHolder.disposed) {
+            runCatching { newSurface.release() }
+            return
         }
         val cachedFile = StoryMediaPreloader.getCachedVideoFile(context, mediaUrl)
         val mp = MediaPlayer()
+        synchronized(playerLock) {
+            if (playerHolder.disposed) {
+                runCatching { mp.release() }
+                runCatching { newSurface.release() }
+                return
+            }
+            playerHolder.surface = newSurface
+            playerHolder.player = mp
+            playerHolder.prepared = false
+        }
         playerRef = mp
         isPrepared = false
         isBuffering = true
@@ -1848,11 +2282,13 @@ private fun StoryTextureVideoPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .build()
             )
-            mp.setSurface(surface)
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                textureViewRef?.let { tv -> applyAspectFit(tv, w, h) }
+            mp.setSurface(newSurface)
+            mp.setOnVideoSizeChangedListener { activeMp, w, h ->
+                if (playerHolder.disposed || playerHolder.player !== activeMp) return@setOnVideoSizeChangedListener
+                playerHolder.textureView?.let { tv -> applyAspectFit(tv, w, h) }
             }
-            mp.setOnInfoListener { _, what, _ ->
+            mp.setOnInfoListener { activeMp, what, _ ->
+                if (playerHolder.disposed || playerHolder.player !== activeMp) return@setOnInfoListener false
                 when (what) {
                     MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
                     MediaPlayer.MEDIA_INFO_BUFFERING_END,
@@ -1861,19 +2297,28 @@ private fun StoryTextureVideoPlayer(
                 false
             }
             mp.setOnPreparedListener { readyMp ->
+                val valid = synchronized(playerLock) {
+                    !playerHolder.disposed &&
+                        playerHolder.player === readyMp &&
+                        playerHolder.surface?.isValid == true
+                }
+                if (!valid) return@setOnPreparedListener
+                playerHolder.prepared = true
                 isPrepared = true
                 isBuffering = false
-                textureViewRef?.let { tv -> applyAspectFit(tv, readyMp.videoWidth, readyMp.videoHeight) }
+                playerHolder.textureView?.let { tv -> applyAspectFit(tv, readyMp.videoWidth, readyMp.videoHeight) }
                 val vol = if (currentIsMuted) 0f else 1f
-                readyMp.setVolume(vol, vol)
+                runCatching { readyMp.setVolume(vol, vol) }
                 if (currentIsPlaying) {
                     runCatching { readyMp.start() }
                 }
             }
-            mp.setOnCompletionListener {
+            mp.setOnCompletionListener { activeMp ->
+                if (playerHolder.disposed || playerHolder.player !== activeMp) return@setOnCompletionListener
                 currentOnCompleted()
             }
-            mp.setOnErrorListener { _, _, _ ->
+            mp.setOnErrorListener { activeMp, _, _ ->
+                if (playerHolder.disposed || playerHolder.player !== activeMp) return@setOnErrorListener true
                 isBuffering = false
                 currentOnError()
                 true
@@ -1885,29 +2330,31 @@ private fun StoryTextureVideoPlayer(
             }
             mp.prepareAsync()
         } catch (_: Exception) {
+            releasePlayerSynchronously(alsoReleaseSurface = false)
             isBuffering = false
             currentOnError()
         }
+    }
 
+    DisposableEffect(mediaUrl) {
+        playerHolder.disposed = false
         onDispose {
-            playerRef = null
-            isPrepared = false
-            runCatching { mp.stop() }
-            runCatching { mp.reset() }
-            runCatching { mp.release() }
+            playerHolder.disposed = true
+            playerHolder.textureView = null
+            releasePlayerSynchronously(alsoReleaseSurface = true)
         }
     }
 
     LaunchedEffect(playerRef, isPrepared, isMuted) {
         val mp = playerRef ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
+        if (!isPrepared || playerHolder.disposed) return@LaunchedEffect
         val vol = if (isMuted) 0f else 1f
         runCatching { mp.setVolume(vol, vol) }
     }
 
     LaunchedEffect(playerRef, isPrepared, isPlaying) {
         val mp = playerRef ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
+        if (!isPrepared || playerHolder.disposed) return@LaunchedEffect
         runCatching {
             if (isPlaying && !mp.isPlaying) mp.start()
             else if (!isPlaying && mp.isPlaying) mp.pause()
@@ -1917,7 +2364,7 @@ private fun StoryTextureVideoPlayer(
     LaunchedEffect(playerRef, isPrepared, isPlaying) {
         while (true) {
             val mp = playerRef
-            if (mp != null && isPrepared && isPlaying) {
+            if (mp != null && isPrepared && isPlaying && !playerHolder.disposed) {
                 val pos = runCatching { mp.currentPosition }.getOrDefault(0)
                 val dur = runCatching { mp.duration }.getOrDefault(0)
                 if (dur > 0) currentOnProgress(pos, dur)
@@ -1927,38 +2374,39 @@ private fun StoryTextureVideoPlayer(
     }
 
     Box(modifier = modifier) {
-        AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    textureViewRef = this
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                            surfaceRef = Surface(st)
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                            val mp = playerRef
-                            if (mp != null && isPrepared) {
-                                applyAspectFit(this@apply, mp.videoWidth, mp.videoHeight)
+        key(mediaUrl) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        playerHolder.textureView = this
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                attachSurfaceAndStart(st)
                             }
-                        }
 
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            val old = surfaceRef
-                            surfaceRef = null
-                            old?.release()
-                            return true
-                        }
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                val mp = playerHolder.player
+                                if (mp != null && playerHolder.prepared && !playerHolder.disposed) {
+                                    applyAspectFit(this@apply, mp.videoWidth, mp.videoHeight)
+                                }
+                            }
 
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                // Detach and release MediaPlayer BEFORE Android abandons this SurfaceTexture's BufferQueue.
+                                releasePlayerSynchronously(alsoReleaseSurface = true)
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
+                        if (isAvailable && surfaceTexture != null) {
+                            attachSurfaceAndStart(surfaceTexture!!)
+                        }
                     }
-                    if (isAvailable && surfaceTexture != null) {
-                        surfaceRef = Surface(surfaceTexture)
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (isBuffering) {
             CircularProgressIndicator(
                 color = Color.White,

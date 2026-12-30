@@ -5,6 +5,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,19 +109,23 @@ fun InAppLegalWebViewDialog(
     var isLoading by remember(page.url) { mutableStateOf(safeInitialUrl != null) }
     var hasError by remember(page.url) { mutableStateOf(safeInitialUrl == null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewInstanceKey by remember(page.url) { mutableIntStateOf(0) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(page.url, webViewInstanceKey) {
         onDispose {
-            webViewRef?.let { wv ->
+            val wv = webViewRef
+            webViewRef = null
+            wv?.let {
                 runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.clearHistory()
-                    wv.removeAllViews()
-                    wv.destroy()
+                    it.stopLoading()
+                    it.loadUrl("about:blank")
+                    it.onPause()
+                    it.clearHistory()
+                    (it.parent as? ViewGroup)?.removeView(it)
+                    it.removeAllViews()
+                    it.destroy()
                 }
             }
-            webViewRef = null
         }
     }
 
@@ -256,6 +262,7 @@ fun InAppLegalWebViewDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     if (safeInitialUrl != null) {
+                        key(safeInitialUrl, webViewInstanceKey) {
                         AndroidView(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -344,6 +351,24 @@ fun InAppLegalWebViewDialog(
                                             isLoading = false
                                             hasError = true
                                         }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
+                                            if (view != null) {
+                                                runCatching {
+                                                    (view.parent as? ViewGroup)?.removeView(view)
+                                                    view.destroy()
+                                                }
+                                            }
+                                            if (webViewRef === view) {
+                                                webViewRef = null
+                                            }
+                                            isLoading = false
+                                            hasError = true
+                                            return true
+                                        }
                                     }
 
                                     webViewRef = this
@@ -354,6 +379,7 @@ fun InAppLegalWebViewDialog(
                                 wv.setBackgroundColor(surfaceBgArgb)
                             }
                         )
+                        }
                     }
 
                     if (hasError) {
@@ -393,7 +419,12 @@ fun InAppLegalWebViewDialog(
                                         hasError = false
                                         isLoading = true
                                         loadProgress = 10
-                                        webViewRef?.loadUrl(safeInitialUrl)
+                                        val wv = webViewRef
+                                        if (wv != null) {
+                                            wv.loadUrl(safeInitialUrl)
+                                        } else {
+                                            webViewInstanceKey++
+                                        }
                                     },
                                     modifier = Modifier.testTag("legal_viewer_retry_button")
                                 ) {
